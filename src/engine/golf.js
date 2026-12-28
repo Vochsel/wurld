@@ -50,8 +50,18 @@ export function golfers(W, groups, { seed = 5 } = {}) {
   gather(r, true)
   const contact = shades(at, keep, 232),
     caps = golfCaps(scene, 90)
+  const up = new THREE.Vector3(0, 1, 0)
+  const normal = new THREE.Vector3()
+  const slope = new THREE.Quaternion()
+  const footprint = new THREE.Quaternion()
   function footfall(x, y, z, width, length, yaw, dark) {
-    contact.draw(x, y, z, width, length, yaw, dark)
+    // A horizontal contact patch disappears into the uphill side of a
+    // green and hangs in the air downhill. Match the plane under the sole.
+    const h = ground.height
+    normal.set(h(x - 0.09, z) - h(x + 0.09, z), 0.18, h(x, z - 0.09) - h(x, z + 0.09)).normalize()
+    slope.setFromUnitVectors(up, normal)
+    footprint.setFromAxisAngle(up, yaw).premultiply(slope)
+    contact.draw(x, y, z, width, length, footprint, dark)
     // The shadow fades as the shoe lifts. Only the planted sole presses
     // the turf. Use its footprint, which is smaller than the penumbra.
     if (dark > 0.164) ground.press?.(x, z, width * 0.54, length * 0.713, yaw, clamp((dark - 0.164) * 3.28))
@@ -117,7 +127,7 @@ export function golfers(W, groups, { seed = 5 } = {}) {
     return x
   }
   const cyl = (a, b, h, x, y, z, n = 10) => new THREE.CylinderGeometry(a, b, h, n).translate(x, y, z)
-  const gear = equipment({ paint, merge, cyl, many, mat })
+  const gear = equipment({ paint, merge, cyl, many, mat, contact })
   const trolleys = trolley(many)
   const { offsets } = trolleys
   const axis = new THREE.Vector3(1, 0, 0),
@@ -147,6 +157,7 @@ export function golfers(W, groups, { seed = 5 } = {}) {
   const BAG = ['#e9e6de', '#23314d', '#7c1f23', '#1d1f22', '#36573b', '#c9b48c']
   const all = []
   const cast = W.settings.legacy ? legacy : players
+  const occupied = new Set(groups.filter((g) => g.do === 'putt').map((g) => g.hole))
   let index = 0
   for (const g of groups) {
     const h = W.plan.holes.find((q) => q.n === g.hole)
@@ -188,6 +199,9 @@ export function golfers(W, groups, { seed = 5 } = {}) {
       const p = {
         ...g,
         h: playing,
+        // The tee group rehearses while another group putts out on
+        // a reachable green. Keep their swing and leave the tee clear.
+        practice: g.do === 'swing' && playing.par === 3 && occupied.has(g.hole),
         dir,
         side,
         i,
@@ -307,7 +321,7 @@ export function golfers(W, groups, { seed = 5 } = {}) {
       size = p.look.size
     const a = facing(bx - x, bz - z) + Math.sin(p.i * 5 + p.h.n * 0.71) * 0.448
     const eye = base + 1.631 * size
-    const elapsed = Math.max(0, t - IMPACT - 0.14 - 0.07 * p.i)
+    const elapsed = p.practice ? 0 : Math.max(0, t - IMPACT - 0.14 - 0.07 * p.i)
     const delay = soft(0, 0.24, elapsed) * (1 - soft(putt ? 4.09 : 5.2, putt ? 5.94 : 6.53, elapsed))
     const moving = trajectory(elapsed, p.h, 0, putt, bx, bz, dx, dz, y)
     const targetX = lerp(bx, moving.x, delay) - x,
@@ -339,7 +353,7 @@ export function golfers(W, groups, { seed = 5 } = {}) {
       z = bz - dx * offset * scale,
       base = y(x, z)
     const by = y(bx, bz) + (putt || chipping ? radius : teedCentre)
-    if (W.sound) {
+    if (W.sound && !p.practice) {
       // Play a single real-time transient as the replay crosses impact,
       // even where the recorded body movement is in slow motion.
       const replay = crew.action?.take === p.take && crew.action?.clock != null
@@ -363,6 +377,7 @@ export function golfers(W, groups, { seed = 5 } = {}) {
     // Only attach a moving club after the matching figure has loaded.
     if (pose.club)
       gear.draw(pose.club, x, base, z, yaw, scale, putt ? 'putter' : chipping ? 'wedge' : 'drive')
+    if (p.practice) return
     if (!putt && !chipping) {
       const dt = Math.max(0, t - IMPACT)
       const bend = 0.61 * Math.sin(41 * dt) * Math.exp(-dt * 12)

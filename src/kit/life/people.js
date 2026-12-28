@@ -747,5 +747,16 @@ export function shades(scene, keep, max = 760) {
   const g = keep(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), kind = new THREE.InstancedBufferAttribute(new Float32Array(max * 2), 2); kind.setUsage(THREE.DynamicDrawUsage); g.setAttribute('kind', kind)
   const mt = keep(new THREE.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, vertexShader: 'attribute vec2 kind; varying vec2 vK; varying vec2 vU; void main(){ vK = kind; vU = uv * 2. - 1.; gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(position, 1.); }', fragmentShader: 'varying vec2 vK; varying vec2 vU; void main(){ float round = 1. - smoothstep(.25, 1., length(vU)); vec2 q = 1. - smoothstep(vec2(.62), vec2(1.), abs(vU)); if (vK.y > 2.5) { float r = length(vU), w = smoothstep(.7, .86, r) * (1. - smoothstep(.9, 1., r)) + .45 * smoothstep(.36, .5, r) * (1. - smoothstep(.54, .64, r)); gl_FragColor = vec4(vec3(.93, .99, 1.), vK.x * w); return; } vec3 c = vK.y > .5 ? vec3(1., .86, .6) : vec3(.005, .006, .008); float beam = (1. - smoothstep(-.9, 1., vU.y * -1.)) * (1. - smoothstep(.25 + .5 * (.5 - vU.y * .5), .5 + .5 * (.5 - vU.y * .5), abs(vU.x))); gl_FragColor = vec4(c, vK.x * (vK.y > 1.5 ? beam : vK.y < -.5 ? q.x * q.y : round)); }' }))
   const mesh = new THREE.InstancedMesh(g, mt, max); mesh.frustumCulled = false; mesh.count = 0; mesh.renderOrder = 1; mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(mesh); let n = 0, see = null
-  return { begin(view) { n = 0; see = view }, draw(x, y, z, w, l, a, dark, shape = 0) { if (n >= max || dark < 0.01 || (see && !see(x, y, z, (w + l) * 0.71))) return; M.compose(P.set(x, y, z), Q.setFromEuler(E.set(0, a, 0)), S.set(w, 1, l)); mesh.setMatrixAt(n, M); kind.setXY(n, dark, shape); n++ }, end() { mesh.count = n; mesh.visible = n > 0; send(n, mesh.instanceMatrix, kind) } }
+  return {
+    begin(view) { n = 0; see = view },
+    draw(x, y, z, w, l, angle, dark, shape = 0) {
+      if (n >= max || dark < 0.01 || (see && !see(x, y, z, (w + l) * 0.71))) return
+      const rotation = angle?.isQuaternion ? angle : Q.setFromEuler(E.set(0, angle, 0))
+      M.compose(P.set(x, y, z), rotation, S.set(w, 1, l))
+      mesh.setMatrixAt(n, M)
+      kind.setXY(n, dark, shape)
+      n++
+    },
+    end() { mesh.count = n; mesh.visible = n > 0; send(n, mesh.instanceMatrix, kind) },
+  }
 }

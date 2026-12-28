@@ -1,11 +1,64 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { InstancedMesh, Vector3 } from 'three'
+import { CylinderGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Vector3 } from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { flags } from '../src/engine/build.js'
+import { equipment, restClub } from '../src/engine/players/clubs.js'
 import { trolley } from '../src/engine/players/trolley.js'
 import { tees } from '../worlds/teven/tees.js'
 
 const close = (a, b, tolerance = 1e-6) => assert(Math.abs(a - b) < tolerance, `${a} differs from ${b}`)
+
+test('the resting putter and wedge touch the grass across a slope after rotation and scaling', () => {
+  const clubs = new Map()
+  let contact
+  const gear = equipment({
+    paint: (g) => (g.index ? g.toNonIndexed() : g),
+    merge: mergeGeometries,
+    cyl: (a, b, h, x, y, z) => new CylinderGeometry(a, b, h).translate(x, y, z),
+    mat: (name) => new MeshBasicMaterial({ name }),
+    many: (g, m, n) => {
+      const club = new InstancedMesh(g, m, n)
+      clubs.set(m.name, club)
+      return club
+    },
+    contact: {
+      draw(x, y, z, w, l, q) {
+        contact = { centre: new Vector3(x, y, z), up: new Vector3(0, 1, 0).applyQuaternion(q) }
+      },
+    },
+  })
+  for (const kind of ['putter', 'wedge']) {
+    const club = clubs.get(kind)
+    const vertices = club.geometry.attributes.position
+    for (const [angle, size, dx, dz] of [
+      [0, 1, 0, 0],
+      [2.64, 1.036, -0.221, -0.057],
+      [-0.86, 0.96, 0.04, 0.18],
+    ]) {
+      gear.begin()
+      const end = new Vector3(-0.413, 0, 0.296)
+      const lie = restClub(end, (x, z) => dx * x + dz * z, kind === 'putter')
+      const dir = new Vector3(-0.1, -1, 0.12).normalize()
+      const length = kind === 'putter' ? 0.91 : 0.977
+      const hands = end.clone().addScaledVector(dir, -length)
+      const base = new Vector3(-38, 3, 51)
+      gear.draw({ hands, dir, length, lie }, base.x, base.y, base.z, angle, size, kind)
+      const normal = new Vector3(-dx, 1, -dz).normalize().applyAxisAngle(new Vector3(0, 1, 0), angle)
+      const matrix = new Matrix4()
+      club.getMatrixAt(0, matrix)
+      let gap = Infinity
+      const point = new Vector3()
+      for (let i = 0; i < vertices.count; i++) {
+        point.fromBufferAttribute(vertices, i).applyMatrix4(matrix)
+        gap = Math.min(gap, point.sub(base).dot(normal))
+      }
+      close(gap / size, 0.001, 0.00005)
+      close(contact.up.dot(normal), 1)
+      close(contact.centre.sub(base).dot(normal) / size, 0.006, 0.0002)
+    }
+  }
+})
 
 test('trolley detail changes preserve the handhold, rolling radius and all three support points', () => {
   const carts = trolley((g, m, n) => new InstancedMesh(g, m, n))
