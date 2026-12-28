@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { metadata } from '../tools/sound.mjs'
 import { reels } from '../tools/film-cache.mjs'
-import { tour, timing } from '../tools/tour.mjs'
+import { exposure, tour, timing } from '../tools/tour.mjs'
 import { abandonEncode, validateEdit, isCupHold, validatePackets } from '../tools/movie.mjs'
 import { contrast } from '../tools/check-drive.mjs'
 import { ballFlight, IMPACT, puttDuration, radius, trajectory } from '../src/engine/swing.js'
@@ -194,6 +194,44 @@ test('the encoded drive check distinguishes a ball from an empty or uniformly br
   assert.equal(measure(), 151)
   patch.fill(231)
   assert.equal(measure(), 0)
+})
+
+test('the pitch check resolves a shaded ball against bright sky and equal-luminance turf', () => {
+  const target = { cx: 16, cy: 16, r: 5 }
+  const patch = new Uint8Array(32 * 32 * 3)
+  const measure = (ball, background) => {
+    for (let i = 0; i < 32 * 32; i++) {
+      const dx = (i % 32) + 0.5 - target.cx
+      const dy = Math.floor(i / 32) + 0.5 - target.cy
+      patch.set(Math.hypot(dx, dy) < target.r ? ball : background, 3 * i)
+    }
+    return contrast(patch, 32, target)
+  }
+  const turf = [92, 142, 64]
+  assert.equal(measure(turf, turf), 0)
+  // BT.709 luminance is 126 for both the grey ball and the grass.
+  assert.equal(measure([126, 126, 126], turf), 62)
+  assert.equal(measure([108, 119, 132], [193, 211, 233]), 101)
+})
+
+test('the shutter resolves the strikes, the approach to the green and the fall into the cup', () => {
+  const render = (key, i, settings) =>
+    exposure({ rate: 30, samples: 6, key, impact: 1.5, continuous: true, ...settings }, i)
+  assert.equal(render('drive', 0).steps, 12)
+  assert.equal(render('drive', 45).steps, 24)
+  assert.equal(render('first', 0).steps, 18)
+  assert.equal(render('first', 60).steps, 6)
+  assert.equal(render('first', 0, { continuous: false }).steps, 6)
+  const pitch = (i) => render('chip', i, { turf: [3.5, 3.82] })
+  assert.equal(pitch(45).steps, 18)
+  assert(pitch(46).shutter < 0.13)
+  assert(pitch(75).shutter > 0.48)
+  assert(pitch(105).shutter < 0.2)
+  assert.deepEqual(render('roll', 15, { impact: undefined, drop: 0.5 }), { steps: 24, shutter: 0.207 })
+  assert.equal(render('drive', 45, { samples: 1 }).steps, 1)
+  assert.equal(render('house', 101).steps, 12)
+  assert.equal(render('last', 0).steps, 12)
+  assert.equal(render('last', 80).steps, 6)
 })
 
 test('the eighth follows the pitch without clipping the arc or snapping at the bounces', () => {

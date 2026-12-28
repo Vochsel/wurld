@@ -26,7 +26,8 @@ export function filmCache(parent, settings, edit, root = 'dist') {
   // Include source assets as well as the viewer bundle. The hash is
   // content-based so an identical npm run build can resume a recording.
   const stamp = createHash('sha256').update(JSON.stringify([settings, edit]))
-  for (const name of ['film.mjs', 'film-cache.mjs']) stamp.update(digest(new URL(name, import.meta.url)))
+  for (const name of ['film.mjs', 'film-cache.mjs', 'tour.mjs'])
+    stamp.update(digest(new URL(name, import.meta.url)))
   for (const name of readdirSync(root, { recursive: true, withFileTypes: true })
     .filter((f) => f.isFile())
     .map((f) => join(f.parentPath, f.name))

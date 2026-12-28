@@ -11,7 +11,7 @@ npm run check:film -- shots/review.mp4 --drive
 
 # All nine holes, 2560 × 1440, 30 fps, with resumable sections
 FILM_CACHE=.cache/film SAMPLES=6 npm run film -- shots/teven-2k.mp4
-npm run check:film -- shots/teven-2k.mp4 --drive
+npm run check:film -- shots/teven-2k.mp4 --drive --pitch
 
 # Walking group, pitch, putt and celebration
 SIZE=960x540 FPS=10 SAMPLES=2 npm run film -- shots/finish.mp4 walk eighth chip return cup roll salute
@@ -86,7 +86,9 @@ During `walk`, each listener sample stores the heel contacts since the previous 
 
 ## Review the result
 
-Include `--drive` for a Teven `drive first` sequence. The [ball check](../../../../tools/check-drive.mjs) projects the ball using the graded terrain, lens and timing of the current edit. FFmpeg decodes a small moving region for each frame after impact. The check compares the inner disc against a ring around it, reports the minimum diameter and weakest contrast, and flags a difference below 18 levels on an 8-bit scale. Review that time at full size. Motion blur, a bright background or a low-resolution proxy can reduce the contrast. Run the check against the camera and survey version that produced the film.
+Use `--drive` for a Teven `drive first` sequence and `--pitch` for `eighth chip`. The [ball check](../../../../tools/check-drive.mjs) projects the ball at the centre of the exposure using the graded terrain, lens and [shutter timing](../../../../tools/tour.mjs). The timing file records the base sample count in `samples`. Older edits default to six. Run the check with the camera and survey version that produced the film.
+
+FFmpeg decodes a moving crop for every frame after impact until the cut. Compare the inner disc with a ring around the ball. On the first hole the ball should stay brighter than the background. On the eighth the camera can see a shaded ball against bright sky or grass of the same luminance, so the check uses the biggest absolute difference across red, green and blue. It reports the minimum projected diameter and weakest contrast, and flags a difference below 18 levels on an 8-bit scale. Review that time at full size. Motion blur and low-resolution proxies can reduce contrast. A bright object at the predicted position can also pass the test, so inspect both bounces in motion.
 
 [check-film.mjs](../../../../tools/check-film.mjs) matches the timing list against ffprobe, verifies each frame timestamp, a keyframe at every cut, chapters and colour, decodes the file to the end and checks the stereo track, true peak, silence, black intervals and holds. A hold on the cup is acceptable only after the ball has fallen and before the next cut. Additional static shots need manual review. Watch the encoded movie and listen through the full track as well.
 

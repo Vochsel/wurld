@@ -6,6 +6,9 @@ import { stabilise } from '../../src/engine/film.js'
 import { above, point } from '../../src/engine/track.js'
 import { clamp, lerp, soft } from '../../src/engine/shared.js'
 
+// Distance from the eighth pin to the featured player's ball, in metres.
+export const pitchDistance = 24
+
 const lens = (p) => p.aim.clone().sub(p.eye)
 const sample = (take, t) => take.frame(t, take.seconds * t)
 

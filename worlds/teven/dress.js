@@ -10,6 +10,7 @@ import { woodland } from './woodland.js'
 import { walks } from './walks.js'
 import { waterbirds } from './birds.js'
 import { tees } from './tees.js'
+import { pitchDistance } from './film.js'
 import { crossing, bridgeBanks } from './crossing.js'
 import { builder, fence, flags, lamps, pace } from '../../src/engine/build.js'
 import { inside } from '../../src/engine/geo.js'
@@ -151,7 +152,7 @@ export async function dress(W, say) {
         ],
       },
       { do: 'stand', n: 5, spots: patrons() },
-      { do: 'chip', hole: 8, n: 1, distance: 24, take: 'pitch' },
+      { do: 'chip', hole: 8, n: 1, distance: pitchDistance, take: 'pitch' },
       {
         do: 'swing',
         hole: 2,

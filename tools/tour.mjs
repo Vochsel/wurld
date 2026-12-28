@@ -257,3 +257,38 @@ export function timing(edit, fps) {
     },
   )
 }
+
+// Use the same exposure for recording and for locating the centre
+// of a moving ball in the encoded picture.
+export function exposure({ key, rate, samples = 6, continuous, impact, drop, turf }, i) {
+  const time = i / rate
+  // Integrate over a half-frame shutter. A moving club should follow
+  // the hand smoothly even when the display cannot run at film speed.
+  // The shaft and then the closest leaves can cross hundreds of
+  // pixels in one exposure. Keep sampling through the handoff from
+  // the passing player to the ball until we clear the trees.
+  const when = time - (impact ?? drop)
+  let steps = samples
+  if (samples >= 3) {
+    if (key === 'drive') steps *= when < -0.39 ? 2 : 4
+    if (key === 'first' && continuous && time < 1.97) steps *= 3
+    if (key === 'chip' && Math.abs(when) < 0.285) steps *= 3
+    if (key === 'roll' && Math.abs(when) < 0.19) steps *= 4
+    // The folded metal and roof panels pass through a grazing angle
+    // as the lens rises. Resolve the narrow highlights across the move.
+    if (key === 'house' || (key === 'last' && continuous && time < 2.66)) steps *= 2
+  }
+  // Tighten the shutter gradually as the lens passes within two
+  // metres of the player. Retain a short moving edge on the shaft.
+  const proximity = key === 'drive' ? Math.exp(-((when / 0.672) ** 2)) : 0
+  // A short exposure on the macro lens preserves the turning dimples
+  // and prevents the rim from splitting into bands during free fall.
+  let shutter = key === 'roll' ? 0.207 : 0.5 - 0.235 * proximity
+  if (key === 'chip' && turf) {
+    // At launch and landing the ball is moving fastest across the
+    // picture. Open up again through the slower top of the arc.
+    const landing = (time - turf[0]) / 0.38
+    shutter -= 0.375 * Math.exp(-(((when - 0.03) / 0.37) ** 2)) + 0.303 * Math.exp(-(landing ** 2))
+  }
+  return { steps, shutter }
+}

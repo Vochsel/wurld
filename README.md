@@ -142,7 +142,7 @@ Install Chrome as above, FFmpeg with libx264, ffprobe and uv. The recorder serve
 ```sh
 # Record the complete round and save resumable sections
 FILM_CACHE=.cache/film SAMPLES=6 npm run film -- shots/teven-2k.mp4
-npm run check:film -- shots/teven-2k.mp4 --drive
+npm run check:film -- shots/teven-2k.mp4 --drive --pitch
 
 # Review the flypast, walking group and finish at lower cost
 SIZE=1280x720 FPS=30 SAMPLES=4 npm run film -- shots/first.mp4 descent drive first
@@ -156,7 +156,7 @@ The first command uses six exposures per frame, 24 around the first strike, 18 a
 
 Pass shot names or hole numbers to choose another sequence. `Q` can override the weather, hour, tees or world. `TITLES=0` hides the title and hole cards. Set `SFX=0` for a silent export and its verification. Keep the adjacent `.mp4.json` timing file to remix or check the film. Git ignores the captures in `shots/`. [Compare revisions and play the film locally](http://localhost:5173/docs/) with the development server, or open `docs/index.html` directly.
 
-The [production guide](.agents/skills/wurld-worlds/references/film.md) covers camera timing, quality controls and verification. Include `--drive` for edits with the first tee and ball flight to check the ball’s visibility in each encoded frame after impact. The [effects](sound/prompts.json) were generated with Sound. The listener moves through wind, birds, creek reflections and sheltered areas. Golf strikes, turf contacts, footsteps and the cup are timed to the action. There is no music or site audio.
+The [production guide](.agents/skills/wurld-worlds/references/film.md) covers camera timing, quality controls and verification. Use `--drive` for the first tee and `--pitch` for the eighth. Each checks the ball against the background in every encoded frame after impact. The [effects](sound/prompts.json) were generated with Sound. The listener moves through wind, birds, creek reflections and sheltered areas. Golf strikes, turf contacts, footsteps and the cup are timed to the action. There is no music or site audio.
 
 ## Verify and serve
 

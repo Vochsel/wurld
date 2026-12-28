@@ -8,7 +8,7 @@ import { once } from 'node:events'
 import { preview } from 'vite'
 import { soundtrack } from './sound.mjs'
 import { abandonEncode, validateEdit } from './movie.mjs'
-import { tour, inserts, timing } from './tour.mjs'
+import { tour, inserts, timing, exposure } from './tour.mjs'
 import { browserTest } from './browser.mjs'
 
 const [output = 'shots/teven-tour.mp4', ...cuts] = process.argv.slice(2)
@@ -191,38 +191,11 @@ async function prepare({ width, height, fps, samples, cuts, shots, titles }) {
     ctx.restore()
     return averaged
   }
-  window.exposeFrames = async (index, first, count, impact) => {
+  window.exposeFrames = async (index, first, exposures) => {
     const frames = []
-    for (let i = first; i < first + count; i++) {
-      // Integrate over a half-frame shutter. A moving club should follow
-      // the hand smoothly even when the display cannot run at film speed.
-      // The shaft and then the closest leaves can cross hundreds of
-      // pixels in one exposure. Keep sampling through the handoff from
-      // the passing player to the ball until we clear the trees.
-      const key = edit[index].key
-      const when = i / fps - impact
-      let steps = samples
-      if (samples >= 3) {
-        if (key === 'drive') steps *= when < -0.39 ? 2 : 4
-        if (key === 'first' && edit[index].continuous && i / fps < 1.97) steps *= 3
-        if (key === 'chip' && Math.abs(when) < 0.285) steps *= 3
-        if (key === 'roll' && Math.abs(when) < 0.19) steps *= 4
-        // The folded metal and roof panels pass through a grazing angle
-        // as the lens rises. Resolve the narrow highlights across the move.
-        if (key === 'house' || (key === 'last' && edit[index].continuous && i / fps < 2.66)) steps *= 2
-      }
-      // Tighten the shutter gradually as the lens passes within two
-      // metres of the player. Retain a short moving edge on the shaft.
-      const proximity = key === 'drive' ? Math.exp(-((when / 0.672) ** 2)) : 0
-      // A short exposure on the macro lens preserves the turning dimples
-      // and prevents the rim from splitting into bands during free fall.
-      let shutter = key === 'roll' ? 0.207 : 0.5 - 0.235 * proximity
-      if (key === 'chip' && edit[index].turf) {
-        // At launch and landing the ball is moving fastest across the
-        // picture. Open up again through the slower top of the arc.
-        const landing = (i / fps - edit[index].turf[0]) / 0.38
-        shutter -= 0.375 * Math.exp(-(((when - 0.03) / 0.37) ** 2)) + 0.303 * Math.exp(-(landing ** 2))
-      }
+    for (let offset = 0; offset < exposures.length; offset++) {
+      const { steps, shutter } = exposures[offset]
+      const i = first + offset
       for (let j = 0; j < steps; j++) {
         await render(edit[index], (i + (shutter * j) / steps) / fps)
         if (samples > 1) {
@@ -308,7 +281,7 @@ try {
         shots: cuts.length ? { ...tour, ...inserts } : tour,
         titles: process.env.TITLES !== '0',
       })
-      const sequence = timing(edit, fps).map((take) => ({ ...take, world }))
+      const sequence = timing(edit, fps).map((take) => ({ ...take, world, samples }))
       const { frames: total } = validateEdit(sequence)
       writeFileSync(staging + '.json', JSON.stringify(sequence, null, 2))
       score = soundtrack(sequence, { teven: world === 'teven', audio: process.env.SFX !== '0' })
@@ -385,13 +358,10 @@ try {
             console.log(shot.key, progress + '/' + total, (progress / fps).toFixed(2) + 's')
             const exposed = shot.frames + shot.blendOut
             for (let i = 0; i < exposed; i += 3) {
-              const frames = await page.evaluate(
-                (...args) => window.exposeFrames(...args),
-                idx,
-                i,
-                Math.min(3, exposed - i),
-                sequence[idx].impact ?? sequence[idx].drop,
+              const exposures = Array.from({ length: Math.min(3, exposed - i) }, (_, j) =>
+                exposure(shot, i + j),
               )
+              const frames = await page.evaluate((...args) => window.exposeFrames(...args), idx, i, exposures)
               for (const frame of frames) {
                 if (failure) throw failure
                 if (encoder.stdin.destroyed) throw new Error('FFmpeg stopped early')
