@@ -1,0 +1,30 @@
+{
+  "id": "teven",
+  "name": "Teven Golf Course",
+  "region": "Northern Rivers, NSW",
+  "lat": -28.80635,
+  "lng": 153.4839,
+  "near": 1600,
+  "far": 9600,
+  "osm": {
+    "relation": 15422721
+  },
+  "earth": {
+    "tile": "D2",
+    "data": [
+      "S2B_56JNP_20240827_0_L2A",
+      "S2B_56JNN_20240827_0_L2A"
+    ],
+    "wide": [
+      "S2B_56JNP_20240827_0_L2A",
+      "S2B_56JPN_20240827_0_L2A",
+      "S2B_56JPP_20240827_0_L2A",
+      "S2B_56JNN_20240827_0_L2A",
+      "S2A_56JMQ_20240826_0_L2A",
+      "S2B_56JPQ_20240817_0_L2A",
+      "S2A_56JNQ_20240901_0_L2A",
+      "S2B_56JMP_20240801_0_L2A",
+      "S2A_56JMN_20240905_0_L2A"
+    ]
+  }
+}

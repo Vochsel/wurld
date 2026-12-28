@@ -1,0 +1,40 @@
+{
+  "frame": "hero.mp4 at 4.2 s",
+  "pixels": [1440,810],
+  "eye": [320,105,145],
+  "aim": [0,7,23],
+  "horizontalFov": 66,
+  "controls": {
+    "seventh pin": [[228.71,80.87],[794,660]],
+    "eighth bunker": [[153,113],[528,530]],
+    "eighth pin": [[146.81,99.17],[575,500]],
+    "ninth south bunker": [[-30,78],[543,314]],
+    "ninth north bunker": [[-27,52],[612,308]],
+    "practice bunker": [[32,35],[707,355]],
+    "clubhouse roof": [[-78,26.4,58.4],[566,259]],
+    "junction": [[46.29,7.45],[784,360]],
+    "sixth pin": [[115.87,-111.29],[1261,376]]
+  },
+  "check": {
+    "ninth pin": [[-42.05,58.79],[577,298]],
+    "sixth bunker": [[106,-127],[1280,362]],
+    "fourth approach bunker": [[13,-86],[985,315]]
+  },
+  "ground": {
+    "entrance palm": [750,360],
+    "front row": [784,344],
+    "bend": [720,334],
+    "outer bays": [695,318],
+    "end of bays": [670,302],
+    "hedge start": [744,319],
+    "hedge corner": [804,336],
+    "hedge end": [917,287],
+    "west corner": [900,270],
+    "top path": [807,260],
+    "south-west corner": [783,249],
+    "side row": [717,287],
+    "gum trunk": [948,317],
+    "palm bed": [636,401],
+    "fourth verge": [722,412]
+  }
+}

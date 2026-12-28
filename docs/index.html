@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101e17">
+<title>Teven · Wurld comparisons</title>
+<link rel="icon" href="../public/wurld.svg" type="image/svg+xml">
+<style>
+  * { box-sizing: border-box }
+  :root {
+    color-scheme: dark;
+    font: 15px/1.5 system-ui, sans-serif;
+    color: #fffdf1;
+    background: #101e17;
+    --muted: #b9c7bd;
+    --accent: #dcf5af;
+  }
+  body { width: min(1080px, 92%, 143vh); margin: auto; padding: clamp(1rem,3vh,3rem) 0 }
+  header, nav, footer, .intro { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem 1.2rem }
+  header, footer, .intro { justify-content: space-between }
+  header { color: var(--muted); font-size: .85rem }
+  strong { color: var(--accent); letter-spacing: .16em; text-transform: uppercase; font-size: .73rem }
+  h1 { font: normal clamp(2rem,4.6vh,3.6rem)/1.2 Georgia,serif; margin: 0 }
+  p { margin: 0 }
+  .intro { margin: .8rem 0 .9rem }
+  #instructions { color: var(--muted); font-size: .9rem }
+  a, button { color: inherit; font: inherit; text-decoration: none; cursor: pointer }
+  a:hover, button:hover { color: white; text-decoration: underline; text-underline-offset: .3rem }
+  nav { gap: 0 .55rem; justify-content: space-between; margin: .5rem 0 1rem; color: var(--muted) }
+  nav a { display: inline-block; padding: .48rem .13rem; border-bottom: 2px solid transparent; font-size: .94rem }
+  nav [aria-current] { color: var(--accent); border-bottom-color: currentColor }
+  nav a:hover { text-decoration: none }
+  figure { margin: 0 }
+  #photo {
+    position: relative;
+    overflow: hidden;
+    aspect-ratio: 840/473;
+    border-radius: .45rem;
+    isolation: isolate;
+    background: #263d2d;
+    --at: 50%;
+    user-select: none;
+  }
+  #photo img { position: absolute; top: 0; height: 100%; width: calc(100% * 1686 / 840); max-width: none }
+  #new { right: 0 }
+  #old { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--at)) 0 0) }
+  #old img { left: 0 }
+  .tag {
+    position: absolute;
+    top: .9rem;
+    padding: .28rem .74rem;
+    border-radius: 3rem;
+    font-size: .8rem;
+    color: #fff;
+    background: #0e1c16bd;
+  }
+  #current { right: .9rem }
+  #earlier { left: .9rem }
+  #line {
+    position: absolute;
+    height: 100%;
+    width: 2px;
+    background: #fff;
+    box-shadow: 0 0 6px #0006;
+    left: var(--at);
+    transform: translateX(-50%);
+  }
+  #line svg {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 42px;
+    padding: 8px;
+    transform: translate(-50%,-50%);
+    border-radius: 50%;
+    box-shadow: 0 1px 6px #13191073;
+    background: #fffdf1;
+  }
+  #photo input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: ew-resize; touch-action: pan-y }
+  #photo:has(input:focus-visible), a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px }
+  figcaption { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: baseline; margin: .95rem 0 }
+  #detail { flex: 1 0 min(100%, 28rem); color: #dbe4dd }
+  button { color: var(--accent); background: transparent; padding: .4rem 0; border: none }
+  footer { font-size: .85rem; padding-top: .9rem; border-top: 1px solid #fff2; color: var(--muted) }
+  dialog { width: min(1200px, 95vw); padding: .7rem 1.3rem 1rem; background: #0b150f; border: 0; border-radius: .8rem }
+  dialog::backdrop { background: #000b }
+  video { width: 100%; max-height: min(78vh, calc(100dvh - 10rem)); display: block; background: #060c09 }
+  #watch { border-radius: 4rem; padding: .47rem 1rem; background: var(--accent); color: #172916; font-weight: 600 }
+  #watch:hover { background: #f0ffdb; text-decoration: none }
+  dialog header { min-height: 2.6rem }
+  #chapter { font-size: .94rem; color: #fffdf1 }
+  #chapters { display: flex; justify-content: center; flex-wrap: wrap; gap: .35rem; margin: .85rem 0 .05rem }
+  #chapters button {
+    min-width: 2.65rem;
+    padding: .49rem .8rem;
+    border-radius: 2rem;
+    background: #203225;
+    color: #e7efe9;
+    font-size: .92rem;
+    font-variant-numeric: tabular-nums;
+  }
+  #chapters [aria-current] { background: var(--accent); color: #12220f }
+  #missing { max-width: 54ch; padding: 1rem; overflow-wrap: anywhere }
+  [hidden], #chapters[hidden] { display: none }
+  @media (max-width: 640px) {
+    header { font-size: .75rem }
+    .tag { top: .55rem }
+    #earlier { left: .55rem }
+    #current { right: .55rem }
+    nav { justify-content: flex-start; gap: 0 .95rem }
+    nav a { padding-block: .62rem }
+    #line svg { width: 36px }
+    dialog { padding: .45rem .68rem .7rem }
+    #chapters { gap: .38rem }
+    #chapters button { padding-inline: .62rem; min-width: 2.45rem }
+    #chapter { max-width: 75%; font-size: .84rem }
+    dialog video { max-height: calc(100dvh - 12rem) }
+  }
+</style>
+</head>
+<body>
+<header><strong>Wurld &nbsp; / &nbsp; Field notes</strong><button id="watch" type="button">▶ &nbsp; Watch all nine &nbsp; · &nbsp; 3:17</button></header>
+<main>
+  <div class="intro">
+    <h1>Teven Golf Course</h1>
+    <p id="instructions">Drag the divider or use the arrow keys to compare renders.</p>
+  </div>
+  <nav aria-label="Camera views"></nav>
+  <figure>
+    <div id="photo">
+      <img id="new" alt="">
+      <span id="current" class="tag">Current</span>
+      <div id="old"><img alt=""><span id="earlier" class="tag">Earlier</span></div>
+      <div id="line" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#172c20" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M8 7l-5 5 5 5m8-10 5 5-5 5"/>
+        </svg>
+      </div>
+      <input type="range" min="0" max="100" value="50" aria-describedby="instructions">
+    </div>
+    <figcaption>
+      <p aria-live="polite" id="detail"></p>
+      <button id="play" type="button"></button>
+    </figcaption>
+  </figure>
+  <noscript><p>See the paired renders in <a href="README.md">the gallery</a>.</p></noscript>
+</main>
+<footer>
+  <p>Northern Rivers, NSW &nbsp; · &nbsp; Both views are rendered in 3D. Surveyed features are approximate.</p>
+  <a href="../public/credits.html">Data and asset credits ↗</a>
+</footer>
+<dialog aria-label="Teven course film">
+  <header><span id="chapter">Teven &nbsp; / &nbsp; 2K film</span><button id="close" type="button">Close &nbsp; ×</button></header>
+  <video controls playsinline preload="none" aria-label="Teven Golf Course, a day on the course with ambient sound"></video>
+  <nav id="chapters" aria-label="Film chapters"></nav>
+  <p id="missing" hidden>Place the film in <code>shots/teven-2k.mp4</code>. To render it from the project root, run <code>SAMPLES=6 npm run film -- shots/teven-2k.mp4</code>.</p>
+</dialog>
+<script>
+// Seconds into the standard 30 fps edit. Keep this page usable from a
+// file URL, without a server, a fetch request or an initial movie download.
+const chapters = [
+  [0, 'Intro', 'Northern Rivers'],
+  [19.3334, '1', 'From the clubhouse'],
+  [34.9334, '2', 'Along the creek'],
+  [52.6334, '3', 'Across the water'],
+  [68.6, '4', 'The fairway'],
+  [88.7667, '5', 'Over the rise'],
+  [100.3667, '6', 'The walking group'],
+  [122.6, '7', 'Back through the valley'],
+  [140.2, '8', 'Pitching in'],
+  [157.9667, '9', 'Home green'],
+  [180.0667, 'Dusk', 'At the clubhouse']
+]
+const views = [
+  ['home','Overview',46.48,'Low sunlight picks out the second green. Look for the two birds above the bend in the creek.'],
+  ['creek','Bridge',64.91,'The stones darken along the arch. Look through the rushes for broken reflections of the bridge and the bright bank beyond.'],
+  ['hill','Treeline',79.2,'Small gaps split the silhouettes along the ridge. Finer branches catch the light between the crowns.'],
+  ['knee','Turf',85.93,'The colour of each blade follows the ground beneath it. Uneven moisture, wear and mowing break up the slope.'],
+  ['tee','Tee shot',18.62,'The camera flies past the first tee as the golfer strikes. Follow the ball through its arc, both bounces and the roll onto the green.'],
+  ['golfers','Golfers',101.24,'Four players cross the sixth at different speeds. Their clothes fold at the shoulders, waist and knees as they steer the carts over the slope.'],
+  ['house','Clubhouse',180.94,'From the green, the glass shop is on the right. The bar opens to the left, with outdoor seating under the far end of the roof.']
+]
+const find = key => document.querySelector(key)
+const slider = find('input'), panel = find('#photo'), film = find('video'), modal = find('dialog')
+// Keep the handle off the striker, the walking group and the bridge.
+// Remember each view's comparison as the visitor switches between them.
+const divisions = new Map([['tee', 33], ['golfers', 61], ['home', 38], ['creek', 36]])
+let currentView
+const links = views.map(([key, label]) => {
+  const link = document.createElement('a')
+  link.textContent = label
+  link.href = '#' + key
+  find('main nav').append(link)
+  return link
+})
+function reveal() {
+  const value = slider.valueAsNumber
+  panel.style.setProperty('--at', value+'%')
+  slider.setAttribute('aria-valuetext', value+' percent earlier, '+(100-value)+' percent current')
+  find('#current').hidden = panel.clientWidth * (1-value/100) < 95
+  find('#earlier').hidden = panel.clientWidth * value/100 < 95
+}
+function selectView() {
+  const index = Math.max(0, views.findIndex(([key]) => '#' + key === location.hash))
+  const [key, label, seconds, description] = views[index]
+  if (currentView) divisions.set(currentView, slider.valueAsNumber)
+  currentView = key
+  slider.value = divisions.get(key) ?? 50
+  for (const link of links) link.removeAttribute('aria-current')
+  links[index].setAttribute('aria-current','location')
+  for (const image of panel.querySelectorAll('img')) image.src = key+'-pair.jpg'
+  slider.setAttribute('aria-label',label+' comparison')
+  find('#detail').textContent = description
+  find('#play').textContent = '▶  Play film from '+timestamp(seconds)
+  find('#play').onclick = () => playFrom(seconds)
+  reveal()
+}
+function timestamp(seconds) {
+  return Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0')
+}
+const markers = chapters.map(([seconds, id, title], index) => {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.textContent = id
+  const label = index > 0 && index <= 9 ? 'Hole '+id+' · '+title : title
+  button.title = label+' · '+timestamp(seconds)
+  button.setAttribute('aria-label', button.title)
+  button.onclick = () => playFrom(seconds)
+  find('#chapters').append(button)
+  return { button, label }
+})
+let selected = -1
+function markChapter(time) {
+  const index = chapters.findLastIndex(([seconds]) => seconds <= time + .001)
+  if (index < 0 || index === selected) return
+  markers[selected]?.button.removeAttribute('aria-current')
+  markers[index].button.setAttribute('aria-current','time')
+  find('#chapter').textContent = markers[index].label
+  selected = index
+}
+function playFrom(seconds) {
+  if (!modal.open) modal.showModal()
+  if (!film.src || film.error) film.src = '../shots/teven-2k.mp4'
+  film.currentTime = seconds
+  markChapter(seconds)
+  film.play().catch(() => { if (film.error) missing() })
+}
+function missing() {
+  film.hidden = true
+  find('#chapters').hidden = true
+  find('#missing').hidden = false
+}
+film.onloadedmetadata = () => {
+  film.hidden = false
+  find('#chapters').hidden = false
+  find('#missing').hidden = true
+}
+film.ontimeupdate = () => markChapter(film.currentTime)
+film.onerror = missing
+find('#watch').onclick = () => playFrom(0)
+find('#close').onclick = () => modal.close()
+modal.onclose = () => film.pause()
+slider.oninput = reveal
+window.addEventListener('resize', reveal)
+window.addEventListener('hashchange', selectView)
+selectView()
+</script>
+</body>
+</html>

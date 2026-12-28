@@ -1,0 +1,174 @@
+{
+  "1": {
+    "frames": 78,
+    "heldOut": 1168,
+    "medianVerticalM": 0.82,
+    "within1m": 0.578,
+    "heightRangeM": [
+      7.12,
+      17.01
+    ],
+    "points": 27772,
+    "errorPx": 0.381,
+    "controlResidualM": [
+      1.42
+    ]
+  },
+  "2": {
+    "frames": 120,
+    "heldOut": 366,
+    "medianVerticalM": 0.26,
+    "within1m": 0.929,
+    "heightRangeM": [
+      5.28,
+      9.99
+    ],
+    "points": 13291,
+    "errorPx": 0.525,
+    "controlResidualM": [
+      1.52
+    ],
+    "bridge": [
+      -9.59,
+      7.99,
+      138.54
+    ],
+    "large tree between 1 and 2": [
+      -137.17,
+      11.01,
+      164.64
+    ],
+    "creek tree": [
+      -53.31,
+      9.32,
+      118.79
+    ],
+    "lawn tree": [
+      -21.74,
+      9.79,
+      100.53
+    ]
+  },
+  "3": {
+    "frames": 98,
+    "heldOut": 1067,
+    "medianVerticalM": 0.35,
+    "within1m": 0.722,
+    "heightRangeM": [
+      4.93,
+      9.54
+    ],
+    "points": 16823,
+    "errorPx": 0.482,
+    "bridge": [
+      65.17,
+      6.73,
+      145.48
+    ],
+    "south bank tree": [
+      53.14,
+      6.25,
+      143.3
+    ],
+    "north bank pair A": [
+      57.74,
+      6.72,
+      125.8
+    ],
+    "north bank pair B": [
+      60.06,
+      6.63,
+      131.52
+    ]
+  },
+  "4": {
+    "frames": 75,
+    "heldOut": 221,
+    "medianVerticalM": 0.23,
+    "within1m": 0.973,
+    "heightRangeM": [
+      5.46,
+      12.1
+    ],
+    "points": 10133,
+    "errorPx": 0.446
+  },
+  "5": {
+    "frames": 54,
+    "heldOut": 208,
+    "medianVerticalM": 0.48,
+    "within1m": 0.688,
+    "heightRangeM": [
+      3.09,
+      8.6
+    ],
+    "points": 10627,
+    "errorPx": 0.399,
+    "roadside gum": [
+      -91.0,
+      6.72,
+      -177.26
+    ]
+  },
+  "6": {
+    "frames": 108,
+    "heldOut": 422,
+    "medianVerticalM": 0.63,
+    "within1m": 0.709,
+    "heightRangeM": [
+      3.35,
+      23.31
+    ],
+    "points": 10448,
+    "errorPx": 0.56,
+    "controlResidualM": [
+      3.59
+    ]
+  },
+  "7": {
+    "frames": 71,
+    "heldOut": 45,
+    "medianVerticalM": 0.81,
+    "within1m": 0.511,
+    "heightRangeM": [
+      8.44,
+      15.25
+    ],
+    "points": 5002,
+    "errorPx": 0.555,
+    "controlResidualM": [
+      0.21
+    ]
+  },
+  "8": {
+    "frames": 49,
+    "heldOut": 370,
+    "medianVerticalM": 0.82,
+    "within1m": 0.597,
+    "heightRangeM": [
+      2.66,
+      4.69
+    ],
+    "points": 5531,
+    "errorPx": 0.455,
+    "controlResidualM": [
+      2.67
+    ]
+  },
+  "9": {
+    "frames": 78,
+    "heldOut": 44,
+    "medianVerticalM": 0.38,
+    "within1m": 0.977,
+    "heightRangeM": [
+      5.7,
+      11.75
+    ],
+    "points": 6244,
+    "errorPx": 0.529,
+    "controlResidualM": [
+      1.09,
+      3.03
+    ]
+  }
+}

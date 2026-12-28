@@ -1,0 +1,21 @@
+// A venue nobody has modelled by hand: how it looks, its rooms and where they go, all worked out from its map outline, its height and its zones' names.
+import { areaOf, ccw, dice, inside, pairs } from './geo.js'
+import { STYLE } from './rooms.js'
+
+const NAMES = [[/salon|\bhair|barber|blow|nail|toni/i, 'salon'], [/pool|cabana|beach/i, 'pool'], [/terrace|garden|patio|courtyard|outdoor|deck/i, 'terrace'], [/gym|fitness|yoga|pilates/i, 'gym'], [/\bspa\b|wellness|treatment/i, 'spa'], [/ballroom|banquet|\bfunction|\bevents?\b/i, 'banquet'], [/meeting|conference|boardroom|training/i, 'meeting'], [/lounge|club|library|executive/i, 'lounge'], [/bars?\b|pubs?\b|tavern|cellar|cocktail|saloon/i, 'bar'], [/restaurant|caf[eé]|coffee|espresso|bakery|dining|kitchen|grill|bistro|eatery|breakfast|cucina|brasserie/i, 'restaurant'], [/shop|store|retail|boutique/i, 'boutique'], [/office|staff/i, 'office'], [/lobby|reception|arrival|entrance|foyer|lift|corridor|public/i, 'lobby']]
+// upstairs there's no open-air pool or garden, so the name's next clue is used
+export const kindOf = (name, venue = '', floors = 1, up = false) => NAMES.find(([r, k]) => r.test(name) && !(up && STYLE[k].out))?.[1] || NAMES.find(([r, k]) => r.test(venue) && !STYLE[k].out)?.[1] || (floors > 4 ? 'lobby' : 'restaurant')
+
+const WALLS = [['#ddd2bf', '#5d6b72', '#a7a498'], ['#f1ede4', '#5f7480', '#d5d1c6'], ['#b9856a', '#3f4c55', '#8c857a'], ['#c9ccca', '#4d6472', '#9aa09f'], ['#8f7563', '#33424c', '#a29a8c'], ['#e6d6b8', '#55636b', '#b9ae97']]
+export function auto(m) {
+  const rnd = dice(1 + (parseInt(m.id.slice(0, 7), 16) % 99991)), h = m.hero[0], ring = ccw(pairs(h.ring)), tall = h.floors > 5, fh = h.h / h.floors, [wall, glass, roof] = WALLS[Math.floor(rnd() * WALLS.length)], hotel = tall || m.zones.length > 2
+  const look = { wall, glass, roof, cell: [tall ? 3.6 : 3.8, fh], pane: tall ? [0.16, 0.84, 0.2, 0.8] : [0.24, 0.76, 0.24, 0.76], base: Math.min(h.h * 0.8, tall ? 5 : 3.8), shop: [0.06, 0.94, 0.08, 0.8], shopW: 4, para: 1, ...(tall && rnd() < 0.5 ? { fin: [3.6, 0.3, wall] } : {}), ...(h.h > 14 ? { bands: [5] } : {}) }
+  // fronts: the building's sides, the longest and nearest a road first. Rooms go along them one after another.
+  const road = m.road.filter((r) => r[0] >= 6).flatMap((r) => pairs(r.slice(1))), sides = ring.map((a, i) => { const b = ring[(i + 1) % ring.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]), mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], near = Math.min(80, ...road.map((p) => Math.hypot(p[0] - mid[0], p[1] - mid[1]))); return { a, b, L, t: [(b[0] - a[0]) / L, (b[1] - a[1]) / L], score: L - near * 0.5, used: 1.2 } }).filter((q) => q.L > 4).sort((p, q) => q.score - p.score), rooms = {}, done = []
+  for (const z of m.zones) {
+    const type = kindOf(z.name, m.name, h.floors, z.floor > 0), st = STYLE[type], share = Math.sqrt(Math.abs(areaOf(ring))) * 0.72; let spot = null
+    for (let f = Math.min(1, share / st.size[0], share / st.size[1]); f > 0.3 && !spot; f *= 0.86) for (const q of sides) { const w = st.size[0] * f, d = st.size[1] * f, room = st.out ? -d / 2 - 2.5 : d / 2 + 0.5; for (let s = q.used + w / 2; s < q.L - w / 2 - 0.6 && !spot; s += 1.5) { const at = [q.a[0] + q.t[0] * s - q.t[1] * room, q.a[1] + q.t[1] * s + q.t[0] * room], turn = (Math.atan2(q.t[1], q.t[0]) * 180) / Math.PI, box = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [at[0] + (q.t[0] * a * w - q.t[1] * b * d) / 2, at[1] + (q.t[1] * a * w + q.t[0] * b * d) / 2]); if (!st.out && !box.every((p) => inside(...p, ring))) continue; if (done.some((o) => o.floor === z.floor && Math.hypot(o.at[0] - at[0], o.at[1] - at[1]) < (o.R + Math.hypot(w, d) / 2) * 0.85)) continue; spot = { ...st, at, turn, w, d }; if (!st.out) q.used = s + w / 2 + 0.6; done.push({ at, floor: z.floor, R: Math.hypot(w, d) / 2 }) } if (spot) break }
+    if (spot) { spot.note = 'Room size and position worked out from the map'; delete spot.size; rooms[z.zone] = spot }
+  }
+  return { note: 'Outline and height from the map. Everything else is worked out by rule, not from photos.', trees: m.lat > -30 && m.lat < 30 ? { palm: 3, broad: 3, fig: 1 } : { broad: 5, plane: 2 }, look: [look], rooms, mix: hotel ? 'hotel' : 'shops', extra(k, { front }) { const q = sides[0]; if (q) front(k, q.a, q.b, look, m.name) } }
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Wurld Landscapes"
+  short_description: "Build and verify procedural 3D worlds in Wurld"
+  default_prompt: "Use $wurld-worlds to create a new procedural landscape and verify it from ground level and the air."

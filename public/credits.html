@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#12251b" />
+    <link rel="icon" href="./wurld.svg" />
+    <title>Sources and credits · wurld</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        background: #12251b;
+        color: #f8f8e8;
+        font:
+          16px/1.63 system-ui,
+          -apple-system,
+          sans-serif;
+      }
+      body {
+        margin: auto;
+        max-width: 760px;
+        padding: 48px clamp(18px, 6vw, 72px) 10vh;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-weight: 550;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 26px;
+        text-decoration: none;
+        letter-spacing: -1px;
+      }
+      a {
+        color: inherit;
+        text-underline-offset: 3px;
+        text-decoration-color: #b8caa5a8;
+      }
+      a:hover,
+      a:focus {
+        color: #d3f3b0;
+      }
+      a:focus-visible {
+        outline: 2px solid #f5f7d6;
+        outline-offset: 4px;
+      }
+      h1,
+      h2 {
+        font:
+          normal clamp(42px, 6vw, 70px)/1.05 Georgia,
+          serif;
+        letter-spacing: -0.04em;
+        margin: 9vh 0 18px;
+      }
+      h2 {
+        font-size: 32px;
+        margin: 35px 0 14px;
+        border-top: 1px solid #f5f7d629;
+        padding-top: 27px;
+        letter-spacing: -0.02em;
+      }
+      p {
+        color: #d6dfd2;
+        margin: 12px 0;
+      }
+      p a {
+        color: #f9fae7;
+      }
+      .intro {
+        font-size: 1.125rem;
+        max-width: 61ch;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="./"><img src="./wurld.svg" alt="" width="34" height="34" />wurld</a
+      ><a href="./">Explore the course</a>
+    </header>
+    <main>
+      <h1>Sources and credits</h1>
+      <p class="intro">
+        Teven is an independent visual reconstruction of a golf course in the Northern Rivers of New South
+        Wales. The renderer grows vegetation, shapes the land and creates the buildings, water and light from
+        a set of local rules and measurements. Positions and heights are approximate.
+      </p>
+      <h2>The course</h2>
+      <p>
+        The <a href="https://www.tevengc.com.au/course">course descriptions and flyovers</a>, the club’s
+        <a href="https://www.tevengc.com.au/clubhouse">clubhouse</a> and
+        <a href="https://www.tevengc.com.au/pro-shop">shop</a> pages and five privately supplied photographs
+        informed this model. Distances and pars follow the
+        <a href="https://www.tevengc.com.au/scorecard">black and white tee scorecard</a>. Sparse camera
+        positions and landmark estimates were measured from the nine flyovers using
+        <a href="https://colmap.github.io/">COLMAP</a>. The site photographs and club footage are excluded
+        from this viewer.
+      </p>
+      <p>
+        Map geometry © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>. The
+        <a href="./worlds/teven/geo.json">local vector data</a> is available under the
+        <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database License 1.0</a>. We selected
+        features and converted their coordinates to local metres. The
+        <a href="./worlds/teven/geo.bin">survey grids</a> use the separate sources below.
+      </p>
+      <h2>Land and trees</h2>
+      <p>
+        Elevation derived from the
+        <a href="https://ecat.ga.gov.au/geonetwork/srv/api/records/22be4b55-2466-4320-e053-10a3070a5236"
+          >5 metre LiDAR elevation model</a
+        >
+        © Commonwealth of Australia (Geoscience Australia),
+        <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Heights were reprojected and
+        resampled, with gaps filled from
+        <a href="https://registry.opendata.aws/terrain-tiles/">Terrarium terrain tiles</a>. Australia terrain
+        data © Commonwealth of Australia (Geoscience Australia) 2017. See
+        <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">terrain tile credits</a>.
+      </p>
+      <p>
+        Tree heights and estimated crown positions derived from
+        <a href="https://registry.opendata.aws/dataforgood-fb-forests/">High Resolution Canopy Height Maps</a
+        >, Meta and World Resources Institute (2024). Original imagery © 2016 Maxar. Land cover resampled from
+        <a href="https://doi.org/10.5281/zenodo.7254221">ESA WorldCover 2021 v200</a>, Zanaga et al. (2022), ©
+        ESA WorldCover project 2021, contains modified Copernicus Sentinel data (2021). Both datasets are
+        licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+      </p>
+      <h2>Earth</h2>
+      <p>
+        Global colour, relief and night lights adapted from NASA Earth Observatory’s
+        <a
+          href="https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry/"
+          >Blue Marble</a
+        >,
+        <a
+          href="https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/topography-bathymetry-maps/"
+          >topography and GEBCO bathymetry</a
+        >, and
+        <a href="https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps/">Black Marble</a>.
+        Cloud map adapted from <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a>,
+        <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+      </p>
+      <p>
+        Contains modified Copernicus Sentinel data (2024). Local mosaics use
+        <a href="https://registry.opendata.aws/sentinel-2-l2a-cogs/">Sentinel-2 Level-2A</a>.
+      </p>
+      <p>
+        <a href="https://registry.opendata.aws/copernicus-dem/">Elevation</a> produced using Copernicus
+        WorldDEM-30 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under
+        COPERNICUS by the European Union and ESA. All rights reserved.
+      </p>
+      <h2>People and motion</h2>
+      <p>
+        The six Fairway characters use CC0 body, morph, hair and texture data from
+        <a href="https://github.com/makehumancommunity/mpfb2/blob/master/LICENSE.md">MPFB</a> and the
+        <a href="https://static.makehumancommunity.org/assets/assetpacks/">MakeHuman community</a>.
+        Wurld generates the sportswear, footwear and equipment. The fictional adult faces were generated with ImageGen and
+        fitted in 3D with
+        <a href="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/python">MediaPipe</a>
+        landmarks. The players represent no particular club members.
+      </p>
+      <p>
+        Adapted skeletons, base movement and the alternative cast come from
+        <a href="https://github.com/microsoft/Microsoft-Rocketbox">Microsoft Rocketbox</a> © 2020 Microsoft,
+        <a href="./people/LICENSE-ROCKETBOX.md">MIT licence</a>. Optimised glTF conversion by
+        <a href="https://github.com/ch-bas/rocketbox-threejs">bassem chagra</a> (<a href="./people/LICENSE"
+          >licence</a
+        >).
+      </p>
+      <p>
+        Drive and putt data came from the
+        <a href="https://mocap.cs.cmu.edu/">Carnegie Mellon Graphics Lab Motion Capture Database</a>, created
+        with funding from NSF EIA-0196217. The approach, drive, chip, putting, walking and victory movements use adaptations of
+        <a href="https://www.mixamo.com/">Adobe Mixamo</a> recordings supplied as local FBX files.
+        Hand placement, equipment, turf contact and ball flight use the local simulation.
+      </p>
+      <h2>Sound and rendering</h2>
+      <p>
+        Sound generated twelve original stereo effects. The interactive mix follows the camera and weather
+        through wind, birds, creek water, splashes, footsteps, golf strokes, rain and dusk. The film adds
+        close grass and foliage and a continuous wildlife track for holes two through six.
+        These effects simulate the soundscape.
+      </p>
+      <p>
+        The viewer uses <a href="./licenses/three.txt">three.js</a>. The optional scene library also includes
+        support for <a href="./licenses/n8ao.txt">N8AO</a> and
+        <a href="./licenses/postprocessing.txt">postprocessing</a>.
+      </p>
+      <p>
+        <a href="./?world=fernwater">Fernwater</a> is a fictional valley whose terrain and vegetation grow
+        from a seed. It uses no imagery, map downloads or avatar files.
+      </p>
+    </main>
+  </body>
+</html>

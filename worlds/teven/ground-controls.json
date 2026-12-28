@@ -1,0 +1,137 @@
+[
+  {
+    "location": "shop",
+    "aspect": "3:4",
+    "frame": "IMG_2511",
+    "pixels": [600, 800],
+    "eye": [-70, 23.79, 53.55],
+    "aim": [-31.9577, 19.3033, 65.9107],
+    "horizontalFov": 56.90765,
+    "roll": -1.3,
+    "prior": {
+      "eyeSigma": [0.5, 0.17, 0.55],
+      "angleSigma": [4, 4, 2.8],
+      "focalSigma": 22
+    },
+    "controls": {
+      "left glass post top": [
+        [-67.135, 25.33, 53.6237],
+        [123, 26]
+      ],
+      "left glass post foot": [
+        [-67.135, 22.344, 53.6237],
+        [150, 623]
+      ],
+      "right mullion top": [
+        [-67.6032, 25.33, 55.1865],
+        [472, 15]
+      ],
+      "right mullion foot": [
+        [-67.6032, 22.344, 55.1865],
+        [468, 623]
+      ],
+      "left display end": [
+        [-67.7719, 23.167, 53.6199],
+        [150, 507]
+      ],
+      "right display end": [
+        [-68.1433, 23.167, 54.7641],
+        [439, 504]
+      ],
+      "second bunker": [
+        [11.3215, 6.2154, 109.8979],
+        [496, 446]
+      ],
+      "south bunker": [
+        [-29.877, 12.3762, 78.1857],
+        [425, 482]
+      ],
+      "north bunker": [
+        [-27.0987, 12.5395, 52.3387],
+        [127, 476]
+      ],
+      "poinciana": [
+        [52.8, 6.2129, 143.3],
+        [506, 423]
+      ],
+      "fig": [
+        [58.6, 6.5277, 122.5],
+        [425, 423]
+      ]
+    },
+    "pixelSigma": {
+      "left glass post top": [4, 14],
+      "left glass post foot": [6, 12],
+      "right mullion top": [4, 14],
+      "right mullion foot": [6, 13],
+      "left display end": [11, 11],
+      "right display end": [13, 11],
+      "second bunker": [9, 13],
+      "south bunker": [14, 12],
+      "north bunker": [51, 21],
+      "poinciana": [6, 14],
+      "fig": [13, 14]
+    },
+    "check": {
+      "ninth cup": [
+        [-39.62, 16.2359, 53.36],
+        [119, 494]
+      ]
+    }
+  },
+  {
+    "location": "terrace",
+    "aspect": "16:9",
+    "frame": "IMG_2512",
+    "pixels": [1024, 576],
+    "eye": [-71.86, 23.86, 70.1],
+    "aim": [-32.3525, 21.7637, 76.3574],
+    "horizontalFov": 74.94407,
+    "roll": 0,
+    "prior": {
+      "eyeSigma": [0.86, 0.24, 0.91],
+      "angleSigma": [4, 4, 1.54],
+      "focalSigma": 43
+    },
+    "controls": {
+      "second bunker": [
+        [11.3215, 6.2154, 109.8979],
+        [716, 377]
+      ],
+      "south bunker": [
+        [-29.877, 12.3762, 78.1857],
+        [536, 422]
+      ],
+      "practice bunker": [
+        [31.8371, 5.5088, 34.7929],
+        [176, 374]
+      ],
+      "poinciana": [
+        [52.8, 6.2129, 143.3],
+        [780, 349]
+      ],
+      "fig": [
+        [58.6, 6.5277, 122.5],
+        [671, 347]
+      ],
+      "lone tree": [
+        [-22.4, 9.4633, 103.22],
+        [826, 436]
+      ]
+    },
+    "pixelSigma": {
+      "second bunker": [8, 10],
+      "south bunker": [7, 10],
+      "practice bunker": [13, 15],
+      "poinciana": [6, 10],
+      "fig": [14, 12],
+      "lone tree": [12, 19]
+    },
+    "check": {
+      "ninth cup": [
+        [-39.62, 16.2359, 53.36],
+        [51, 423]
+      ]
+    }
+  }
+]

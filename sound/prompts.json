@@ -1,0 +1,206 @@
+{
+  "air": {
+    "seconds": 38,
+    "caption": {
+      "description": "Wide stereo air and wind sound effect for a gliding aerial view, transitioning down to the tops of a stand of beautiful leafy trees on a humid Australian golf course. A natural sustained stereo field recording of moving air. Deep gentle clean wind, soft organic gusts that swell and fall, developing into detailed light rustling of many eucalyptus leaves and palm fronds overhead. At the end a few close leaves flutter distinctly. Smooth, subtle, spacious, quiet, with natural low end and shimmering leafy highs. No microphone buffeting or clipping. Only real air sounds, no musical tones, no birds, no people, no traffic."
+    },
+    "sections": [
+      {
+        "start": 0,
+        "end": 9,
+        "description": "Pure smooth deep wind gradually rising from very quiet to a full airy whoosh, reaches a peak."
+      },
+      {
+        "start": 9,
+        "end": 16,
+        "description": "The air rolls gently away and into the leafy trees."
+      },
+      {
+        "start": 16,
+        "end": 38,
+        "description": "Clear detail of rustling leaves and palm fronds in gentle gusts of air."
+      }
+    ]
+  },
+  "morning": {
+    "seconds": 38,
+    "caption": {
+      "description": "Unbroken location ambience recording from a quiet golf course near a subtropical creek at daybreak in rural northeastern New South Wales, Australia. Airy stereo field sound from a stationary pair of microphones at the edge of a grassy clearing. A few small wrens chitter in the near shrubs. An Australian magpie's distinctive gentle liquid warbling call in the middle distance, then a subtle exchange of bird calls across the clearing with rests of just soft gum leaves in the breeze, faraway forest insects. Highly detailed, light and still with lots of quiet space. Consistent level right through the end. Only natural environmental sounds, no music, speech, people or vehicles."
+    }
+  },
+  "creek": {
+    "seconds": 23,
+    "caption": {
+      "description": "Detailed wide stereo outdoor sound effect of a small flowing freshwater creek about two metres across, in an otherwise very quiet garden. A natural field recording. Start by the bank three metres from water, with a gentle trickling sound across smooth river stones, then move very close to the surface to hear the rippling water gurgle and bubble. Light splishes and a few plops between the tiny steady cascades. Clear small scale sounds with some rich low resonant water pops, subtle spatial movement. No surf or large waterfall. Only water. No wind, music, voice or other sounds."
+    },
+    "sections": [
+      {
+        "start": 0,
+        "end": 8,
+        "description": "A small creek with soft ripples over stones recorded from a short distance."
+      },
+      {
+        "start": 8,
+        "end": 20,
+        "description": "Close to the water. Crisp trickles with gurgling pockets, little plops."
+      },
+      {
+        "start": 20,
+        "end": 23,
+        "description": "Continue the same small creek and gentle tinkling water."
+      }
+    ]
+  },
+  "walk": {
+    "seconds": 11,
+    "caption": {
+      "description": "Outdoors on a grassy golf fairway. A real small group of walkers approaches slowly and passes the microphone, pulling their golf trolleys. Close soft slightly out-of-step footsteps in lush grass, a faint cloth swish, quiet rubber cart wheels. Every now and then the metal golf club heads in the bags jostle, with little clinks. Intimate stereo location foley for a film. No pavement or gravel. Only natural quiet effects, no talking, music, breath or traffic."
+    }
+  },
+  "golf": {
+    "seconds": 14,
+    "caption": {
+      "description": "Professional sound effects recording of three isolated golf club hits outdoors. Close clean distinct golf sounds against very quiet air, separated by pauses. First an explosive titanium driver tee shot, later a shorter pitching wedge clipping grass and ball, finally a very gentle putter click and the ball rattling in the plastic cup. Clear transient detail, short natural open-air reflections and silence between events. Golf effects alone. No talking, no music, no crowd or applause."
+    },
+    "sections": [
+      {
+        "start": 0,
+        "end": 1.25,
+        "description": "Quiet lead in."
+      },
+      {
+        "start": 1.25,
+        "end": 3.2,
+        "description": "A fast club swing whooshes past, followed immediately by one crisp loud high metallic golf driver ping with a woody impact under the bright ring. Brief natural echo trails off."
+      },
+      {
+        "start": 3.2,
+        "end": 5.5,
+        "description": "Quiet pause."
+      },
+      {
+        "start": 5.5,
+        "end": 8.3,
+        "description": "One quick swish and a short sharp thwack of a pitching wedge hitting the ball off grass with a little tearing turf sound."
+      },
+      {
+        "start": 8.3,
+        "end": 9.6,
+        "description": "Quiet pause."
+      },
+      {
+        "start": 9.6,
+        "end": 11.5,
+        "description": "A quiet solid putter tap on a golf ball, a very delicate rolling sound."
+      },
+      {
+        "start": 11.5,
+        "end": 14,
+        "description": "The ball drops into a golf hole, giving a hollow quick double plastic cup rattle with a low pop. Then quiet."
+      }
+    ]
+  },
+  "rain": {
+    "seconds": 23.5,
+    "caption": {
+      "description": "Immersive clean stereo sound of a brief passing summer rain shower on a verdant golf course, heard from under the edge of a wide corrugated metal verandah roof near trees. Real field recording, light airy drops on wet leaves, gradually swelling pattering rain on the roof overhead, little drops plopping into puddles out in front. Rain ends gradually with the slower larger drips landing in the foreground and occasional soft leaf movements. Natural, quiet, beautifully detailed. No thunder, music, speech or traffic."
+    },
+    "sections": [
+      {
+        "start": 0,
+        "end": 4.5,
+        "description": "First scattered rain drops on leaves and a corrugated metal awning. A breeze."
+      },
+      {
+        "start": 4.5,
+        "end": 15.5,
+        "description": "Warm steady rain shower, on metal above and wet leaves at the side, slightly louder. Gentle splatters."
+      },
+      {
+        "start": 15.5,
+        "end": 23.5,
+        "description": "Rain eases, falling to a few larger drops from the gutter, individual water plips."
+      }
+    ]
+  },
+  "evening": {
+    "seconds": 39,
+    "caption": {
+      "description": "A warm late afternoon in Northern Rivers NSW, Australia. Quiet outdoor stereo field recording of an open space of mown grass surrounded by dense subtropical rainforest. A few sunny Australian birds in the distance, from a wide variety of directions. A brief laughing kookaburra call far across the trees, a little back and forth chatter of closer birds flitting about, overhead leaves move lazily in a very gentle wind. Near the end a subdued insect chorus of crickets replaces the birds as the sun drops. Detailed natural peaceful soundscape without any voices, traffic, music or instruments."
+    },
+    "sections": [
+      {
+        "start": 0,
+        "end": 16,
+        "description": "Sunny Australian bird calls far off and some closer, the air warm and still. A distant laughing kookaburra."
+      },
+      {
+        "start": 16,
+        "end": 31,
+        "description": "Rustling leaves. Last birds of the day call in the middle distance. Quiet crickets start."
+      },
+      {
+        "start": 31,
+        "end": 39,
+        "description": "Gentle insect sounds and distant birds just as twilight falls."
+      }
+    ]
+  },
+  "grove": {
+    "seconds": 41,
+    "caption": {
+      "description": "Natural midday outdoor soundscape, wide professional stereo field recording on the edge of subtropical eucalyptus trees and open green lawn in northern New South Wales. Soft distant sibilant insect sounds, natural slow swells with the occasional lively twitter and mellow notes of an Australian pied currawong bouncing between the trees. A few gentle isolated gusts through the leaves. Fairly quiet and airy, full depth, consistent ambience with a peaceful outdoor acoustic. Only countryside location sounds. No speech, wind buffeting, vehicles or music."
+    }
+  },
+  "fronds": {
+    "seconds": 3.8,
+    "caption": {
+      "description": "Wildlife documentary Foley in rich detailed stereo. Extreme close-up of a low branch of fine, soft, fernlike leaves on a small tree. A breath of breeze picks up, lifts the leaves into one another and lets them settle. The delicate dry fingertip-sized leaflets flutter together and swish lightly from left to right next to a pair of microphones. One slightly stronger layered ruffle in the middle. Clear natural leaf texture, subtle scale, otherwise quiet. No strong wind, microphone noise, footsteps, voices or music."
+    }
+  },
+  "sward": {
+    "seconds": 3.7,
+    "caption": {
+      "description": "A brief location sound effect from a microphone a few centimetres above a grassy meadow in summer. A light puff of warm wind parts very small blades of grass. Very small whispery close swishing of individual dry stalks brushing against green grass, one or two single high sharp insect chirps low down in the grass. It rises then catches a little at two seconds and rests. Detailed gentle stereo, no microphone rumble, footsteps, birds, distant traffic, speech or music."
+    }
+  },
+  "plop": {
+    "seconds": 2.4,
+    "caption": {
+      "description": "Isolated realistic outdoor Foley of a single small pebble dropping into the still surface of a freshwater creek near the listener. A split second of near silence then a tiny hollow liquid ploop, a small splash that throws out a few droplets, soft uneven water drips pattering back down and fading to silence. Natural small and light sound. Crisp close stereo, quiet background, no cavern, no other sound effects, no voices or music."
+    }
+  },
+  "clearing": {
+    "seconds": 90,
+    "caption": {
+      "description": "One continuous natural stereo ambience for a film of a morning on a rural golf course in the Northern Rivers region, northeastern New South Wales, Australia. From a sheltered creek bank out onto grassy clearings bordered by tall gums. Very quiet and warm, space between the calls. The few changing bird voices stay 15 to 100 metres from the microphones. Soft foliage moves in individual gentle gusts, distant summer insects stir and stop, birds answer one another at very irregular intervals. A detailed, dynamic outdoor field recording without cuts. Pure wildlife and leaves, no human activity, no voices, no vehicles, no water sound, no music, no mic handling or wind blasts."
+    },
+    "sections": [
+      {
+        "start": 0,
+        "end": 18.5,
+        "description": "Lush shrubs at the edge of a creek. A soft flutter and small fairy-wrens have a brief exchange in the bushes, then the space opens with distant magpie warbling from across the clearing. Light rustle underneath."
+      },
+      {
+        "start": 18.5,
+        "end": 34.7,
+        "description": "Sparse, peaceful and open. Birds fall silent and a fine shimmer of insects rises then fades among the trees. Only a few gentle leaf movements to leave space for the brook."
+      },
+      {
+        "start": 34.7,
+        "end": 55,
+        "description": "Wide open fairway as the breeze stirs the trees at the far edge. Soft swishing of eucalyptus leaves to the left, a small flock of rainbow lorikeets crosses high overhead, then quiet warmth again. The birds are distant."
+      },
+      {
+        "start": 55,
+        "end": 67.5,
+        "description": "Gentle shade. A low, mellow forest dove calls from the trees, pauses, answered out of the distance. Far-off stillness of a humid summer day."
+      },
+      {
+        "start": 67.5,
+        "end": 90,
+        "description": "Very subdued and airy for five seconds, a few soft leaf rustles. Then slowly approaching a sun-warmed copse. Intermittent cicadas start up in the distance, one brief, clear bellbird call and a whisper of breeze through the treetops."
+      }
+    ]
+  }
+}
