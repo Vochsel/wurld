@@ -168,6 +168,7 @@ pub struct FaceRig<'a> {
     puff: f32,
     jaw: Quat,
     jaw_shift: Vec3,
+    tongue: f32,
     close: f32,
     funnel: f32,
     pucker: f32,
@@ -222,6 +223,7 @@ impl<'a> FaceRig<'a> {
                 0.0,
                 e.get("jawForward") * 0.7,
             ),
+            tongue: e.get("tongueOut"),
             close: e.get("mouthClose"),
             funnel: e.get("mouthFunnel"),
             pucker: e.get("mouthPucker"),
@@ -238,6 +240,12 @@ impl<'a> FaceRig<'a> {
     /// Moves something fixed to the lower jaw: the lower teeth and the tongue.
     pub fn jaw_point(&self, p: Vec3) -> Vec3 {
         self.hinge() + self.jaw * (p - self.hinge()) + self.jaw_shift
+    }
+
+    /// Moves the tongue: with the jaw, and up and out to the teeth.
+    pub fn tongue_point(&self, p: Vec3) -> Vec3 {
+        let front = smoothstep(-6.0, -1.5, p.z - self.head.mouth_z);
+        self.jaw_point(p) + Vec3::new(0.0, 0.62, 1.55) * (self.tongue * front)
     }
 
     /// How much a point of the rest sculpt follows the jaw.

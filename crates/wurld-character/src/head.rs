@@ -615,12 +615,12 @@ impl Complexion {
         // Freckles gather over the nose and cheeks.
         let clear = smoothstep(s.eye_radius + 0.5, s.eye_radius + 2.0, e.radius);
         let bridge = bell((p.y + 3.0) / 2.0) * bell(p.x / 6.6) * front * clear;
-        for (scale, seed, size) in [(1.9f32, 31u32, 0.20f32), (3.1, 32, 0.23)] {
+        for (scale, seed, size) in [(1.7f32, 31u32, 0.23f32), (2.8, 32, 0.24)] {
             let d = worley3(p * scale + 0.35 * perlin3(p * 4.0, 34), seed);
             let gate = smoothstep(0.30, 0.55, bridge + 0.45 * perlin3(p * 0.9, 33));
             c = c.lerp(
                 self.freckle_color,
-                smoothstep(size, size * 0.35, d) * gate * self.freckles * 0.62,
+                smoothstep(size, size * 0.35, d) * gate * self.freckles * 0.9,
             );
         }
         c = c.lerp(self.lips, head.lips(p) * 0.95);

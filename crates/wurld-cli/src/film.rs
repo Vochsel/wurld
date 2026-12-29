@@ -60,9 +60,13 @@ pub struct FilmOptions {
     pub cache: Option<PathBuf>,
     /// Also write each finished frame as a PNG into this folder.
     pub frames_dir: Option<PathBuf>,
+    /// A sound file to put under the pictures, from the first frame.
+    pub sound: Option<PathBuf>,
     /// Size in pixels. The default is the story's resolution.
     pub size: Option<(u32, u32)>,
     pub samples: u32,
+    /// Noisy pixels may take up to this many times the samples.
+    pub adaptive: u32,
     pub max_bounces: u32,
     /// Fast preview: half size, few samples, short paths, no motion blur.
     pub draft: bool,
@@ -90,8 +94,10 @@ impl Default for FilmOptions {
             output: None,
             cache: None,
             frames_dir: None,
+            sound: None,
             size: None,
             samples: 64,
+            adaptive: 1,
             max_bounces: 6,
             draft: false,
             shot: None,
@@ -197,6 +203,7 @@ struct Shooting<'a> {
     width: u32,
     height: u32,
     samples: u32,
+    adaptive: u32,
     max_bounces: u32,
     shutter: f32,
     denoise: bool,
@@ -226,6 +233,7 @@ impl Shooting<'_> {
             .u64(self.width as u64)
             .u64(self.height as u64)
             .u64(self.samples as u64)
+            .u64(self.adaptive as u64)
             .u64(self.max_bounces as u64)
             .u64(
                 self.denoise as u64
@@ -243,6 +251,7 @@ impl Shooting<'_> {
             width: self.width,
             height: self.height,
             samples: self.samples,
+            adaptive: self.adaptive,
             max_bounces: self.max_bounces,
             max_volume_bounces: if self.draft { 4 } else { 12 },
             camera: Some(camera),
@@ -394,15 +403,28 @@ fn to_rgb8(image: &Image) -> Vec<u8> {
         .collect()
 }
 
-/// Starts ffmpeg reading raw RGB frames on its standard input.
-fn encoder(output: &Path, width: u32, height: u32, fps: f64, crf: u32) -> Result<std::process::Child, String> {
+/// Starts ffmpeg reading raw RGB frames on its standard input, with a sound file beside them.
+fn encoder(
+    output: &Path,
+    (width, height): (u32, u32),
+    fps: f64,
+    crf: u32,
+    sound: Option<&Path>,
+) -> Result<std::process::Child, String> {
     if let Some(folder) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
     }
-    Command::new("ffmpeg")
+    let mut command = Command::new("ffmpeg");
+    command
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(["-f", "rawvideo", "-pix_fmt", "rgb24"])
-        .args(["-s", &format!("{width}x{height}"), "-r", &format!("{fps}"), "-i", "-"])
+        .args(["-s", &format!("{width}x{height}"), "-r", &format!("{fps}"), "-i", "-"]);
+    if let Some(sound) = sound {
+        // `apad` and `shortest` give the film the length of its pictures.
+        command.arg("-i").arg(sound);
+        command.args(["-c:a", "aac", "-b:a", "192k", "-af", "apad", "-shortest"]);
+    }
+    command
         // sRGB pictures to BT.709 video, limited range, with the tags players need to show it right.
         .args([
             "-vf",
@@ -480,6 +502,7 @@ pub fn film(
         } else {
             options.samples
         },
+        adaptive: if options.draft { 1 } else { options.adaptive },
         max_bounces: if options.draft {
             options.max_bounces.min(3)
         } else {
@@ -638,7 +661,13 @@ pub fn film(
         Ok(grade.apply(&loaded.beauty, stops, luts[&key].as_ref(), frame as u32))
     };
     let mut child = match &options.output {
-        Some(output) => Some(encoder(output, width, height, story.fps, options.crf)?),
+        Some(output) => Some(encoder(
+            output,
+            (width, height),
+            story.fps,
+            options.crf,
+            options.sound.as_deref(),
+        )?),
         None => None,
     };
     if let Some(folder) = &options.frames_dir {

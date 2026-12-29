@@ -180,5 +180,5 @@
     }
   },
   "output": "close",
-  "place": { "stories": ["hello.story.json"] }
+  "place": { "stories": ["hello.story.json", "not-much.story.json"] }
 }

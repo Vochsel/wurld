@@ -15,6 +15,8 @@ pub struct StillOptions {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
+    /// Noisy pixels may take up to this many times the samples.
+    pub adaptive: u32,
     /// A camera of the scene by name. `None` is the scene's first camera.
     pub camera: Option<String>,
     pub denoise: bool,
@@ -32,6 +34,7 @@ impl Default for StillOptions {
             width: 960,
             height: 540,
             samples: 64,
+            adaptive: 1,
             camera: None,
             denoise: true,
             grade: Grade::still(),
@@ -88,6 +91,7 @@ pub fn shoot_scene(scene: &Scene, options: &StillOptions, time: f32, lut: Option
         width: options.width,
         height: options.height,
         samples: options.samples,
+        adaptive: options.adaptive,
         max_bounces: options.max_bounces,
         camera: Some(camera),
         time,

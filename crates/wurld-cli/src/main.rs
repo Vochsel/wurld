@@ -102,12 +102,18 @@ enum Command {
         /// Paths per pixel.
         #[arg(long, default_value_t = 64)]
         samples: u32,
+        /// Let noisy pixels, such as hair, take up to this many times the samples.
+        #[arg(long, default_value_t = 1)]
+        adaptive: u32,
         /// Where takes are kept. The default is .wurld-cache beside the story.
         #[arg(long)]
         cache: Option<PathBuf>,
         /// Also write every finished frame as a PNG into this folder.
         #[arg(long)]
         frames_dir: Option<PathBuf>,
+        /// A sound file to put under the pictures, from the first frame.
+        #[arg(long)]
+        sound: Option<PathBuf>,
         /// Grades as a JSON file (see `wurld_cli::film::Look`). The default is <story>.look.json if it exists.
         #[arg(long)]
         look: Option<PathBuf>,
@@ -208,6 +214,12 @@ struct LookOptions {
     /// Paths per pixel.
     #[arg(long, default_value_t = 64)]
     samples: u32,
+    /// Let noisy pixels, such as hair, take up to this many times the samples.
+    #[arg(long, default_value_t = 1)]
+    adaptive: u32,
+    /// Changes the pattern of the noise and nothing else.
+    #[arg(long, default_value_t = 0)]
+    noise_seed: u32,
     /// Keep the render's noise instead of filtering it.
     #[arg(long)]
     no_denoise: bool,
@@ -244,6 +256,8 @@ impl LookOptions {
                 width,
                 height,
                 samples: self.samples,
+                adaptive: self.adaptive,
+                seed: self.noise_seed,
                 camera: self.camera.clone(),
                 denoise: !self.no_denoise,
                 grade,
@@ -409,8 +423,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             jobs,
             size,
             samples,
+            adaptive,
             cache,
             frames_dir,
+            sound,
             look,
             titles,
             no_denoise,
@@ -436,8 +452,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 output: output.clone(),
                 cache: cache.clone(),
                 frames_dir: frames_dir.clone(),
+                sound: sound.clone(),
                 size: size.as_deref().map(parse_size).transpose()?,
                 samples: *samples,
+                adaptive: *adaptive,
                 draft: *draft,
                 shot: shot.clone(),
                 frames: frames.as_deref().map(parse_frames).transpose()?,

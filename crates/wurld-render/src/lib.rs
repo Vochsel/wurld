@@ -39,6 +39,9 @@ pub struct RenderSettings {
     pub height: u32,
     /// Paths per pixel.
     pub samples: u32,
+    /// Pixels that are still noisy, such as hair and soft shadow, may take up to this many
+    /// times `samples`. 1 gives every pixel the same.
+    pub adaptive: u32,
     /// Longest path, in bounces off surfaces.
     pub max_bounces: u32,
     /// The camera to render. `None` uses the scene's first camera.
@@ -66,6 +69,7 @@ impl Default for RenderSettings {
             width: 960,
             height: 540,
             samples: 64,
+            adaptive: 1,
             max_bounces: 6,
             camera: None,
             time: 0.0,
@@ -111,6 +115,9 @@ pub struct Frame {
 const BAKE_BUDGET: usize = 10_000_000;
 #[cfg(target_arch = "wasm32")]
 const BAKE_BUDGET: usize = 1_500_000;
+
+/// The relative error at which an adaptive pixel is done.
+const NOISE_FLOOR: f32 = 0.03;
 
 struct Lens {
     position: Vec3,
@@ -332,7 +339,19 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
             variance: 0.0,
         };
         let (mut sum, mut sum2) = (0.0f32, 0.0f32);
-        for s in 0..samples {
+        let most = samples.saturating_mul(settings.adaptive.max(1));
+        let mut taken = 0;
+        for s in 0..most {
+            // Every so often, stop if the picture would not change visibly any more.
+            if s >= samples.max(8) && s.is_multiple_of(4) {
+                let n = s as f32;
+                let mean = sum / n;
+                let variance = (sum2 / n - mean * mean).max(0.0) / (n - 1.0);
+                if variance.sqrt() < NOISE_FLOOR * (mean + 0.02) {
+                    break;
+                }
+            }
+            taken = s + 1;
             let mut sampler = Sampler::new(settings.seed, y * width + x, s);
             let jitter = sampler.next2();
             let lens_sample = sampler.next2();
@@ -359,13 +378,13 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
                 out.centre = first;
             }
         }
-        let scale = 1.0 / samples as f32;
+        let scale = 1.0 / taken as f32;
         out.beauty *= scale;
         out.albedo *= scale;
         out.normal *= scale;
-        if samples > 1 {
+        if taken > 1 {
             let mean = sum * scale;
-            out.variance = (sum2 * scale - mean * mean).max(0.0) / (samples - 1) as f32;
+            out.variance = (sum2 * scale - mean * mean).max(0.0) / (taken - 1) as f32;
         }
         out
     };

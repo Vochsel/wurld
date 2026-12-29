@@ -7,6 +7,7 @@
 //! - [`hair`], [`pelt`] and [`knit`] grow strands: hair, beards, fur and yarn.
 //! - [`body`] sculpts hands, trousers and shoes; [`rig`] is the skeleton that poses them.
 //! - [`character`] puts one person together from a [`CharacterSpec`].
+//! - [`speech`] moves the mouth to timed speech sounds.
 //! - [`perform`] turns a few keys into acting, with blinks, darting eyes and breath.
 //!
 //! Sculpting is in centimetres with the origin in the middle of the head;
@@ -26,6 +27,7 @@ pub mod pelt;
 pub mod perform;
 pub mod rig;
 pub mod sdf;
+pub mod speech;
 
 pub use character::{Character, CharacterPose, CharacterSpec};
 pub use nodes::register;

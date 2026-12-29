@@ -7,6 +7,7 @@
 use crate::character::{Character, CharacterPose};
 use crate::face::Expression;
 use crate::rig::{Stance, turn};
+use crate::speech::Speech;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use wurld_core::hash::rand01;
@@ -50,6 +51,8 @@ pub struct Performance {
     pub keys: Vec<Key>,
     /// Walks, in order. Between them the character stands where the last one ended.
     pub walks: Vec<Walk>,
+    /// Spoken lines. The mouth follows the sounds, and the head and brows the beat.
+    pub speech: Vec<Speech>,
     /// Extra blinks, at these times. Others come by themselves.
     pub blinks: Vec<f32>,
     /// Average seconds between the blinks that come by themselves. 0 turns them off.
@@ -66,6 +69,7 @@ impl Default for Performance {
         Self {
             keys: Vec::new(),
             walks: Vec::new(),
+            speech: Vec::new(),
             blinks: Vec::new(),
             blink_every: 3.4,
             breaths: 17.0,
@@ -88,6 +92,9 @@ impl Performance {
             if !Expression::is_channel(name) {
                 return Err(format!("performance: `{name}` is not a face channel"));
             }
+        }
+        for line in &p.speech {
+            line.line().map_err(|e| format!("performance: {e}"))?;
         }
         for body in p.keys.iter().filter_map(|k| k.body.as_ref()) {
             Stance::read(body).map_err(|e| format!("performance: {e}"))?;
@@ -174,7 +181,17 @@ impl Performance {
                 self.track(t, 0.0, |k| k.face.get(name).copied(), |a, b, s| a + (b - a) * s),
             );
         }
-        let head = self.head_at(t);
+        let lines: Vec<_> = self.speech.iter().filter_map(|s| s.line().ok()).collect();
+        let mut beat = 0.0f32;
+        for line in &lines {
+            let talk = line.at(t);
+            if talk.voiced > 0.0 || talk.beat > 0.0 {
+                talk.apply(&mut e);
+                beat = beat.max(talk.beat);
+            }
+        }
+        // The head dips on the beat of the voice.
+        let head = self.head_at(t) * Quat::from_rotation_x((2.6 * beat).to_radians());
 
         // The eyes jump rather than glide, and never rest quite still.
         let target = self.track(
@@ -198,7 +215,14 @@ impl Performance {
         who.look_from(&mut aimed, target + Vec3::new(jitter(91), jitter(92), 0.0));
         let mut e = aimed.expression;
 
-        let mut shut = self.blinks.iter().map(|b| blink(t - b)).fold(0.0f32, f32::max);
+        let pauses = lines.iter().flat_map(|l| l.pauses());
+        let mut shut = self
+            .blinks
+            .iter()
+            .copied()
+            .chain(pauses)
+            .map(|b| blink(t - b))
+            .fold(0.0f32, f32::max);
         if self.blink_every > 0.0 {
             for i in 0..=(t / self.blink_every) as u32 + 1 {
                 let at = (i as f32 + 0.15 + 0.7 * rand01(self.seed + 93, i)) * self.blink_every;

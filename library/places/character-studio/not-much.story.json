@@ -1,0 +1,162 @@
+{
+  "wurld": 1,
+  "id": "character-studio/not-much",
+  "title": "Moss doesn't say much",
+  "fps": 24,
+  "resolution": [
+    1280,
+    720
+  ],
+  "beats": [
+    {
+      "id": "talk",
+      "title": "Moss doesn't say much",
+      "shots": [
+        {
+          "id": "pip-hello",
+          "place": "character-studio",
+          "duration": 4.25,
+          "camera": {
+            "move": "keys",
+            "keys": [
+              {
+                "time": 0,
+                "position": [
+                  0.08,
+                  0,
+                  1.62
+                ],
+                "target": [
+                  0,
+                  -0.045,
+                  0
+                ],
+                "fov": 18
+              },
+              {
+                "time": 4,
+                "position": [
+                  0.06,
+                  0,
+                  1.52
+                ],
+                "target": [
+                  0,
+                  -0.04,
+                  0
+                ],
+                "fov": 18
+              }
+            ]
+          },
+          "params": {
+            "who": "pip",
+            "quality": 0.3,
+            "wall": [
+              0.05,
+              0.13,
+              0.17
+            ],
+            "performance": "{\"seed\":4,\"blink_every\":0,\"blinks\":[0.3],\"keys\":[{\"at\":0,\"head\":[2,0,0],\"look\":[0.05,0,1.5],\"body\":\"\",\"face\":{\"mouthSmile\":0.4,\"browInnerUp\":0.15,\"browOuterUp\":0,\"cheekSquint\":0.05,\"eyeSquint\":0,\"eyeWide\":0,\"mouthPress\":0,\"mouthFrown\":0,\"browDown\":0}},{\"at\":0.45,\"ease\":0.3,\"head\":[3,-3,-4],\"face\":{\"mouthSmile\":0.75,\"browOuterUp\":0.35,\"cheekSquint\":0.2,\"browInnerUp\":0.3}},{\"at\":1.85,\"ease\":0.12,\"look\":[-0.9,0.05,1.2]},{\"at\":2.1,\"ease\":0.5,\"head\":[-14,2,-3],\"body\":\"chest -5 0 0\",\"face\":{\"browOuterUp\":0.1}},{\"at\":3.05,\"ease\":0.12,\"look\":[0.05,0,1.5]},{\"at\":3.2,\"ease\":0.45,\"head\":[-1,0,-3],\"face\":{\"mouthSmile\":0.9,\"cheekSquint\":0.3}}],\"speech\":[{\"at\":0.35,\"sounds\":\"pau 0.170, hh 0.266, ax 0.316, l 0.569, ow 0.687, pau 0.914, ay 1.135, m 1.230, p 1.339, ih 1.446, p 1.611, pau 1.717, ae 1.780, n 1.830, d 1.873, dh 1.903, ih 1.964, s 2.130, ih 2.185, z 2.277, m 2.361, ay 2.462, f 2.575, r 2.678, eh 2.818, n 2.870, d 2.958, pau 3.085, m 3.168, ao 3.450, s 3.694, pau 3.782\"}]}"
+          }
+        },
+        {
+          "id": "moss-hello",
+          "place": "character-studio",
+          "duration": 3,
+          "camera": {
+            "move": "keys",
+            "keys": [
+              {
+                "time": 0,
+                "position": [
+                  -0.05,
+                  0.02,
+                  1.75
+                ],
+                "target": [
+                  0,
+                  -0.045,
+                  0
+                ],
+                "fov": 18
+              },
+              {
+                "time": 3,
+                "position": [
+                  -0.04,
+                  0.02,
+                  1.68
+                ],
+                "target": [
+                  0,
+                  -0.04,
+                  0
+                ],
+                "fov": 18
+              }
+            ]
+          },
+          "params": {
+            "who": "moss",
+            "quality": 0.3,
+            "wall": [
+              0.16,
+              0.07,
+              0.1
+            ],
+            "performance": "{\"seed\":9,\"blink_every\":0,\"blinks\":[0.55,1.5],\"keys\":[{\"at\":0,\"head\":[14,2,0],\"look\":[0.7,0,1.4],\"body\":\"\",\"face\":{\"mouthSmile\":0.1,\"browInnerUp\":0.5,\"browOuterUp\":0,\"cheekSquint\":0.05,\"eyeSquint\":0,\"eyeWide\":0.3,\"mouthPress\":0,\"mouthFrown\":0,\"browDown\":0}},{\"at\":0.75,\"ease\":0.12,\"look\":[-0.03,0,1.5]},{\"at\":1.05,\"ease\":0.45,\"head\":[2,0,3]},{\"at\":2.6,\"ease\":0.4,\"head\":[0,5,8],\"face\":{\"mouthSmile\":0.8,\"browInnerUp\":0.8,\"eyeWide\":0.1}}],\"speech\":[{\"at\":1.15,\"sounds\":\"pau 0.149, hh 0.266, ax 0.326, l 0.496, ow 0.744, pau 1.016\",\"energy\":1.15}]}"
+          }
+        },
+        {
+          "id": "pip-shrugs",
+          "place": "character-studio",
+          "duration": 3.25,
+          "camera": {
+            "move": "keys",
+            "keys": [
+              {
+                "time": 0,
+                "position": [
+                  0.06,
+                  0,
+                  1.5
+                ],
+                "target": [
+                  0,
+                  -0.035,
+                  0
+                ],
+                "fov": 18
+              },
+              {
+                "time": 3.25,
+                "position": [
+                  0.05,
+                  0,
+                  1.42
+                ],
+                "target": [
+                  0,
+                  -0.03,
+                  0
+                ],
+                "fov": 18
+              }
+            ]
+          },
+          "params": {
+            "who": "pip",
+            "quality": 0.3,
+            "wall": [
+              0.05,
+              0.13,
+              0.17
+            ],
+            "performance": "{\"seed\":5,\"blink_every\":0,\"blinks\":[],\"keys\":[{\"at\":0,\"head\":[-12,2,0],\"look\":[-0.9,0.05,1.2],\"body\":\"\",\"face\":{\"mouthSmile\":0.35,\"browInnerUp\":0.15,\"browOuterUp\":0,\"cheekSquint\":0.05,\"eyeSquint\":0,\"eyeWide\":0,\"mouthPress\":0,\"mouthFrown\":0,\"browDown\":0}},{\"at\":0.7,\"ease\":0.12,\"look\":[0.05,0,1.5]},{\"at\":0.95,\"ease\":0.4,\"head\":[4,3,5],\"face\":{\"mouthSmile\":0.3,\"browOuterUp\":0.45,\"browInnerUp\":0.3}},{\"at\":2.6,\"ease\":0.4,\"head\":[2,-1,-6],\"face\":{\"mouthSmile\":0.95,\"cheekSquint\":0.4,\"browOuterUp\":0.2}}],\"speech\":[{\"at\":0.75,\"sounds\":\"pau 0.231, m 0.286, ao 0.420, s 0.515, d 0.578, ah 0.678, z 0.756, n 0.807, t 0.864, s 0.947, ey 1.017, v 1.101, eh 1.182, r 1.302, iy 1.370, m 1.414, ah 1.581, ch 1.831, pau 1.979\"}]}"
+          }
+        }
+      ]
+    }
+  ]
+}

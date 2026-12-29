@@ -353,10 +353,11 @@ pub fn reproject(
             }
             let mut old = sum / total;
             // Keep the old colour within what this frame shows around the pixel, a little
-            // loosened: that lets noise average out and stops anything from trailing behind.
+            // loosened: that lets noise average out and stops anything from trailing behind. Two
+            // pixels each way, since what a denoiser leaves in hair is blotches wider than one.
             let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-            for dy in -1..=1 {
-                for dx in -1..=1 {
+            for dy in -2..=2 {
+                for dx in -2..=2 {
                     let c = rgb(current.pixels[at(x as i32 + dx, y as i32 + dy)]);
                     low = low.min(c);
                     high = high.max(c);

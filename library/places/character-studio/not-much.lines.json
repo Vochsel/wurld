@@ -1,0 +1,35 @@
+{
+  "voices": {
+    "pip": {
+      "flite": "slt",
+      "pitch": 260,
+      "stretch": 1.04
+    },
+    "moss": {
+      "flite": "rms",
+      "pitch": -420,
+      "stretch": 1.25,
+      "energy": 1.15
+    }
+  },
+  "lines": [
+    {
+      "shot": "pip-hello",
+      "at": 0.35,
+      "who": "pip",
+      "text": "Hello! I'm Pip. And this is my friend, Moss."
+    },
+    {
+      "shot": "moss-hello",
+      "at": 1.15,
+      "who": "moss",
+      "text": "Hello."
+    },
+    {
+      "shot": "pip-shrugs",
+      "at": 0.75,
+      "who": "pip",
+      "text": "Moss doesn't say very much."
+    }
+  ]
+}

@@ -217,21 +217,22 @@ impl Character {
                 "skin",
                 Material {
                     base_color: white,
-                    roughness: 0.42,
+                    roughness: 0.48,
                     ior: 1.42,
-                    scatter_radius: Vec3::new(0.0030, 0.0012, 0.0007),
-                    // Skin's oil: a second, tighter highlight.
-                    coat: 0.35,
-                    coat_roughness: 0.28,
+                    scatter_radius: Vec3::new(0.0024, 0.0010, 0.0006),
+                    // Skin's oil: a second, tighter highlight, faint, since an even gloss reads as
+                    // plastic. Pores are matt, which breaks up the shine, and down on the skin
+                    // catches light at the edges.
+                    coat: 0.16,
+                    coat_roughness: 0.3,
+                    sheen: 0.1,
+                    sheen_roughness: 0.35,
                     pattern: Some(PatternLayer {
-                        pattern: Pattern::Pores {
-                            size: 0.00077,
-                            seed: 91,
-                        },
+                        pattern: Pattern::Pores { size: 0.0014, seed: 91 },
                         space: PatternSpace::Object,
-                        color: white,
-                        roughness: 0.42,
-                        bump: -0.0001,
+                        color: Vec3::new(0.80, 0.70, 0.70),
+                        roughness: 0.72,
+                        bump: -0.0004,
                     }),
                     ..Default::default()
                 },
@@ -425,7 +426,7 @@ impl Character {
             solid(&self.skin, "skin", &|p| nod(rig.point(p))),
             solid(&self.teeth[0], "teeth", &stiff),
             solid(&self.teeth[1], "teeth", &|p| stiff(rig.jaw_point(p))),
-            solid(&self.tongue, "tongue", &|p| stiff(rig.jaw_point(p))),
+            solid(&self.tongue, "tongue", &|p| stiff(rig.tongue_point(p))),
         ];
         for side in [1.0f32, -1.0] {
             let gaze = rig.eye_rotation(&pose.expression, side);
