@@ -200,6 +200,22 @@ fn tube(part: &mut Part, rail: &Rail, look: &TubeLook, u: impl Fn(f32) -> f32) {
             }
             let (height, colour) = if simple && k > 0 {
                 (0.0, *part.cd.last().expect("the ring has a first point"))
+            } else if simple {
+                // One colour for the ring: the mean of the bark round it, so a
+                // coarse limb is not striped by whichever crack a sample fell in.
+                let mut mean = Vec3::ZERO;
+                for j in 0..5 {
+                    let a = (j as f32 + 0.37) / 5.0 * TAU;
+                    mean += bark(
+                        &look.sp.bark,
+                        Vec2::new(cos(a), sin(a)) * r,
+                        s + 0.21 * j as f32 * r,
+                        radius,
+                        look.seed,
+                    )
+                    .1;
+                }
+                (0.0, mean / 5.0 * look.tone)
             } else {
                 let around = Vec2::new(cos(angle), sin(angle)) * r;
                 let (h, c) = bark(&look.sp.bark, around, s, radius, look.seed);
@@ -635,7 +651,13 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
         );
         (0..variants)
             .map(|v| {
-                let soup = spray(&sp.leaf, cluster_length, lod.max(1), p.seed as u64 * 31 + v as u64, None);
+                let soup = spray(
+                    &sp.leaf,
+                    cluster_length,
+                    lod.max(1),
+                    p.seed as u64 * 31 + v as u64,
+                    None,
+                );
                 let mut proto = soup.into_geometry(&petal.name);
                 proto.materials.insert(petal.name.clone(), Arc::new(petal.clone()));
                 geo.instances.add_prototype(Arc::new(proto))
@@ -657,9 +679,7 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
     // No two trees, boughs or sprays are the same green: each leans a
     // little to yellow or to blue, and is a little lighter or darker.
     let vary = sp.leaf.vary;
-    let shade_of = |hue: f32, tone: f32| {
-        Vec3::new(1.0 + 0.34 * hue, 1.0 + 0.06 * hue, 1.0 - 0.4 * hue) * (1.0 + tone)
-    };
+    let shade_of = |hue: f32, tone: f32| Vec3::new(1.0 + 0.34 * hue, 1.0 + 0.06 * hue, 1.0 - 0.4 * hue) * (1.0 + tone);
     let tree_shade = shade_of(
         (rand01(p.seed ^ 0x7ee, 1) - 0.5) * 0.5 * vary,
         (rand01(p.seed ^ 0x7ee, 2) - 0.5) * 0.2 * vary,
@@ -681,7 +701,11 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
             let dir = (node.pos - from).normalize_or(Vec3::Y);
             let turn = rand01(p.seed ^ 0xe91c, i as u32 + 0x4000_0000) * TAU;
             let out = Quat::from_axis_angle(dir, turn) * dir.any_orthonormal_vector();
-            sprouts.push((i, node.pos + out * (node.radius * 0.8), (out + Vec3::Y * 0.7).normalize()));
+            sprouts.push((
+                i,
+                node.pos + out * (node.radius * 0.8),
+                (out + Vec3::Y * 0.7).normalize(),
+            ));
         }
     }
     for (i, node) in nodes.iter().enumerate() {
@@ -718,18 +742,24 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
             (rand01(p.seed ^ 0xb0f, b * 2 + 1) - 0.5) * 0.24 * vary,
         );
         let spray_shade = shade_of((h(5) - 0.5) * 0.5 * vary, (h(4) - 0.5) * 0.3);
+        // Far leaves are larger and flatter and would catch more light.
+        let far = [1.0, 1.0, 0.94, 0.86][lod];
         let flowering = !flowers.is_empty() && h(6) < bloom * (0.25 + 0.75 * sun);
         tints.push(if flowering {
             Vec3::splat(0.8 + 0.4 * h(4))
         } else {
-            Vec3::ONE.lerp(ratio, sun) * tree_shade * bough_shade * spray_shade
+            Vec3::ONE.lerp(ratio, sun) * tree_shade * bough_shade * spray_shade * far
         });
         ids.push(i as i32);
         owners.push(joint);
         weights.push(fixed.unwrap_or(along[i] / axis_length[node.axis as usize].max(1e-4)));
         leaf_triangles += cluster_triangles[variant];
         placed.push((
-            if flowering { flowers[variant] } else { prototypes[variant] },
+            if flowering {
+                flowers[variant]
+            } else {
+                prototypes[variant]
+            },
             Mat4::from_cols(
                 (x * size).extend(0.0),
                 (dir * size).extend(0.0),

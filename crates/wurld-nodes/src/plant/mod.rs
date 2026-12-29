@@ -149,8 +149,6 @@ pub fn register(registry: &mut Registry) {
         .cook(|c| {
             let species = species::Species::named(c.str("species"));
             let age = c.f32("age").clamp(1.0, 400.0);
-            let mut species = species;
-            species::dev_tweak(&mut species); // DEVTWEAK
             let natural = grow::height_at(&species, age, 1.0).max(0.05);
             let vigor = if c.f32("height") > 0.0 {
                 (c.f32("height") / natural).clamp(0.05, 20.0)

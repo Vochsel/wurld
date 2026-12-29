@@ -475,7 +475,7 @@ impl Species {
                 rate: 0.035,
                 shape: 1.25,
                 internode: 0.23,
-                apical: 0.72,
+                apical: 0.74,
                 apical_branch: 0.58,
                 decline: 0.0,
                 angle: 75.0,
@@ -948,64 +948,3 @@ impl Species {
         }
     }
 }
-
-// DEVTWEAK-BEGIN
-pub fn dev_tweak(sp: &mut Species) {
-    let Ok(text) = std::env::var("WURLD_SP") else { return };
-    for kv in text.split(',') {
-        let Some((k, v)) = kv.split_once('=') else { continue };
-        let Ok(v) = v.parse::<f32>() else { continue };
-        match k {
-            "max_height" => sp.max_height = v,
-            "rate" => sp.rate = v,
-            "shape" => sp.shape = v,
-            "internode" => sp.internode = v,
-            "apical" => sp.apical = v,
-            "apical_branch" => sp.apical_branch = v,
-            "decline" => sp.decline = v,
-            "angle" => sp.angle = v,
-            "flat" => sp.flat = v,
-            "even" => sp.even = v,
-            "buds" => sp.buds = v,
-            "tropism" => sp.tropism = v,
-            "tropism_branch" => sp.tropism_branch = v,
-            "weep" => sp.weep = v,
-            "seek" => sp.seek = v,
-            "gnarl" => sp.gnarl = v,
-            "tip_loss" => sp.tip_loss = v,
-            "shed" => sp.shed = v,
-            "upkeep" => sp.upkeep = v,
-            "clump" => sp.clump = v,
-            "leafiness" => sp.leafiness = v,
-            "clear" => sp.clear = v,
-            "stubs" => sp.stubs = v,
-            "sag" => sp.sag = v,
-            "level" => sp.level = v,
-            "rise" => sp.rise = v,
-            "upturn" => sp.upturn = v,
-            "ring" => sp.ring = v,
-            "epicormic" => sp.epicormic = v,
-            "deadwood" => sp.deadwood = v,
-            "pipe" => sp.pipe = v,
-            "twig_radius" => sp.twig_radius = v,
-            "flare" => sp.flare = v,
-            "buttress" => sp.buttress = v,
-            "stiffness" => sp.stiffness = v,
-            "leaf.length" => sp.leaf.length = v,
-            "leaf.width" => sp.leaf.width = v,
-            "leaf.petiole" => sp.leaf.petiole = v,
-            "leaf.angle" => sp.leaf.angle = v,
-            "leaf.droop" => sp.leaf.droop = v,
-            "leaf.curl" => sp.leaf.curl = v,
-            "leaf.spurs" => sp.leaf.spurs = v,
-            "leaf.tufted" => sp.leaf.tufted = v,
-            "leaf.vary" => sp.leaf.vary = v,
-            "whorl" => sp.whorl = v as usize,
-            "leaf.per_node" => sp.leaf.per_node = v as usize,
-            "leaf.sprigs" => sp.leaf.sprigs = v as usize,
-            "leaf.years" => sp.leaf.years = v as u16,
-            _ => {}
-        }
-    }
-}
-// DEVTWEAK-END

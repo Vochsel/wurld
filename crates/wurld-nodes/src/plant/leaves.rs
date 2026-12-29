@@ -376,11 +376,7 @@ pub fn spray(leaf: &LeafSpec, length: f32, lod: usize, seed: u64, mut sprig: Opt
     let count = ((leaf.per_node as f32 * keep * (1.0 + 0.22 * leaf.sprigs as f32)).ceil() as usize).max(1);
     for i in 0..count {
         // The shoot keeps a little under its share of the leaves.
-        let (stem_base, stem, stem_length) = stems[if i % (stems.len() + 1) == 0 {
-            0
-        } else {
-            i % stems.len()
-        }];
+        let (stem_base, stem, stem_length) = stems[if i % (stems.len() + 1) == 0 { 0 } else { i % stems.len() }];
         let even = 0.2 + 0.8 * (i as f32 + rng.f32() * 0.7) / count as f32;
         let tip = 1.0 - 0.55 * rng.f32() * rng.f32();
         let t = even + (tip - even) * leaf.tufted;

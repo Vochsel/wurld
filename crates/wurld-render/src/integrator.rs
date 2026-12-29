@@ -304,7 +304,10 @@ impl World {
         let mut wet = 0.0f32;
         for w in &self.waters {
             let mut hit = Hit::none(WET_REACH);
-            if self.accel.intersect(w.root, p, Vec3::NEG_Y, 0.0, 0.0, 0, false, &mut hit) {
+            if self
+                .accel
+                .intersect(w.root, p, Vec3::NEG_Y, 0.0, 0.0, 0, false, &mut hit)
+            {
                 let dry = hit.t / WET_REACH;
                 wet = wet.max(1.0 - dry * dry);
             }

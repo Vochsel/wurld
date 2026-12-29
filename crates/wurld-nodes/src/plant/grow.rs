@@ -207,7 +207,9 @@ impl Sim<'_> {
         // Near the ground there is grass, browsing and half a sky.
         let clear = self.sp.clear * self.canopy;
         let bole = if clear > 0.0 {
-            (1.6 * p.y / clear - 0.6).clamp(0.0, 1.0)
+            // A seedling is all in the light: the bole clears as the tree rises.
+            let young = 1.0 - wurld_core::math::smoothstep(1.5, 5.0, self.canopy);
+            (1.6 * p.y / clear - 0.6).clamp(0.0, 1.0).max(young)
         } else {
             1.0
         };
@@ -859,8 +861,16 @@ fn finish(sim: Sim, age: u16) -> Skeleton {
             let mut angle = if order == 0 {
                 0.0
             } else {
-                (sp.sag * flat * 0.016 * (0.12 + thin) * if young { 0.35 } else { 0.6 + 0.9 * (years / 14.0).min(1.0) })
-                    .min(0.05)
+                (sp.sag
+                    * flat
+                    * 0.016
+                    * (0.12 + thin)
+                    * if young {
+                        0.35
+                    } else {
+                        0.6 + 0.9 * (years / 14.0).min(1.0)
+                    })
+                .min(0.05)
             };
             if young && order > 0 {
                 angle -= (tilt[p] * 0.22 * sp.upturn * flat).min(0.07);
@@ -888,7 +898,9 @@ fn finish(sim: Sim, age: u16) -> Skeleton {
             .filter(|n| n.parent == NONE)
             .fold(0.0f32, |r, n| r.max(n.radius));
         let stems = sp.stems.max(1) as f32;
-        let target = sp.ring * pow(age as f32, 0.8) * pow(sim.p.vigor.clamp(0.05, 4.0), 0.6)
+        let target = sp.ring
+            * pow(age as f32, 0.8)
+            * pow(sim.p.vigor.clamp(0.05, 4.0), 0.6)
             * (1.0 - 0.3 * sim.p.crowding.clamp(0.0, 1.0))
             / stems.sqrt();
         if trunk > 1e-4 {
