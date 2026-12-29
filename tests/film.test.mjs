@@ -5,7 +5,7 @@ import { metadata } from '../tools/sound.mjs'
 import { reels } from '../tools/film-cache.mjs'
 import { exposure, tour, timing } from '../tools/tour.mjs'
 import { abandonEncode, validateEdit, isCupHold, validatePackets } from '../tools/movie.mjs'
-import { contrast } from '../tools/check-drive.mjs'
+import { contrast, strikeOffset } from '../tools/check-drive.mjs'
 import { ballFlight, IMPACT, puttDuration, radius, trajectory } from '../src/engine/swing.js'
 import { indexSurvey } from '../src/engine/geo.js'
 import { plan } from '../worlds/teven/recipe.js'
@@ -188,6 +188,20 @@ test('one continuous flypast tracks the drive from impact to rest at different e
       assert(Math.abs(age - duration - i * interval) < 1e-5)
     }
   }
+})
+
+test('the encoded strike checks both channels and catches a slip of one frame', () => {
+  const pcm = Buffer.alloc(9600 * 4)
+  const peak = (offset, channel, level) => pcm.writeInt16LE(level, (4800 + offset) * 4 + channel * 2)
+  assert.throws(() => strikeOffset(pcm, 30), /Silent/)
+  assert.throws(() => strikeOffset(pcm.subarray(4), 30), /Incomplete/)
+  peak(-2400, 0, 9200) // swish
+  peak(27, 1, -20600)
+  assert.equal(strikeOffset(pcm, 30), 27 / 48000)
+  peak(-1600, 0, 22000)
+  assert.throws(() => strikeOffset(pcm, 30), /misses contact/)
+  peak(1600, 1, -30000)
+  assert.throws(() => strikeOffset(pcm, 30), /misses contact/)
 })
 
 test('the encoded drive check distinguishes a ball from an empty or uniformly bright crop', () => {
