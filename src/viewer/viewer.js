@@ -5,17 +5,12 @@ import { widgets, cardTotals } from './widgets.js'
 import { courseMap } from './map.js'
 import { daylight } from './daylight.js'
 import { listen } from './listen.js'
-import { clamp } from '../engine/shared.js'
+import { change, hud } from './hud.js'
+import { clamp } from '../engine/curves.js'
 
 const el = (id) => document.getElementById(id)
 const elapsed = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
-const change = (key, value) => {
-  const url = new URL(location.href)
-  if (value == null) url.searchParams.delete(key)
-  else url.searchParams.set(key, value)
-  history.replaceState(null, '', url)
-}
 function dissolve(canvas) {
   const snap = document.createElement('canvas')
   snap.id = 'still'
@@ -44,7 +39,6 @@ export function startViewer(W, site, views, q, failure) {
   const canvas = W.rd.domElement,
     fade = dissolve(canvas)
   let current = home,
-    menu = null,
     orbit = null,
     loading = false,
     tour = null
@@ -52,82 +46,21 @@ export function startViewer(W, site, views, q, failure) {
   const sky = daylight(W, change)
   const busy = () => loading || !!orbit?.phase
   const nav = navigation(W, manual, busy)
-  const focus = () => canvas.focus({ preventScroll: true })
-
-  function panel(name, keyboard = false) {
-    for (const b of ui.querySelectorAll('[aria-controls]')) {
-      const id = b.getAttribute('aria-controls')
-      el(id).hidden = id !== name
-      b.setAttribute('aria-expanded', id === name)
-    }
-    menu = name
-    if (name === 'atlas') map?.layout()
-    if (name && keyboard) el(name).querySelector('input,button:not([data-close]),a')?.focus()
-  }
-  panel(null)
-  ui.querySelectorAll('[aria-controls]').forEach(
-    (b) =>
-      (b.onclick = (e) => {
-        const name = b.getAttribute('aria-controls')
-        panel(menu === name ? null : name, e.detail === 0)
-      }),
-  )
-  ui.querySelectorAll('[data-close]').forEach(
-    (b) =>
-      (b.onclick = () => {
-        panel(null)
-        focus()
-      }),
-  )
-  document.addEventListener(
-    'pointerdown',
-    (e) => {
-      if (menu && !e.target.closest('.panel,[aria-controls]')) panel(null)
+  const page = hud(ui, canvas, {
+    onPanel: (name) => name === 'atlas' && map?.layout(),
+    onTap([x, y]) {
+      if (busy() || tour) return
+      const b = canvas.getBoundingClientRect()
+      W.water.userData.ripple(
+        W.cam,
+        (2 * (x - b.x)) / b.width - 1,
+        1 - (2 * (y - b.y)) / b.height,
+        W.floor,
+        W.sound,
+      )
     },
-    true,
-  )
-  document.addEventListener('focusin', (e) => {
-    if (menu && !e.target.closest('.panel,[aria-controls]')) panel(null)
   })
-  const hide = (hidden) => {
-    panel(null)
-    el('hud').hidden = hidden
-    el('restore').hidden = !hidden
-    focus()
-  }
-  el('restore').onclick = () => hide(false)
-  el('hide').onclick = () => hide(true)
-  // A tap on the empty scene restores the HUD. Ignore drags and pinches.
-  let tap
-  canvas.addEventListener('pointerdown', (e) => {
-    tap = e.isPrimary && e.button === 0 ? [e.clientX, e.clientY] : null
-  })
-  canvas.addEventListener('pointerup', (e) => {
-    if (tap && Math.hypot(tap[0] - e.clientX, tap[1] - e.clientY) < 5) {
-      if (el('hud').hidden) hide(false)
-      else if (!busy() && !tour) {
-        const b = canvas.getBoundingClientRect()
-        W.water.userData.ripple(
-          W.cam,
-          (2 * (tap[0] - b.x)) / b.width - 1,
-          1 - (2 * (tap[1] - b.y)) / b.height,
-          W.floor,
-          W.sound,
-        )
-      }
-    }
-    tap = null
-  })
-  let messageTimer
-  function notify(text) {
-    const note = el('notice')
-    note.textContent = text
-    note.hidden = false
-    clearTimeout(messageTimer)
-    messageTimer = setTimeout(() => {
-      note.hidden = true
-    }, 4600)
-  }
+  const { panel, focus, notify } = page
   listen(W, el('sound'), notify)
   function details(s) {
     current = s
@@ -173,7 +106,7 @@ export function startViewer(W, site, views, q, failure) {
       stop()
       locationFor(current)
     }
-    if (menu) panel(null)
+    if (page.menu) panel(null)
     el('reset').hidden = false
   }
   function go(s, animate = true) {
@@ -346,45 +279,20 @@ export function startViewer(W, site, views, q, failure) {
   if (site.earth) el('globe').onclick = globe
   el('back').onclick = el('marker').onclick = globe
   el('finish').onclick = () => orbit?.skip()
-  const fullscreen = async () => {
-    if (!document.fullscreenEnabled) return
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen()
-      else await document.documentElement.requestFullscreen()
-    } catch {
-      notify('Fullscreen is unavailable in this window.')
-    }
-  }
-  const full = el('full')
-  full.hidden = !document.fullscreenEnabled
-  full.onclick = fullscreen
-  document.addEventListener('fullscreenchange', () => {
-    const exit = !!document.fullscreenElement
-    full.innerHTML = icon(exit ? 'exit' : 'full')
-    full.title = exit ? 'Exit fullscreen' : 'Enter fullscreen'
-    full.setAttribute('aria-label', full.title)
-  })
   addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return
-    const key = e.key.toLowerCase()
+    const key = e.key.toLowerCase(),
+      typing = e.target.matches('input,textarea,select,[contenteditable]')
+    if ((key === 'escape' || !typing) && page.shortcut(e)) return
     if (key === 'escape') {
-      if (menu) {
-        panel(null)
-        focus()
-      } else if (el('hud').hidden) hide(false)
-      else if (orbit?.phase === 'in') orbit.skip()
+      if (orbit?.phase === 'in') orbit.skip()
       else if (orbit?.phase) globe()
       else if (tour) go(tour.origin)
       return
     }
-    if (e.target.matches('input,textarea,select,[contenteditable]')) return
-    if (key === 'h') hide(!el('hud').hidden)
-    else if (key === 'm' && !el('sound').hidden) el('sound').click()
-    else if (key === 'f') fullscreen()
-    else if (key === '?') {
-      hide(false)
-      panel('guide')
-    } else if (key === 'g') globe()
+    if (typing) return
+    if (key === 'm' && !el('sound').hidden) el('sound').click()
+    else if (key === 'g') globe()
     else if (!busy()) {
       if (key === 'r') go(current)
       else if (key === '0') go(home)

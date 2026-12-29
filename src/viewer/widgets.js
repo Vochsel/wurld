@@ -17,7 +17,7 @@ export function cardTotals(stops) {
   return stops.length + ' holes · Par ' + par + ' · ' + distance + ' m'
 }
 
-export function widgets(W, site, { places, stops, tees, active }) {
+export function widgets(W, site, { places, stops, tees, active, controls }) {
   const course = stops.length > 0
   const lang = course ? 'Choose hole' : 'Views'
   const tools = document.getElementById('ui')
@@ -83,22 +83,23 @@ export function widgets(W, site, { places, stops, tees, active }) {
       <button class="option place" data-view="overview">Course overview${icon('reset')}</button>`,
     )}`
     : ''
-  const help = `<dl>
-      <dt>Orbit</dt><dd>Drag</dd>
-      <dt>Zoom</dt><dd>Scroll or pinch</dd>
-      <dt>Pan</dt><dd>Shift + drag or two fingers</dd>
-      <dt>Make ripples</dt><dd>Tap nearby water</dd>
-      <dt>Move</dt><dd>W A S D</dd>
-      <dt>Down / up</dt><dd>Q / E</dd>
-      <dt>Travel faster</dt><dd>Hold Shift</dd>
-      ${course ? '<dt>Overview / holes</dt><dd>0 / 1 – 9</dd>' : ''}
-      <dt>Play / pause</dt><dd>Space</dd>
-      <dt>Sound on / off</dt><dd>M</dd>
-      <dt>Reset view</dt><dd>R</dd>
-      ${site.earth ? '<dt>Globe</dt><dd>G</dd>' : ''}
-      <dt>Hide / show controls</dt><dd>H</dd>
-      <dt>Close / return</dt><dd>Esc</dd>
-    </dl><button id="hide" class="option">Hide controls <small>Tap scene to show</small></button>
+  controls ??= [
+    ['Orbit', 'Drag'],
+    ['Zoom', 'Scroll or pinch'],
+    ['Pan', 'Shift + drag or two fingers'],
+    ['Make ripples', 'Tap nearby water'],
+    ['Move', 'W A S D'],
+    ['Down / up', 'Q / E'],
+    ['Travel faster', 'Hold Shift'],
+    ...(course ? [['Overview / holes', '0 / 1 – 9']] : []),
+    ['Play / pause', 'Space'],
+    ['Sound on / off', 'M'],
+    ['Reset view', 'R'],
+    ...(site.earth ? [['Globe', 'G']] : []),
+    ['Hide / show controls', 'H'],
+    ['Close / return', 'Esc'],
+  ]
+  const help = `<dl>${controls.map(([what, how]) => `<dt>${what}</dt><dd>${how}</dd>`).join('')}</dl><button id="hide" class="option">Hide controls <small>Tap scene to show</small></button>
     <a class="option"  href="./credits.html" target="_blank" rel="noopener">Sources and credits ${icon('next')}</a>`
   tools.innerHTML = `
     <div id="hud">
@@ -136,7 +137,7 @@ export function widgets(W, site, { places, stops, tees, active }) {
         <button id="finish" class="pill glass">Skip flight ${icon('next')}</button>
       </div>
       <button id="marker" class="glass" hidden>${site.name}</button>
-      <a id="credits" href="./credits.html" target="_blank" rel="noopener">${site.earth ? '© OpenStreetMap contributors · ' : ''}Credits</a>
+      <a id="credits" href="./credits.html" target="_blank" rel="noopener">${site.osm ? '© OpenStreetMap contributors · ' : ''}Credits</a>
       ${panel('worlds', 'Worlds', locationList + generate)}
       ${panel(
         'day',

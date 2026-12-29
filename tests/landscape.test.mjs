@@ -6,7 +6,7 @@ import { infinityRadius } from '../src/engine/lens.js'
 import { reader, field, indexSurvey, inside, resample } from '../src/engine/geo.js'
 import { landscape, proceduralSurvey } from '../src/engine/survey.js'
 import { rail } from '../src/engine/track.js'
-import { sunAt } from '../src/engine/sky.js'
+import { sunAt } from '../src/engine/sun.js'
 import { clockLabel, daylightBounds } from '../src/viewer/daylight.js'
 import { stones } from '../src/engine/masonry.js'
 import { pace } from '../src/engine/build.js'
@@ -330,7 +330,8 @@ test('the registry and local globe and actor assets form a standalone tree', asy
     assert.equal(id, site.id)
     const recipe = await recipes[id]()
     assert.equal(typeof recipe.views, 'function')
-    assert(recipe.survey || existsSync('public/worlds/' + id + '/geo.bin'))
+    if (site.kind === 'venue') assert(existsSync('public/worlds/' + id + '/geo.json'))
+    else assert(recipe.survey || existsSync('public/worlds/' + id + '/geo.bin'))
     if (site.earth)
       for (const k of ['area', 'detail', 'terrain', 'region', 'district']) {
         assert(existsSync('public/earth/' + id.slice(0, 8) + '-' + k + '.webp'))

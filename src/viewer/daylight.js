@@ -1,6 +1,6 @@
 import { rainAt, siteDay } from '../engine/conditions.js'
-import { sunAt } from '../engine/sky.js'
-import { clamp } from '../engine/shared.js'
+import { sunAt } from '../engine/sun.js'
+import { clamp } from '../engine/curves.js'
 
 export function clockLabel(minutes) {
   const hour = Math.floor(minutes / 60) % 24
@@ -57,7 +57,9 @@ export function daylightBounds({ day, offset }, lat, lng) {
   return [start, noon, end]
 }
 
-export function daylight(W, onChange) {
+// night: let the slider run round the clock. A landscape without the sun is
+// dark, while a street has its lamps.
+export function daylight(W, onChange, { night = false } = {}) {
   const slider = document.getElementById('hour')
   const clock = document.querySelector('#clock time')
   const output = document.querySelector('#day output')
@@ -77,9 +79,10 @@ export function daylight(W, onChange) {
   function resetRange() {
     const date = siteDay(W.plan.start, calendar.value)
     const [rise, noon, set] = daylightBounds(date, W.geo.lat, W.geo.lng)
-    slider.min = min = rise
-    slider.max = max = set
-    presets = [Math.min(min + 94, noon), noon, Math.max(noon, max - 58)]
+    slider.min = min = night ? 0 : rise
+    slider.max = max = night ? 1439 : set
+    // Evening is the last warm light over land, and just after lighting-up time in a street.
+    presets = [Math.min(rise + 94, noon), noon, night ? Math.min(set + 24, 1439) : Math.max(noon, set - 58)]
   }
   function label(value) {
     output.value = clock.textContent = clockLabel(value)

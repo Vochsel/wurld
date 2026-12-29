@@ -191,3 +191,23 @@ export function siteDay(start, value) {
   }
   return { ...start, day: value, offset }
 }
+
+// The same conditions as src/kit/scene.js takes them: one figure for cloud, and
+// the wind as km/h and the bearing it comes from. The local z axis points south.
+export function outlook(state) {
+  return {
+    name: skies[state.key].label,
+    temp: 22,
+    cloud: Math.min(1, state.cloud * 0.9 + state.deck * 0.5),
+    rain: state.rain,
+    snow: 0,
+    fog: state.key === 'mist',
+    storm: false,
+    wind: state.speed * 3.6,
+    from: ((Math.atan2(-state.x, state.z) * 180) / Math.PI + 360) % 360,
+  }
+}
+
+// Minutes since Monday began. It decides who is in a venue.
+export const weekMinutes = (day, hour) =>
+  ((new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7) * 1440 + hour * 60
