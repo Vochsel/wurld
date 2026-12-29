@@ -68,7 +68,7 @@ pub(crate) struct LocalLight {
     pub shape: LightShape,
     /// Radiant intensity for point and spot lights, radiance for area lights.
     pub emission: Vec3,
-    power: f32,
+    pub(crate) power: f32,
 }
 
 fn luminance(c: Vec3) -> f32 {

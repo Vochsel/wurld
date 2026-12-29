@@ -1550,10 +1550,12 @@ name = "wurld-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "pollster",
  "serde",
  "serde_json",
  "wurld-anim",
  "wurld-core",
+ "wurld-gpu",
  "wurld-graph",
  "wurld-io",
  "wurld-nodes",
@@ -1588,11 +1590,14 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "pollster",
+ "serde_json",
  "thiserror",
  "wasm-bindgen",
  "web-sys",
  "wgpu",
  "wurld-core",
+ "wurld-io",
+ "wurld-render",
 ]
 
 [[package]]

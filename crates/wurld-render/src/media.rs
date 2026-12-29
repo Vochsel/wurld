@@ -34,10 +34,10 @@ pub fn sample_hg(d: Vec3, g: f32, u: [f32; 2]) -> Vec3 {
 /// Height fog, thinning exponentially upwards.
 #[derive(Clone, Copy, Debug)]
 pub struct FogMedium {
-    density: f32,
-    base: f32,
+    pub(crate) density: f32,
+    pub(crate) base: f32,
     /// Decay per metre of height.
-    k: f32,
+    pub(crate) k: f32,
     pub albedo: Vec3,
 }
 
@@ -109,11 +109,11 @@ impl FogMedium {
 /// Cauliflower noise that repeats: Worley cells turned over, so each is a round puff, in three
 /// sizes laid on one another. Stored once as a cube and read with wrap-around, which is far
 /// cheaper than searching cells at every density lookup.
-struct Puffs {
-    data: Vec<f32>,
+pub(crate) struct Puffs {
+    pub(crate) data: Vec<f32>,
 }
 
-const PUFF_SIZE: usize = 64;
+pub(crate) const PUFF_SIZE: usize = 64;
 
 impl Puffs {
     fn get() -> &'static Puffs {
@@ -191,23 +191,23 @@ impl Puffs {
 /// layer also keeps the shadow it casts on the ground and how deep each part of it lies in
 /// cloud as the sun sees it.
 pub struct CloudLayer {
-    base: f32,
-    top: f32,
+    pub(crate) base: f32,
+    pub(crate) top: f32,
     /// Grid of cloud shape in 0..1, column by column.
-    grid: Vec<f32>,
-    n: usize,
-    ny: usize,
-    min: Vec2,
-    cell: f32,
-    offset: Vec3,
+    pub(crate) grid: Vec<f32>,
+    pub(crate) n: usize,
+    pub(crate) ny: usize,
+    pub(crate) min: Vec2,
+    pub(crate) cell: f32,
+    pub(crate) offset: Vec3,
     /// Extinction per metre at full density.
     pub sigma: f32,
-    sun: Vec3,
+    pub(crate) sun: Vec3,
     /// Fraction of sunlight reaching the ground, indexed by where the ray to the sun crosses the cloud base.
-    shadow: Vec<f32>,
+    pub(crate) shadow: Vec<f32>,
     /// Optical depth from each cell of a coarser grid towards the sun.
-    light: Vec<f32>,
-    puffs: &'static Puffs,
+    pub(crate) light: Vec<f32>,
+    pub(crate) puffs: &'static Puffs,
 }
 
 /// What [`CloudLayer::march`] finds along a ray.
@@ -227,7 +227,7 @@ pub struct CloudSeen {
 
 /// Horizontal reach of the cloud grid from its centre, in metres.
 const CLOUD_REACH: f32 = 22_000.0;
-const SHADOW_SIZE: usize = 512;
+pub(crate) const SHADOW_SIZE: usize = 512;
 const CLOUD_SIGMA: f32 = 0.045;
 /// Cells of the cloud grid per cell of the light grid, across the ground.
 const LIGHT_STEP: usize = 2;
@@ -642,11 +642,11 @@ fn for_each_chunk(data: &mut [f32], size: usize, work: &impl Fn(usize, &mut [f32
 
 /// A volume grid placed in the world.
 pub struct VolumeBox {
-    volume: Arc<Volume>,
-    to_local: Affine3A,
+    pub(crate) volume: Arc<Volume>,
+    pub(crate) to_local: Affine3A,
     /// Extinction per metre at the densest voxel.
-    majorant: f32,
-    density: f32,
+    pub(crate) majorant: f32,
+    pub(crate) density: f32,
     pub albedo: Vec3,
     pub emission: Vec3,
 }

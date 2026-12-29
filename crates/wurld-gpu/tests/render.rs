@@ -382,3 +382,63 @@ fn skies_and_materials() {
     let ground = frame.at(0.1, 0.9);
     assert!(ground.x > 0.25 && (ground.x - ground.z).abs() < 0.05, "{ground}");
 }
+
+/// The triangle ceiling leaves out what is smallest on screen, and the curve budget thins
+/// curves; both are for devices that cannot hold or draw a heavy scene whole.
+#[test]
+fn a_ceiling_and_a_curve_budget_bound_a_heavy_scene() {
+    if common::renderer(8, 8).is_none() {
+        return;
+    }
+    let (floor, block) = courtyard();
+    let block_triangles = 12;
+    let mut places = Vec::new();
+    for z in -20..20 {
+        for x in -20..20 {
+            places.push(Mat4::from_translation(Vec3::new(x as f32 * 6.0, 0.0, z as f32 * 6.0)));
+        }
+    }
+    // A hundred hairs of ten points each: 2000 ribbon vertices.
+    let mut hair = Geometry::new();
+    for strand in 0..100 {
+        let first = hair.num_points() as u32;
+        hair.add_points((0..10).map(|i| Vec3::new(strand as f32 * 0.05 - 2.5, 0.2 * i as f32, 2.0)));
+        hair.add_polyline(&(first..first + 10).collect::<Vec<_>>());
+    }
+    let world = scene(&[
+        (floor, vec![Mat4::IDENTITY]),
+        (block, places),
+        (Arc::new(hair), vec![Mat4::IDENTITY]),
+    ]);
+    let open = |triangle_limit: usize, curve_budget: usize| {
+        let settings = wurld_gpu::GpuSettings {
+            width: WIDTH,
+            height: HEIGHT,
+            triangle_limit,
+            curve_budget,
+            ..Default::default()
+        };
+        let mut renderer = pollster::block_on(wurld_gpu::Renderer::new_headless(settings)).unwrap();
+        renderer.set_scene(&world).unwrap();
+        renderer.render(&camera(), 0.0).unwrap();
+        let pixels = pollster::block_on(renderer.read_rgba8()).unwrap();
+        (renderer.stats(), pixels)
+    };
+    let (whole, picture) = open(0, 0);
+    assert_eq!(whole.curve_vertices, 2000);
+    assert!(whole.triangles > 60 * block_triangles, "{whole:?}");
+
+    let (bound, bound_picture) = open(40 * block_triangles, 500);
+    assert_eq!(bound.curve_vertices, 2000, "what the scene has, not what was kept");
+    assert!(bound.triangles <= 40 * block_triangles, "{bound:?}");
+    assert!(bound.triangles > 20 * block_triangles, "{bound:?}");
+    // Still a picture of the courtyard: most pixels are what they were.
+    let same = picture
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bound_picture.as_chunks::<4>().0)
+        .filter(|(a, b)| (0..3).all(|c| a[c].abs_diff(b[c]) < 24))
+        .count();
+    assert!(same * 2 > picture.len() / 4, "{same} pixels agree");
+}

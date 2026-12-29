@@ -3,6 +3,7 @@
 //! arguments; a pipeline can call the same functions.
 
 pub mod clean;
+pub mod device;
 pub mod film;
 pub mod make;
 pub mod shoot;

@@ -18,10 +18,12 @@ mod denoise;
 pub mod fibre;
 mod integrator;
 mod media;
+pub mod pack;
 mod sampler;
 pub mod skin;
 mod sky;
 pub mod text;
+pub mod tiles;
 
 use accel::Accel;
 pub use denoise::{DenoiseSettings, History, denoise, denoise_image, reproject};

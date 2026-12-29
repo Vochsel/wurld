@@ -284,7 +284,7 @@ impl View {
     /// Chooses what to draw: chunks of instances inside the clip volume of
     /// `matrix`, thinned where instances are only a few pixels across, and
     /// thinned further if that still is more than `budget` triangles.
-    fn cull(&mut self, scene: &GpuScene, matrix: &Mat4, detail: Detail, budget: usize) {
+    fn cull(&mut self, scene: &GpuScene, matrix: &Mat4, detail: Detail, budget: usize, limit: usize) {
         let key = (*matrix, detail, scene.instance_version);
         if self.key == Some(key) {
             return;
@@ -332,6 +332,20 @@ impl View {
             for pick in picks.iter_mut().filter(|p| small(p.3)) {
                 pick.2 = ((pick.2 as f32 * factor).ceil() as u32).max(1);
             }
+        }
+        if limit > 0 {
+            // A ceiling: the largest on screen first, and nothing once it is reached.
+            let mut order: Vec<usize> = (0..picks.len()).collect();
+            order.sort_by(|&a, &b| picks[b].3.total_cmp(&picks[a].3).then(a.cmp(&b)));
+            let mut left = limit;
+            for (rank, i) in order.into_iter().enumerate() {
+                let each = (scene.draws[picks[i].0 as usize].triangles as usize).max(1);
+                // The largest thing in view is drawn whatever it weighs.
+                let fit = (left / each).max((rank == 0) as usize);
+                picks[i].2 = picks[i].2.min(fit as u32);
+                left = left.saturating_sub(picks[i].2 as usize * each);
+            }
+            picks.retain(|pick| pick.2 > 0);
         }
         self.runs.clear();
         self.runs.resize(scene.draws.len(), Vec::new());
@@ -423,11 +437,8 @@ impl Inner {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("wurld"),
-                // The hair of a few characters goes past the default size of a buffer.
-                required_limits: wgpu::Limits {
-                    max_buffer_size: adapter.limits().max_buffer_size,
-                    ..base.using_resolution(adapter.limits())
-                },
+                // Nothing past what every device has: large scenes are split over buffers.
+                required_limits: base.using_resolution(adapter.limits()),
                 ..Default::default()
             })
             .await
@@ -1106,7 +1117,7 @@ impl Inner {
             &self.material_layout,
             &self.water_layout,
             scene,
-            self.settings.instance_budget,
+            (self.settings.instance_budget, self.settings.curve_budget),
         );
         if environment != scene.environment {
             self.sky = SkyDome::new(&scene.environment);
@@ -1116,6 +1127,7 @@ impl Inner {
         let upload = self.scene.stats;
         self.stats.meshes = upload.meshes;
         self.stats.placed = upload.placed;
+        self.stats.curve_vertices = upload.curve_vertices;
         self.stats.meshes_uploaded = upload.meshes_uploaded;
         self.stats.materials = upload.materials;
         self.stats.materials_uploaded = upload.materials_uploaded;
@@ -1313,17 +1325,18 @@ impl Inner {
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
 
         let budget = self.settings.triangle_budget;
+        let limit = self.settings.triangle_limit;
         let scale = height as f32 / (2.0 * tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5));
         let eye = Detail::Perspective {
             eye: camera.position,
             scale,
         };
-        self.views[0].cull(&self.scene, &view_proj, eye, budget);
+        self.views[0].cull(&self.scene, &view_proj, eye, budget, limit);
         for i in 0..cascades.count {
             let detail = Detail::Parallel {
                 scale: 1.0 / cascades.texel[i],
             };
-            self.views[1 + i].cull(&self.scene, &cascades.matrices[i], detail, budget / 2);
+            self.views[1 + i].cull(&self.scene, &cascades.matrices[i], detail, budget / 2, limit / 2);
             self.queue.write_buffer(
                 &self.shadow_buffer,
                 (i as u32 * self.shadow_stride) as u64,
@@ -1403,7 +1416,8 @@ impl Inner {
         }
 
         let colour_view = self.buffers.msaa.as_ref().unwrap_or(&self.buffers.hdr);
-        let transparent = !self.scene.water.is_empty() || self.scene.sprites.is_some() || self.scene.ribbons.is_some();
+        let transparent =
+            !self.scene.water.is_empty() || !self.scene.sprites.is_empty() || !self.scene.ribbons.is_empty();
         let resolve = self.buffers.msaa.as_ref().map(|_| &self.buffers.hdr);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1461,7 +1475,7 @@ impl Inner {
                     }
                 }
             }
-            if let Some((vertex, index, count)) = &self.scene.ribbons {
+            for (vertex, index, count) in &self.scene.ribbons {
                 pass.set_pipeline(&self.pipelines.curve);
                 pass.set_vertex_buffer(0, vertex.slice(..));
                 pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
@@ -1508,14 +1522,14 @@ impl Inner {
                     stats.draw_calls += 1;
                 }
             }
-            if let Some((vertex, index, count)) = &self.scene.ribbons {
+            for (vertex, index, count) in &self.scene.ribbons {
                 pass.set_pipeline(&self.pipelines.ribbon);
                 pass.set_vertex_buffer(0, vertex.slice(..));
                 pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*count, 0, 0..1);
                 stats.draw_calls += 1;
             }
-            if let Some((sprites, count)) = &self.scene.sprites {
+            for (sprites, count) in &self.scene.sprites {
                 pass.set_pipeline(&self.pipelines.sprite);
                 pass.set_vertex_buffer(0, self.quad.slice(..));
                 pass.set_vertex_buffer(1, sprites.slice(..));
