@@ -1385,4 +1385,48 @@ mod tests {
         assert_eq!(lot(3.0, 4.0, 3.0, 5.0).choose(false), "shed");
         assert_eq!(lot(40.0, 30.0, 8.0, 12.0).choose(true), "warehouse");
     }
+
+    #[test]
+    fn a_shop_on_a_corner_has_fronts_and_a_forecourt_on_both_streets() {
+        let lot = |corner: bool, setback: f32| Lot {
+            outline: vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(16.0, 0.0),
+                Vec2::new(16.0, 6.0),
+                Vec2::new(8.0, 12.0),
+                Vec2::new(0.0, 12.0),
+            ],
+            height: 7.0,
+            seed: 5,
+            setback,
+            corner,
+            // The slanted edge is the one on the side street.
+            side: 2,
+            name: String::new(),
+            footing: 1.0,
+        };
+        let build = |lot: &Lot| {
+            let mut kit = Kit::new("t", 0.0);
+            build_lot(&mut kit, lot, "shop");
+            assert!(kit.error.is_none(), "{:?}", kit.error);
+            let geo = kit.mesh.into_geometry();
+            geo.validate().unwrap();
+            geo
+        };
+        let (plain, corner) = (build(&lot(false, 1.0)), build(&lot(true, 1.0)));
+        assert!(
+            corner.num_prims() > plain.num_prims() + 60,
+            "{} against {}",
+            corner.num_prims(),
+            plain.num_prims()
+        );
+        // With open ground in front, flags are laid from the wall out towards the kerb.
+        let paved = build(&lot(false, 5.5));
+        assert!(
+            paved.bounds().max.z > plain.bounds().max.z + 2.0,
+            "{:?} against {:?}",
+            paved.bounds(),
+            plain.bounds()
+        );
+    }
 }

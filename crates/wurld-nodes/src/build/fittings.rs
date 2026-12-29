@@ -1209,6 +1209,53 @@ mod tests {
     }
 
     #[test]
+    fn a_car_is_round_in_section_and_closes_in_at_both_ends() {
+        // The body's profile passes through its points without overshooting a flat run.
+        let roof = [(0.0, 1.0), (0.3, 1.4), (0.6, 1.4), (1.0, 0.8)];
+        for k in 0..=40 {
+            let y = along(&roof, k as f32 / 40.0);
+            assert!((0.8 - 1e-4..=1.4 + 1e-4).contains(&y), "{y}");
+        }
+        assert!((along(&roof, 0.3) - 1.4).abs() < 1e-5 && (along(&roof, 0.45) - 1.4).abs() < 1e-5);
+        // Points crowded together, as over a wheel arch, do not throw the rounded section into a loop.
+        let mut ring = [Vec2::ZERO; 12];
+        for (i, p) in [
+            (0.0, 0.2),
+            (0.6, 0.2),
+            (0.6, 0.68),
+            (0.88, 0.68),
+            (0.91, 0.684),
+            (0.93, 0.71),
+            (0.91, 0.89),
+            (0.89, 0.94),
+            (0.75, 1.4),
+            (0.7, 1.44),
+            (0.42, 1.47),
+            (0.0, 1.48),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ring[i] = Vec2::new(p.0, p.1);
+        }
+        let round = rounded(&ring);
+        for w in round[3..].windows(2) {
+            assert!(w[1].y >= w[0].y - 1e-4, "the side never turns back down: {w:?}");
+        }
+        assert!(round.iter().all(|p| p.x <= 0.94));
+        // Nose and tail narrow: the widest part of the body is not at either end.
+        let geo = cook_geometry(r#"{ "out": { "type": "car", "params": { "style": "sedan" } } }"#);
+        let b = geo.bounds();
+        let at_nose = geo
+            .positions()
+            .iter()
+            .filter(|p| p.z > b.max.z - 0.03 && p.y > 0.25)
+            .map(|p| p.x.abs())
+            .fold(0.0, f32::max);
+        assert!(at_nose < b.max.x * 0.85, "{at_nose} of {}", b.max.x);
+    }
+
+    #[test]
     fn cars_have_wheels_in_their_arches_and_glass_above_the_belt() {
         for style in CAR_STYLES {
             let geo = cook_geometry(&format!(

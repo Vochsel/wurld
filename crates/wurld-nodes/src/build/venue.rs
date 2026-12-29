@@ -1267,7 +1267,7 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
             let o = next();
             speckle(kit, 26, o);
             let (white, yellow, dark) = (colours.last().copied().unwrap_or("#f1eee4"), ink(1), "#15171b");
-            let (bx, by, s) = (cx - w * 0.16, cy - h * 0.08, h * 0.3);
+            let (bx, by, s) = (cx - w * 0.14, cy - h * 0.06, m * 0.27);
             let o = next();
             // The crest: feathers fanned back from the crown.
             for k in 0..6 {
@@ -1337,9 +1337,8 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
             let o = next();
             for k in 0..12 {
                 let a = k as f32 / 12.0 * std::f32::consts::PI;
-                kit.blob(run, cx, cy + h * 0.02, m * 0.02, w.max(h) * 0.47, a, o, ink(0));
+                kit.blob(run, cx, cy + h * 0.02, m * 0.02, m * 0.47, a, o, ink(0));
             }
-            // The rays stop at the edge of the sheet: its border is drawn over their ends.
             let o = next();
             kit.blob(run, cx, cy + h * 0.02, m * 0.33, m * 0.33, 0.0, o, ink(1));
             let o = next();
@@ -1802,6 +1801,48 @@ mod tests {
         let mut kit = Kit::new("t", 1.0);
         build(&venue, &["bar"], &mut kit, &mut Fitout::default()).unwrap();
         assert!(kit.mesh.into_geometry().bounds().max.y < 3.1);
+    }
+
+    #[test]
+    fn rugs_and_painted_pictures_are_flat_and_stay_in_their_bounds() {
+        let venue = Venue::parse(SMALL.as_bytes()).unwrap();
+        let run = Run::new(Vec2::new(0.0, 6.0), Vec2::new(8.0, 6.0));
+        for motif in ["blocks", "blooms", "bird", "shoes", "rays", "glass", "words"] {
+            let mut kit = Kit::new("t", 1.0);
+            let op: Value = serde_json::from_str(&format!(
+                r##"{{ "motif": "{motif}", "colors": ["#241018", "#a5324a", "#c23a2e", "#e8dfca"], "seed": 3 }}"##
+            ))
+            .unwrap();
+            picture(&mut kit, &run, 4.0, 1.0, 1.0, 1.4, &op);
+            assert!(kit.error.is_none(), "{motif}: {:?}", kit.error);
+            let geo = kit.mesh.into_geometry();
+            geo.validate().unwrap();
+            let b = geo.bounds();
+            // Inside its frame, and no more than the frame's depth off the wall.
+            assert!(
+                b.min.x > 3.49 && b.max.x < 4.51 && b.min.y > 0.99 && b.max.y < 2.41,
+                "{motif}: {b:?}"
+            );
+            assert!(b.max.z - b.min.z < 0.04, "{motif}: {b:?}");
+            assert!(geo.num_prims() > 12, "{motif}");
+        }
+        let mut kit = Kit::new("t", 1.0);
+        let mut fitout = Fitout::default();
+        let op: Value = serde_json::from_str(r#"{ "op": "rug", "rect": [1, 1, 5, 4], "y": 0.03 }"#).unwrap();
+        run_op(&venue, &mut kit, &mut fitout, "rug", &op, 0.06).unwrap();
+        let geo = kit.mesh.into_geometry();
+        geo.validate().unwrap();
+        let b = geo.bounds();
+        assert!(
+            b.min.x > 0.99 && b.max.x < 5.01 && b.max.z < -0.99 && b.min.z > -4.01,
+            "{b:?}"
+        );
+        assert!(b.min.y > 0.08 && b.max.y < 0.12, "a rug is a centimetre thick: {b:?}");
+        assert!(
+            geo.materials.len() == 4,
+            "field, border, accent and pale: {}",
+            geo.materials.len()
+        );
     }
 
     #[test]

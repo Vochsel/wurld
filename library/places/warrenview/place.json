@@ -20,7 +20,7 @@
   "licence": "ODbL-1.0 (survey/geo.json); CC0-1.0 (everything else)",
   "author": "WURLD",
   "source": "Ported from legacy/worlds/warrenview. Street map: © OpenStreetMap contributors (https://www.openstreetmap.org/copyright) and Overture Maps Foundation (OpenStreetMap, Microsoft ML Buildings, TomTom), Open Database License 1.0. Ground: Terrain Tiles (Terrarium); Australia terrain data © Commonwealth of Australia (Geoscience Australia) 2017. See CREDITS.md and docs/README.md beside this file.",
-  "description": "A corner pub in Sydney's inner west and 200 m of the streets round it. The hotel is built to openings and heights measured from photographs: green render over a tiled dado, arched barred windows, a tiled hipped roof with a hooded chimney, an awning round the corner lettered in an open font. Inside are the public bar and Teddy's upstairs, their windows the same holes as the facade's, lit so that they show from the street. The neighbourhood comes from an OpenStreetMap and Overture extract: surveyed footprints become terraces, shops, cottages and flats by rule; roads become kerbed streets painted to Australian rules, with parked cars, power poles and sagging wires. `hour` moves the sun and switches the lamps on at dusk. What is measured and what is guessed is set out in docs/README.md."
+  "description": "A corner pub in Sydney's inner west and 200 m of the streets round it. The hotel is built to openings and heights measured from photographs: green render over a tiled dado, arched barred windows, a tiled hipped roof with a hooded chimney, an awning round the corner lettered in an open font. Inside are the public bar and Teddy's upstairs, their windows the same holes as the facade's, lit so that they show from the street; behind it is the beer garden under its old fig. The neighbourhood comes from an OpenStreetMap and Overture extract: surveyed footprints become terraces, shops, cottages and flats by rule; roads become kerbed streets painted to Australian rules, with parked cars, power poles and sagging wires. `hour` moves the sun and switches the lamps on at dusk. What is measured and what is guessed is set out in docs/README.md."
  },
  "params": [
   {
@@ -189,7 +189,7 @@
     "terrain": "land_venue"
    },
    "params": {
-    "glow": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 2.5",
+    "glow": "=(1 - 0.6 * smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\")))) * ((ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 2.5)",
     "seed": 3,
     "materials": "warrenview/lot",
     "main_road": 4.2
@@ -276,7 +276,7 @@
    "type": "venue",
    "params": {
     "path": "places/warrenview/hotel.json",
-    "glow": "=0.25 + 0.75 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\"))",
+    "glow": "=(1 - 0.6 * smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\")))) * (0.25 + 0.75 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")))",
     "materials": "warrenview/hotel"
    },
    "note": "The hotel to its measured openings and heights, with the public bar and Teddy's inside it."
@@ -595,7 +595,7 @@
   "pole_kind": {
    "type": "asset:street/power-pole",
    "params": {
-    "glow": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 30"
+    "glow": "=(1 - 0.6 * smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\")))) * ((ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 30)"
    }
   },
   "poles": {
@@ -772,7 +772,7 @@
   "red_car_at0": {
    "type": "points",
    "params": {
-    "points": "11.97 -2.73 8.1",
+    "points": "13.4 -3.6 8.1",
     "columns": "x z yaw"
    }
   },
@@ -790,9 +790,9 @@
    "type": "asset:vehicle/car",
    "params": {
     "style": "hatch",
-    "color": "#8f2a1e",
-    "clear_glass": true,
-    "lights": "=2 + 10 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\"))"
+    "color": "#641c15",
+    "clear_glass": false,
+    "lights": "=(1 - 0.6 * smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\")))) * (2 + 10 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")))"
    }
   },
   "red_car": {
@@ -1177,9 +1177,10 @@
     "longitude": 151.17074,
     "month": 12,
     "day": 19,
-    "utc_offset": 11
+    "utc_offset": 11,
+    "exposure": "=smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\"))) * 1.5"
    },
-   "note": "2 Stanmore Road, Enmore, on 19 December (daylight saving, UTC+11), as in the legacy recipe."
+   "note": "2 Stanmore Road, Enmore, on 19 December (daylight saving, UTC+11), as in the legacy recipe. At dusk the exposure opens a stop and a half, as a camera's would, and the lamps are scaled down to match, so twilight still reads in the sky behind lit windows."
   },
   "hotel_lamps": {
    "type": "venue_lights",
@@ -1188,8 +1189,8 @@
    },
    "params": {
     "path": "places/warrenview/hotel.json",
-    "room": "=1 + 1.5 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\"))",
-    "street": "=0.3 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\"))"
+    "room": "=(1 - 0.6 * smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\")))) * (1 + 1.5 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")))",
+    "street": "=(1 - 0.6 * smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\")))) * (0.3 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")))"
    }
   },
   "street_lamps": {
@@ -1212,7 +1213,7 @@
      0.86,
      0.66
     ],
-    "intensity": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 10"
+    "intensity": "=(1 - 0.6 * smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\")))) * ((ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 10)"
    }
   },
   "corner_lamps": {
@@ -1235,7 +1236,7 @@
      0.86,
      0.66
     ],
-    "intensity": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 10"
+    "intensity": "=(1 - 0.6 * smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\")))) * ((ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 10)"
    }
   },
   "side_lamp": {
@@ -1258,7 +1259,7 @@
      0.86,
      0.66
     ],
-    "intensity": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 10"
+    "intensity": "=(1 - 0.6 * smoothstep(19.7, 20.25, ch(\"../hour\")) * (1 - smoothstep(20.5, 21, ch(\"../hour\")))) * ((ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 10)"
    }
   },
   "view_hotel": {
@@ -1456,31 +1457,10 @@
    },
    "note": "New: from the footpath of Enmore Road, down the hill from the hotel."
   },
-  "view_probe": {
-   "type": "scene_camera",
-   "inputs": {
-    "scene": "view_footpath"
-   },
-   "params": {
-    "name": "probe",
-    "position": [
-     2,
-     2.2,
-     22
-    ],
-    "target": [
-     20,
-     2.5,
-     26
-    ],
-    "fov": 60
-   },
-   "note": "probe"
-  },
   "view_garden": {
    "type": "scene_camera",
    "inputs": {
-    "scene": "view_probe"
+    "scene": "view_footpath"
    },
    "params": {
     "name": "garden",

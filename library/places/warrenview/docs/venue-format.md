@@ -24,7 +24,7 @@ The whole venue is built in this frame and placed as one instance, so tile and b
 
 ## Finishes
 
-A finish is `"#rrggbb"` or `"#rrggbb|kind"`. Kinds: paint, render, wood, boards, steel, brass, walltile, glaze, brick, oldbrick, concrete, rooftile, iron, lino, carpet, leather, velvet, cloth, tile, encaustic, marble, herring, persian, glass, mirror, glow, asphalt, weatherboard, lace, chalk. `glass` transmits light. `glow` emits it, scaled by the node's `glow` parameter.
+A finish is `"#rrggbb"` or `"#rrggbb|kind"`. Kinds: paint, render, wood, boards, steel, brass, walltile, glaze, brick, oldbrick, concrete, rooftile, iron, lino, carpet, leather, velvet, cloth, tile, encaustic, marble, herring, persian, glass, mirror, glow, asphalt, weatherboard, lace, chalk. `glass` transmits light. `glow` emits it, scaled by the node's `glow` parameter. A colour with no kind is `paint`, the even finish of an inside wall; `render` is painted render out of doors, streaked darker down the wall by rain, with a slight relief.
 
 ## Openings
 
@@ -55,13 +55,16 @@ Each is `{ "op": name, ... }`. Most take a wall as `"wall": index` (add `"inside
 | `chimney` | A stack with a hood |
 | `awning` | A street awning with fascia lettering, rods and downlights |
 | `letters` | Lettering on a wall |
-| `picture` | An original framed picture or mural panel from a few colours and a seed |
+| `picture` | An original framed picture or mural panel from a few colours and a seed. `motif` says what it shows, in flat painted shapes: `blocks` (the default), `blooms`, `bird` (a cockatoo among flowers), `shoes`, `rays` (a sunburst), `glass`, `words` (bars standing in for lettering, over flowers). The first colour is the ground |
+| `rug` | A patterned rug on the floor of `rect`: a border with a pale stripe and a row of diamonds, a field of small diamonds, a scalloped medallion and a quarter of one in each corner. `colors` are field, border, accent, pale |
 | `wall`, `lining` | Inner walls with holes, and the linings of outer walls |
 | `piece`, `box`, `boxes`, `pole`, `cyl`, `level`, `mass`, `ribbon` | Plain solids: joinery, counters, floors, ceilings, rugs |
 | `beams` | Rafters or joists across a rectangle |
 | `curtain` | A pleated curtain along a run |
 | `stairs` | A flight of steps |
-| `put`, `ring`, `row` | Where furniture stands: single places `[s, q, y, turn]`, seats round a table, things along a line. `what` names the kind, which `venue_points` reads back. `"ground": true` stands a `put` on the measured street |
+| `put`, `ring`, `row` | Where furniture stands: single places `[s, q, y, turn]`, seats round a table, things along a line. `what` names the kind, which `venue_points` reads back. `"ground": true` stands a `put` on the measured street. The kinds `hotel.json` uses: stool, table, booth, armchair, glass, taps, candle, pendant, bottle, pole; in the garden umbrella, cafe, picnic, planter, palm, tree; in the street tree, gum, shrub, bin, bench, sign |
 | `light` | Lamps: `at`, `intensity`, `color`, `radius`, `cone`, and `group` (`room` or `street`) |
 
 A mistake in the file is reported with its part, the number of the operation and what was expected.
+
+A `box` lays each of its faces in that face's own plane, so bricks and tiles keep their shape round a pier.

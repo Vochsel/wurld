@@ -1158,6 +1158,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_block_lays_each_face_in_its_own_plane() {
+        // A brick pier: its sides along X and along Z must not share one tile plane, or bricks stretch into stripes.
+        let mut kit = Kit::new("t", 0.0);
+        kit.block(Vec2::new(0.0, 0.0), Vec2::new(0.3, 1.5), 0.0, 3.0, "#96694a|oldbrick");
+        assert!(kit.error.is_none());
+        let geo = kit.mesh.into_geometry();
+        geo.validate().unwrap();
+        assert_eq!(geo.num_prims(), 6);
+        let planes: std::collections::BTreeSet<String> = geo
+            .materials
+            .iter()
+            .filter_map(|m| m.1.pattern.as_ref())
+            .filter_map(|l| match l.pattern {
+                Pattern::Tiles { plane, .. } => Some(format!("{plane:?}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(planes.len(), 3, "{planes:?}");
+        let b = geo.bounds();
+        assert!((b.max - b.min - Vec3::new(0.3, 3.0, 1.5)).length() < 1e-4, "{b:?}");
+    }
+
+    #[test]
+    fn render_is_streaked_and_a_finish_must_be_known() {
+        let m = finish("#5a6847|render", TilePlane::Xy, 0.0).unwrap();
+        let layer = m.pattern.unwrap();
+        assert!(matches!(layer.pattern, Pattern::Grain { .. }) && layer.bump > 0.0 && layer.color.y < m.base_color.y);
+        assert!(finish("#5a6847|stucco", TilePlane::Xy, 0.0).is_err());
+    }
+
+    #[test]
     fn a_run_faces_right_of_its_way() {
         let run = Run::new(Vec2::ZERO, Vec2::new(4.0, 0.0));
         assert_eq!(run.at(1.0, 0.5), Vec2::new(1.0, -0.5));

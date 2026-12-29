@@ -44,6 +44,11 @@
     "name": "Timber table",
     "hash": "3a854065458d8806"
   },
+  "furniture/umbrella": {
+    "file": "furniture/umbrella.png",
+    "name": "Market umbrella",
+    "hash": "db2709b2f62f99b4"
+  },
   "fx/campfire": {
     "file": "fx/campfire.png",
     "name": "Campfire",
@@ -237,7 +242,7 @@
   "vehicle/car": {
     "file": "vehicle/car.png",
     "name": "Car",
-    "hash": "e23eed9c23f2549a"
+    "hash": "2d591d8e207d90c4"
   },
   "vehicle/golf-cart": {
     "file": "vehicle/golf-cart.png",
