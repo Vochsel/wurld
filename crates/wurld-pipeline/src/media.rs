@@ -49,6 +49,12 @@ pub struct Encoder {
 impl Encoder {
     /// Starts ffmpeg. Pictures are sRGB; the file is BT.709, tagged, for any player.
     pub fn start(output: &Path, width: u32, height: u32, fps: f64) -> Result<Self, String> {
+        Self::start_played(output, width, height, fps, fps)
+    }
+
+    /// As [`Encoder::start`], for a file that plays at `play` frames a second:
+    /// above `fps`, pictures are held.
+    pub fn start_played(output: &Path, width: u32, height: u32, fps: f64, play: f64) -> Result<Self, String> {
         if let Some(folder) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
         }
@@ -60,6 +66,7 @@ impl Encoder {
                 "-vf",
                 "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p",
             ])
+            .args(["-r", &format!("{play}")])
             .args(["-c:v", "libx264", "-preset", "medium", "-crf", "18"])
             .args([
                 "-color_primaries",
@@ -180,6 +187,41 @@ pub fn write_wav(path: &Path, rate: u32, stereo: &[[f32; 2]]) -> Result<(), Stri
     crate::write_file(path, &bytes)
 }
 
+/// Reads a 16-bit PCM WAV file, mono or stereo, as stereo samples with its rate.
+pub fn read_wav(path: &Path) -> Result<(u32, Vec<[f32; 2]>), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let fail = |why: &str| format!("{}: {why}", path.display());
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(fail("not a WAV file"));
+    }
+    let word = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    let long = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let (mut at, mut format) = (12, None);
+    while at + 8 <= bytes.len() {
+        let (name, size) = (&bytes[at..at + 4], long(at + 4) as usize);
+        let body = at + 8;
+        if name == b"fmt " && body + 16 <= bytes.len() {
+            format = Some((word(body), word(body + 2), long(body + 4), word(body + 14)));
+        } else if name == b"data" {
+            let (kind, channels, rate, bits) = format.ok_or_else(|| fail("the samples come before their format"))?;
+            if kind != 1 || bits != 16 || !(1..=2).contains(&channels) {
+                return Err(fail("only 16-bit PCM, mono or stereo, is read"));
+            }
+            // Streamed files give a size past the end; take what is there.
+            let end = body.saturating_add(size).min(bytes.len());
+            let sample = |at: usize| i16::from_le_bytes([bytes[at], bytes[at + 1]]) as f32 / 32768.0;
+            let step = channels as usize * 2;
+            let frames = (body..end.saturating_sub(step - 1))
+                .step_by(step)
+                .map(|at| [sample(at), sample(at + step - 2)])
+                .collect();
+            return Ok((rate, frames));
+        }
+        at = body + size + (size & 1);
+    }
+    Err(fail("no samples"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +236,9 @@ mod tests {
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(i16::from_le_bytes([bytes[44], bytes[45]]), 16384);
         assert_eq!(i16::from_le_bytes([bytes[46], bytes[47]]), -16384);
+        let (rate, back) = read_wav(&path).unwrap();
+        assert_eq!((rate, back.len()), (48000, 480));
+        assert!((back[7][0] - 0.5).abs() < 1e-3 && (back[7][1] + 0.5).abs() < 1e-3);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

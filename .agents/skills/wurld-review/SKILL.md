@@ -30,6 +30,7 @@ a `patch` for `overrides/<department>.json`.
 | `missing_asset`, `missing_place`, `place_error`, `licence` | something a shot uses is absent, does not cook, or has no licence in its `meta` | `wurld-asset`, `wurld-place` |
 | `stage_failed`, `unreadable_film` | a stage stopped; its message says why | fix, then `wurld make` resumes |
 | `duration`, `duration_mismatch`, `missing_stream` | film length against the brief; picture against sound | story durations; re-run |
+| `line_overrun`, `line_overlap`, `key_after_shot`, `voice_missing` | a spoken line cut by the next shot or on top of the last; acting timed after its shot; no Flite | `cast.json`: move `at`, shorten the line, or lengthen the shot |
 | `silent`, `loudness`, `peak` | the mix | `wurld-fx` (sound) |
 
 Errors must go. Warnings need a decision: fix, or accept and say why. `--apply` merges every

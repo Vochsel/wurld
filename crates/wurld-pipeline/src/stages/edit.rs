@@ -46,7 +46,8 @@ pub fn key(ctx: &Ctx, hasher: &mut StableHasher) -> Result<(), String> {
     super::comp::key(ctx, hasher)?;
     hasher
         .str(&serde_json::to_string(&ctx.production.titles).unwrap_or_default())
-        .str(&ctx.production.title);
+        .str(&ctx.production.title)
+        .f64(ctx.quality.play_rate(&ctx.production.format));
     Ok(())
 }
 
@@ -89,7 +90,13 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, String> {
         lead,
         ..Default::default()
     };
-    let mut encoder = Encoder::start(&folder.join("picture.mp4"), w, h, fps)?;
+    let mut encoder = Encoder::start_played(
+        &folder.join("picture.mp4"),
+        w,
+        h,
+        fps,
+        ctx.quality.play_rate(&ctx.production.format),
+    )?;
     if lead > 0 {
         let image = card(w, h, &titles.opening, &ctx.production.brief);
         for i in 0..lead {

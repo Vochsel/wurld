@@ -1,0 +1,162 @@
+{
+  "place": "oak-hollow",
+  "characters": {
+    "pip": {
+      "param": "pip_performance", "at": [-0.7, 1.0], "facing": 90, "step": 0.2, "pan": -0.2,
+      "voice": { "flite": "slt", "pitch": 280, "stretch": 1.02 },
+      "performance": { "seed": 4, "blink_every": 3.2 }
+    },
+    "moss": {
+      "param": "moss_performance", "at": [0.9, 1.0], "facing": 270, "step": 0.26, "pan": 0.25,
+      "voice": { "flite": "rms", "pitch": -430, "stretch": 1.3, "energy": 1.15, "gain": 2 },
+      "performance": { "seed": 9, "blink_every": 4.0 }
+    }
+  },
+  "shots": {
+    "morning": {
+      "pip": {
+        "walks": [{ "start": 0.4, "end": 6.4, "from": [-7.2, 1.0], "to": [-0.7, 1.0] }],
+        "keys": [
+          { "at": 0, "head": [0, -4, 0], "look": [0.3, 0.2, 3], "body": "", "face": { "mouthSmile": 0.45, "browInnerUp": 0.15, "browOuterUp": 0.1, "eyeWide": 0, "jawOpen": 0, "cheekSquint": 0.1 } },
+          { "at": 2.5, "ease": 0.8, "head": [-18, -6, 0], "look": [-1.5, 0.6, 3] },
+          { "at": 4.2, "ease": 0.8, "head": [14, -8, 0], "look": [1.5, 1.0, 3] }
+        ]
+      },
+      "moss": {
+        "walks": [{ "start": 0, "end": 0.1, "from": [3.25, -3.9], "to": [3.25, -3.9] }],
+        "keys": [
+          { "at": 0, "head": [0, 6, 0], "body": "both shy", "face": { "browInnerUp": 0.6, "eyeWide": 0.2, "mouthSmile": 0, "jawOpen": 0, "mouthPress": 0.3 } }
+        ]
+      }
+    },
+    "notice": {
+      "pip": {
+        "keys": [
+          { "at": 0.9, "ease": 0.5, "head": [0, 0, 0], "look": [0, 0, 3] },
+          { "at": 1.55, "ease": 0.14, "look": [2.2, 0.1, 2.2], "face": { "eyeWide": 0.45, "browOuterUp": 0.5, "mouthSmile": 0.1, "jawOpen": 0.12 } },
+          { "at": 1.9, "ease": 0.35, "head": [34, 2, 4], "body": "chest 10 0 0, weight -0.3" },
+          { "at": 3.3, "ease": 0.5, "head": [38, -3, -8], "face": { "browInnerUp": 0.5, "mouthSmile": 0.3, "jawOpen": 0 } }
+        ],
+        "blinks": [1.4, 3.0]
+      }
+    },
+    "peek": {
+      "moss": {
+        "walks": [
+          { "start": 0.35, "end": 1.25, "from": [3.25, -3.9], "to": [2.2, -3.75] },
+          { "start": 2.15, "end": 2.85, "from": [2.2, -3.75], "to": [3.25, -3.9] }
+        ],
+        "keys": [
+          { "at": 0.2, "ease": 0.2, "body": "both shy, chest 0 6 0", "head": [0, 8, 0], "look": [0, -0.1, 3] },
+          { "at": 1.3, "ease": 0.3, "head": [-8, 4, -10], "look": [-0.6, 0.0, 3], "face": { "eyeWide": 0.75, "browInnerUp": 0.9, "browOuterUp": 0.4, "mouthPress": 0.5 } },
+          { "at": 2.05, "ease": 0.12, "head": [0, 10, 0], "face": { "eyeWide": 1, "jawOpen": 0.15 } }
+        ],
+        "blinks": [1.6, 1.9]
+      }
+    },
+    "wave": {
+      "pip": {
+        "keys": [
+          { "at": 0.3, "ease": 0.3, "head": [30, 0, 0], "body": "both fist, hips 0 -0.05 0, chest 6 6 0", "face": { "mouthSmile": 0.5, "eyeWide": 0.2, "browOuterUp": 0.3, "jawOpen": 0 } },
+          { "at": 0.7, "ease": 0.25, "head": [30, -5, -6], "body": "right wave, left hip, chest 8 -4 0, weight 0.5", "face": { "mouthSmile": 0.95, "cheekSquint": 0.3, "browOuterUp": 0.6, "browInnerUp": 0.4 } },
+          { "at": 0.95, "ease": 0.22, "body": "right wave_out, left hip, chest 8 -4 0, weight 0.5" },
+          { "at": 1.2, "ease": 0.22, "body": "right wave, left hip, chest 8 -4 0, weight 0.5" },
+          { "at": 1.45, "ease": 0.22, "body": "right wave_out, left hip, chest 8 -4 0, weight 0.5" },
+          { "at": 1.7, "ease": 0.22, "body": "right wave, left hip, chest 8 -4 0, weight 0.5" },
+          { "at": 2.3, "ease": 0.45, "head": [26, 2, 8], "body": "both present, chest 10 4 0", "face": { "browInnerUp": 0.7, "mouthSmile": 0.7 } },
+          { "at": 3.7, "ease": 0.5, "head": [30, 0, 0], "body": "left hip, weight -0.4, chest 8 0 0", "face": { "mouthSmile": 0.6, "browOuterUp": 0.2 } }
+        ],
+        "blinks": [0.25, 2.2]
+      }
+    },
+    "out": {
+      "pip": {
+        "keys": [
+          { "at": 0.4, "ease": 0.4, "head": [36, 0, 0], "look": [2.5, 0, 2.5], "body": "both behind, chest 8 2 0" },
+          { "at": 2.6, "ease": 1.6, "head": [10, 3, 0], "look": [0, 0.1, 2], "body": "both behind, chest 2 2 0, weight 0.3", "face": { "mouthSmile": 0.9, "cheekSquint": 0.35, "browOuterUp": 0.3, "eyeWide": 0.1 } },
+          { "at": 5.0, "ease": 1.0, "head": [0, 4, 0] }
+        ]
+      },
+      "moss": {
+        "walks": [
+          { "start": 0.3, "end": 1.2, "from": [3.25, -3.9], "to": [2.2, -3.75] },
+          { "start": 1.7, "end": 5.0, "from": [2.2, -3.75], "to": [0.9, 1.0] }
+        ],
+        "keys": [
+          { "at": 0.3, "ease": 0.2, "body": "both shy", "head": [0, 10, 0], "look": [0, -0.4, 2], "face": { "eyeWide": 0.3, "browInnerUp": 0.8, "browOuterUp": 0, "mouthPress": 0.4, "jawOpen": 0 } },
+          { "at": 1.5, "ease": 0.3, "head": [-20, 6, -6], "look": [-1, 0, 3] },
+          { "at": 2.4, "ease": 0.6, "head": [0, 16, 0], "look": [0, -0.8, 1.5], "body": "both shy, chest 0 10 0" },
+          { "at": 5.3, "ease": 0.4, "head": [0, 18, 5], "body": "both shy, chest 0 12 0, shrug 0.6" }
+        ]
+      }
+    },
+    "hello": {
+      "pip": {
+        "keys": [
+          { "at": 0.5, "ease": 0.4, "body": "right wave, left hip, weight 0.3", "head": [0, 0, -6] },
+          { "at": 0.8, "ease": 0.25, "body": "right wave_out, left hip, weight 0.3" },
+          { "at": 1.1, "ease": 0.25, "body": "right wave, left hip, weight 0.3" },
+          { "at": 1.9, "ease": 0.5, "body": "both behind, weight 0.2" }
+        ]
+      },
+      "moss": {
+        "keys": [
+          { "at": 1.0, "ease": 0.5, "head": [0, 4, 3], "look": [0, 0.05, 1.5], "body": "left shy, right relaxed, chest 0 5 0, shrug 0.3", "face": { "browInnerUp": 0.9, "eyeWide": 0.35, "mouthPress": 0.1 } },
+          { "at": 1.9, "ease": 0.7, "body": "right wave, left shy, chest 0 2 0", "head": [0, 0, -4] },
+          { "at": 2.25, "ease": 0.3, "body": "right wave_out, left shy" },
+          { "at": 2.6, "ease": 0.3, "body": "right wave, left shy" },
+          { "at": 3.5, "ease": 0.5, "face": { "mouthSmile": 0.75, "cheekSquint": 0.3, "browInnerUp": 0.6, "mouthPress": 0, "eyeWide": 0.1 } },
+          { "at": 3.6, "ease": 0.3, "body": "right wave_out, left relaxed" },
+          { "at": 3.95, "ease": 0.3, "body": "right wave, left relaxed" },
+          { "at": 4.3, "ease": 0.3, "body": "right wave_out, left relaxed" }
+        ],
+        "blinks": [0.9, 3.3]
+      }
+    },
+    "again": {
+      "pip": {
+        "keys": [
+          { "at": 0.3, "ease": 0.25, "body": "both fist, hips 0 -0.1 0, chest 0 10 0", "head": [0, 6, 0], "face": { "mouthSmile": 0.8, "eyeWide": 0.2 } },
+          { "at": 0.58, "ease": 0.22, "body": "both cheer, feet 0.03, jump 0.3", "head": [0, -10, 0], "face": { "mouthSmile": 1, "jawOpen": 0.45, "browOuterUp": 0.7, "eyeWide": 0.4 } },
+          { "at": 0.86, "ease": 0.24, "body": "both cheer, feet 0.03, hips 0 -0.08 0" },
+          { "at": 1.1, "ease": 0.22, "body": "both cheer, feet 0.03", "face": { "jawOpen": 0.1 } },
+          { "at": 1.9, "ease": 0.6, "body": "both hip, weight 0.4", "head": [0, 0, 6], "face": { "mouthSmile": 0.6, "browOuterUp": 0.5, "browInnerUp": 0.2, "eyeWide": 0 } },
+          { "at": 2.6, "ease": 0.4, "body": "right present, left hip, weight 0.4", "head": [0, 2, -5] },
+          { "at": 4.0, "ease": 0.5, "body": "both hip, weight 0.4", "head": [0, 0, 4] },
+          { "at": 4.9, "ease": 0.4, "body": "right wave, left hip, weight 0.4", "head": [-12, -2, -6], "face": { "mouthSmile": 1, "cheekSquint": 0.4, "jawOpen": 0.25 } },
+          { "at": 5.2, "ease": 0.25, "body": "right wave_out, left hip, weight 0.4" }
+        ]
+      },
+      "moss": {
+        "keys": [
+          { "at": 0.3, "ease": 0.3, "body": "right wave, left relaxed" },
+          { "at": 0.62, "ease": 0.3, "body": "right wave_out, left relaxed", "head": [0, -6, 0], "face": { "eyeWide": 0.5 } },
+          { "at": 0.94, "ease": 0.3, "body": "right wave, left relaxed" },
+          { "at": 1.26, "ease": 0.3, "body": "right wave_out, left relaxed", "head": [0, 0, 0], "face": { "eyeWide": 0.1, "mouthSmile": 0.85 } },
+          { "at": 1.58, "ease": 0.3, "body": "right wave, left relaxed" },
+          { "at": 1.9, "ease": 0.3, "body": "right wave_out, left relaxed" },
+          { "at": 2.22, "ease": 0.3, "body": "right wave, left relaxed" },
+          { "at": 2.54, "ease": 0.3, "body": "right wave_out, left relaxed" },
+          { "at": 2.86, "ease": 0.3, "body": "right wave, left relaxed" },
+          { "at": 3.18, "ease": 0.3, "body": "right wave_out, left relaxed" },
+          { "at": 3.5, "ease": 0.3, "body": "right wave, left relaxed" },
+          { "at": 3.82, "ease": 0.3, "body": "right wave_out, left relaxed" },
+          { "at": 4.14, "ease": 0.3, "body": "both wave", "head": [0, -3, 5], "face": { "mouthSmile": 1, "cheekSquint": 0.4 } },
+          { "at": 4.46, "ease": 0.3, "body": "both wave_out" },
+          { "at": 4.78, "ease": 0.3, "body": "both wave" },
+          { "at": 5.1, "ease": 0.3, "body": "both wave_out" },
+          { "at": 5.42, "ease": 0.3, "body": "both wave" }
+        ]
+      }
+    }
+  },
+  "lines": [
+    { "shot": "notice", "at": 2.2, "who": "pip", "text": "Hello?" },
+    { "shot": "wave", "at": 0.75, "who": "pip", "text": "Hi! I'm Pip." },
+    { "shot": "wave", "at": 2.35, "who": "pip", "text": "Come and play!" },
+    { "shot": "hello", "at": 2.5, "who": "moss", "text": "Hello." },
+    { "shot": "again", "at": 0.45, "who": "pip", "text": "Yay!" },
+    { "shot": "again", "at": 2.3, "who": "pip", "text": "You can stop now." },
+    { "shot": "again", "at": 4.15, "who": "moss", "text": "No." }
+  ]
+}

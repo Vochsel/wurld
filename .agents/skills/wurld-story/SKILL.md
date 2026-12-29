@@ -47,6 +47,8 @@ A shot without a template needs a `camera` (`wurld-camera`) or a `route_file`.
 **Time.** A templated shot continues the place's clock from the shot before it in the same place,
 so a walk carries on across cuts. `"time": 3` starts the place at 3 s instead.
 
+**Characters.** Acting and lines live in `cast.json`, by shot id (`wurld-film`). Leave each line its length plus half a second before the cut, put an anticipation key (a crouch, a breath, closed fists) a quarter second before every big gesture, and keep the camera on one side of the line between two characters so their eyelines stay opposed.
+
 ## What makes it cut together
 
 `story/continuity.json` (and `wurld review`) report:

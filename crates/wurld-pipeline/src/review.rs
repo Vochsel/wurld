@@ -40,6 +40,7 @@ pub fn review(path: &Path, quality: QualityName, library: Option<&Path>, out: Op
         summary = report.summary;
     } else {
         for (stage, file) in [
+            (Stage::Performance, "performance.json"),
             (Stage::Story, "continuity.json"),
             (Stage::Layout, "layout.json"),
             (Stage::Assets, "assets.json"),

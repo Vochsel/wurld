@@ -108,7 +108,20 @@ pub fn describe_camera(camera: &CameraMove) -> String {
 }
 
 pub fn run(ctx: &Ctx) -> Result<Outcome, String> {
-    let (resolved, findings) = resolve(ctx)?;
+    let (mut resolved, findings) = resolve(ctx)?;
+    // The cast's performances are place parameters of every shot in their place.
+    let cast = super::performance::Performances::load(ctx)?;
+    let mut acted = 0;
+    for shot in resolved.story.beats.iter_mut().flat_map(|b| b.shots.iter_mut()) {
+        if cast.params.is_empty() || !(cast.place.is_empty() || cast.place == shot.place) {
+            continue;
+        }
+        acted += 1;
+        for (param, performance) in &cast.params {
+            shot.params
+                .insert(param.clone(), wurld_graph::ParamSpec::Str(performance.clone()));
+        }
+    }
     let folder = ctx.dir(Stage::Story);
     crate::write_file(&folder.join("story.json"), resolved.story.to_json().as_bytes())?;
     crate::write_json(&folder.join("notes.json"), &resolved.notes)?;
@@ -149,9 +162,14 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, String> {
             .map(|f| format!("story/{f}"))
             .to_vec(),
         note: format!(
-            "{shots} shots, {:.1} s, {} continuity finding(s)",
+            "{shots} shots, {:.1} s, {} continuity finding(s){}",
             resolved.story.duration(),
-            findings.len()
+            findings.len(),
+            if acted > 0 {
+                format!(", {acted} with the cast's performances")
+            } else {
+                String::new()
+            }
         ),
         units: shots as f64,
     })

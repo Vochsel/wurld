@@ -1,0 +1,52 @@
+{
+  "wurld": 1,
+  "id": "pip-and-moss",
+  "title": "Pip and Moss",
+  "subjects": {
+    "pip": { "heading": 90, "speed": 1.1 },
+    "moss": { "heading": 270, "speed": 1.0 },
+    "both": { "heading": 90, "speed": 0 }
+  },
+  "side": "right",
+  "beats": [
+    {
+      "id": "arrival",
+      "title": "Someone is there",
+      "shots": [
+        { "id": "morning", "place": "oak-hollow", "duration": 5, "time": 0,
+          "transition": { "kind": "fade", "seconds": 0.75 },
+          "camera": { "move": "keys", "keys": [
+            { "time": 0, "position": [-4.6, 0.7, 12.5], "target": [0.6, 2.0, -2], "fov": 36 },
+            { "time": 5, "position": [-3.6, 0.7, 11.2], "target": [0.4, 1.7, -2], "fov": 36 } ] } },
+        { "id": "notice", "place": "oak-hollow", "duration": 3.5, "time": "continue",
+          "camera": { "move": "frame", "subject": "pip", "size": "full", "bearing": 150, "to_bearing": 140, "elevation": 3, "thirds": -0.35 } },
+        { "id": "peek", "place": "oak-hollow", "duration": 3, "time": "continue",
+          "camera": { "move": "keys", "keys": [
+            { "time": 0, "position": [0.2, 0.62, 1.4], "target": [2.3, 0.55, -3.6], "fov": 22 },
+            { "time": 3, "position": [0.3, 0.62, 1.2], "target": [2.3, 0.55, -3.6], "fov": 22 } ] } }
+      ]
+    },
+    {
+      "id": "meeting",
+      "title": "Hello",
+      "shots": [
+        { "id": "wave", "place": "oak-hollow", "duration": 4, "time": "continue",
+          "camera": { "move": "frame", "subject": "pip", "size": "medium", "bearing": 128, "elevation": 2, "thirds": -0.3 } },
+        { "id": "out", "place": "oak-hollow", "duration": 5.5, "time": "continue",
+          "camera": { "move": "keys", "keys": [
+            { "time": 0, "position": [-1.4, 0.7, 7.6], "target": [1.2, 0.75, -1.5], "fov": 30 },
+            { "time": 5.5, "position": [-1.1, 0.7, 6.9], "target": [0.7, 0.7, -0.5], "fov": 30 } ] } },
+        { "id": "hello", "place": "oak-hollow", "duration": 4.5, "time": "continue",
+          "camera": { "move": "frame", "subject": "moss", "size": "medium", "bearing": 232, "elevation": 2, "thirds": 0.3 } }
+      ]
+    },
+    {
+      "id": "friends",
+      "title": "You can stop now",
+      "shots": [
+        { "id": "again", "place": "oak-hollow", "duration": 5.5, "time": "continue",
+          "camera": { "move": "frame", "subject": "both", "size": "full", "bearing": 184, "to_bearing": 176, "elevation": 2 } }
+      ]
+    }
+  ]
+}

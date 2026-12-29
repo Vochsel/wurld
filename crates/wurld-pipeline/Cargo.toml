@@ -11,6 +11,7 @@ wurld-core.workspace = true
 wurld-graph = { workspace = true, features = ["parallel"] }
 wurld-nodes = { workspace = true, features = ["parallel"] }
 wurld-anim.workspace = true
+wurld-character.workspace = true
 wurld-render = { workspace = true, features = ["parallel"] }
 wurld-io.workspace = true
 serde.workspace = true

@@ -48,6 +48,7 @@ pub struct QcReport {
 pub fn key(ctx: &Ctx, hasher: &mut StableHasher) -> Result<(), String> {
     super::deliver::key(ctx, hasher)?;
     for (stage, file) in [
+        (Stage::Performance, "performance.json"),
         (Stage::Story, "continuity.json"),
         (Stage::Story, "notes.json"),
         (Stage::Layout, "layout.json"),
@@ -73,6 +74,7 @@ fn fix(department: &str, suggestion: impl Into<String>, patch: Option<Value>) ->
 fn upstream(ctx: &Ctx) -> Vec<Finding> {
     let mut out = Vec::new();
     for (stage, file) in [
+        (Stage::Performance, "performance.json"),
         (Stage::Story, "continuity.json"),
         (Stage::Layout, "layout.json"),
         (Stage::Assets, "assets.json"),

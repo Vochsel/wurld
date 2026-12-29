@@ -74,6 +74,34 @@ fn one() -> f32 {
     1.0
 }
 
+/// A small tune: a plucked melody over a soft bass, made from a seed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Music {
+    /// Beats a minute.
+    pub tempo: f32,
+    /// The key note as a MIDI number: 60 is middle C. The scale is major.
+    pub key: f32,
+    /// Level beside the ambience: 1 is as loud as a fresh wind.
+    pub level: f32,
+    /// Share of the half-beats that carry a melody note, 0 to 1.
+    pub busy: f32,
+    /// Changes the tune and nothing else.
+    pub seed: u32,
+}
+
+impl Default for Music {
+    fn default() -> Self {
+        Self {
+            tempo: 92.0,
+            key: 62.0,
+            level: 0.6,
+            busy: 0.55,
+            seed: 1,
+        }
+    }
+}
+
 /// The sound of a film, before it is sound.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
@@ -83,6 +111,12 @@ pub struct Plan {
     /// Seconds the whole mix takes to rise at the start and fall at the end.
     pub fade_in: f64,
     pub fade_out: f64,
+    /// A tune under everything, and the spans of film in which someone
+    /// speaks: music and ambience step back there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<Music>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speech: Vec<[f64; 2]>,
 }
 
 /// Smooth random movement: a value in 0..1 that wanders `rate` times a second.
@@ -278,6 +312,100 @@ fn splash(rng: &mut Rng) -> Vec<f32> {
 
 /// Renders a plan to stereo samples at [`RATE`]. Levels are relative; use
 /// [`normalise`] to bring the result to a loudness.
+/// One note: a struck bar that rings, with a soft second voice an octave up.
+fn note(out: &mut [[f32; 2]], at: f64, midi: f32, seconds: f32, gain: f32, pan: f32, soft: bool) {
+    let hz = 440.0 * wurld_core::math::pow(2.0, (midi - 69.0) / 12.0);
+    let length = (seconds * RATE as f32) as usize;
+    let sound: Vec<f32> = (0..length)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let attack = (t / if soft { 0.12 } else { 0.004 }).min(1.0);
+            let release = ((seconds - t) / 0.05).clamp(0.0, 1.0);
+            let ring = exp(-t / (seconds * if soft { 0.9 } else { 0.32 }));
+            let phase = TAU * hz * t;
+            let tone = if soft {
+                sin(phase) + 0.25 * sin(2.0 * phase)
+            } else {
+                sin(phase) + 0.35 * sin(2.0 * phase) * exp(-t / 0.2) + 0.2 * sin(4.0 * phase) * exp(-t / 0.05)
+            };
+            tone * attack * release * ring
+        })
+        .collect();
+    place(out, (at.max(0.0) * RATE as f64) as usize, &sound, gain, pan);
+}
+
+/// A tune for `seconds`: four chords a phrase (I, vi, IV, V), a bass note
+/// on each bar and a wandering pentatonic melody, ending on the key note.
+pub fn music(seconds: f64, spec: &Music) -> Vec<[f32; 2]> {
+    let mut out = vec![[0.0f32; 2]; (seconds.max(0.0) * RATE as f64).round() as usize];
+    let beat = 60.0 / spec.tempo.clamp(30.0, 240.0) as f64;
+    let bars = ((seconds - 1.5) / (beat * 4.0)).floor().max(1.0) as usize;
+    const ROOTS: [f32; 4] = [0.0, 9.0, 5.0, 7.0];
+    const SCALE: [f32; 5] = [0.0, 2.0, 4.0, 7.0, 9.0];
+    let mut rng = Rng::new(spec.seed as u64 * 31 + 5);
+    let mut degree = 2i32;
+    for bar in 0..bars {
+        let start = bar as f64 * beat * 4.0;
+        let last = bar == bars - 1;
+        let root = if last { 0.0 } else { ROOTS[bar % 4] };
+        let low = spec.key - 24.0 + if root > 6.0 { root - 12.0 } else { root };
+        note(&mut out, start, low, (beat * 3.6) as f32, 0.5, 0.0, true);
+        note(
+            &mut out,
+            start + beat * 2.0,
+            low + 7.0,
+            (beat * 1.8) as f32,
+            0.22,
+            0.1,
+            true,
+        );
+        if last {
+            // Home: the key note, then its third above, and let them ring.
+            note(&mut out, start, spec.key, 1.6, 0.5, -0.15, false);
+            note(&mut out, start + beat, spec.key + 4.0, 1.4, 0.4, 0.15, false);
+            note(&mut out, start + beat * 2.0, spec.key + 12.0, 2.2, 0.45, 0.0, false);
+            break;
+        }
+        for half in 0..8 {
+            // The strong beats nearly always sound; the off-beats by chance.
+            let chance = if half % 4 == 0 {
+                0.95
+            } else if half % 2 == 0 {
+                0.75
+            } else {
+                spec.busy * 0.6
+            };
+            let step = rng.range(0.0, 1.0);
+            if rng.range(0.0, 1.0) > chance * (0.5 + spec.busy) {
+                continue;
+            }
+            degree = (degree
+                + if step < 0.4 {
+                    1
+                } else if step < 0.8 {
+                    -1
+                } else if step < 0.9 {
+                    2
+                } else {
+                    -2
+                })
+            .clamp(0, 9);
+            let pitch = spec.key + SCALE[degree as usize % 5] + 12.0 * (degree / 5) as f32;
+            let gain = if half % 4 == 0 { 0.42 } else { 0.3 };
+            note(
+                &mut out,
+                start + half as f64 * beat * 0.5,
+                pitch,
+                (beat * 1.4) as f32,
+                gain,
+                rng.range(-0.35, 0.35),
+                false,
+            );
+        }
+    }
+    out
+}
+
 pub fn mix(plan: &Plan, seed: u32) -> Vec<[f32; 2]> {
     let samples = (plan.seconds.max(0.0) * RATE as f64).round() as usize;
     let mut out = vec![[0.0f32; 2]; samples];
@@ -337,6 +465,26 @@ pub fn mix(plan: &Plan, seed: u32) -> Vec<[f32; 2]> {
             cue.gain * level,
             cue.pan,
         );
+    }
+    if let Some(spec) = &plan.music {
+        for (frame, tune) in out.iter_mut().zip(music(plan.seconds, spec)) {
+            frame[0] += tune[0] * spec.level * 0.5;
+            frame[1] += tune[1] * spec.level * 0.5;
+        }
+    }
+    if !plan.speech.is_empty() {
+        // Everything else steps back to under half while someone speaks.
+        let mut level = vec![1.0f32; samples];
+        for [from, to] in &plan.speech {
+            let span = |t: f64| ((t.max(0.0) * RATE as f64) as usize).min(samples);
+            level[span(from - 0.15)..span(to + 0.25)].fill(0.42);
+        }
+        let a = pole(4.0);
+        let mut smooth = 1.0f32;
+        for (frame, level) in out.iter_mut().zip(&level) {
+            smooth += (level - smooth) * a;
+            *frame = frame.map(|v| v * smooth);
+        }
     }
     let ramp = |seconds: f64| ((seconds * RATE as f64) as usize).min(samples / 2);
     let (rise, fall) = (ramp(plan.fade_in), ramp(plan.fade_out));
@@ -478,6 +626,7 @@ mod tests {
             }],
             fade_in: 0.2,
             fade_out: 0.2,
+            ..Default::default()
         }
     }
 
@@ -542,5 +691,34 @@ mod tests {
         let reached = normalise(&mut out, -18.0);
         assert!((reached.lufs - -18.0).abs() < 0.7, "{reached:?}");
         assert!(reached.peak_db <= -1.0);
+    }
+
+    #[test]
+    fn music_is_the_same_every_time_and_speech_makes_room() {
+        let spec = Music::default();
+        let tune = music(8.0, &spec);
+        assert_eq!(tune, music(8.0, &spec));
+        assert!(tune.iter().flatten().any(|v| v.abs() > 0.05));
+        let other = music(
+            8.0,
+            &Music {
+                seed: 2,
+                ..spec.clone()
+            },
+        );
+        assert_ne!(tune, other);
+        // The same plan is quieter where someone speaks.
+        let mut quiet = plan();
+        quiet.music = Some(spec);
+        let loud = mix(&quiet, 1);
+        quiet.speech = vec![[1.5, 2.5]];
+        let ducked = mix(&quiet, 1);
+        let power = |s: &[[f32; 2]]| {
+            s[RATE as usize * 2 - 4800..RATE as usize * 2]
+                .iter()
+                .map(|v| v[0] * v[0])
+                .sum::<f32>()
+        };
+        assert!(power(&ducked) < power(&loud) * 0.4);
     }
 }

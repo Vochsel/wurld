@@ -2489,6 +2489,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wurld-anim",
+ "wurld-character",
  "wurld-core",
  "wurld-graph",
  "wurld-io",
