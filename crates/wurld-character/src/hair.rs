@@ -44,19 +44,19 @@ pub struct HairStyle {
 impl Default for HairStyle {
     fn default() -> Self {
         Self {
-            strands: 60_000,
-            locks: 620,
+            strands: 90_000,
+            locks: 1500,
             top: 10.5,
             fringe: 7.5,
             sides: 7.5,
             nape: 5.0,
             sweep: 1.0,
             lift: 1.5,
-            wave: 0.42,
-            wave_length: 6.0,
-            clump: 0.82,
-            mess: 0.55,
-            radius: 0.0055,
+            wave: 0.30,
+            wave_length: 7.0,
+            clump: 0.72,
+            mess: 0.50,
+            radius: 0.0046,
             seed: 7,
         }
     }
@@ -158,7 +158,7 @@ fn roots(skin: &Geometry, count: usize, seed: u32, density: impl Fn(Vec3) -> f32
         .collect()
 }
 
-const HAIR_POINTS: usize = 18;
+const HAIR_POINTS: usize = 15;
 
 impl HairStyle {
     fn length_at(&self, p: Vec3) -> f32 {

@@ -55,11 +55,11 @@ impl Default for FaceShape {
     fn default() -> Self {
         Self {
             skull: Vec3::new(9.8, 9.3, 10.4),
-            jaw: Vec3::new(7.1, 6.7, 7.4),
+            jaw: Vec3::new(7.3, 6.8, 7.4),
             jaw_drop: 4.4,
             cheek: 3.6,
             cheek_out: 4.6,
-            chin: 2.0,
+            chin: 2.35,
             chin_drop: 9.6,
             eye_radius: 2.8,
             eye_spacing: 3.7,
@@ -73,7 +73,7 @@ impl Default for FaceShape {
             nose_bridge: 0.3,
             mouth_width: 2.45,
             mouth_drop: 6.6,
-            upper_lip: 0.25,
+            upper_lip: 0.29,
             lower_lip: 0.36,
             ear: 1.0,
             neck: 3.0,
@@ -283,6 +283,9 @@ impl Head {
             Vec3::new(3.5, 1.7, 1.7),
         );
         d = smin(d, pad, 2.2);
+        // And the top of the cheek, which meets the lower lid without a hollow.
+        let under = ellipsoid(m, self.eye + Vec3::new(0.3, -r * 1.12, r * 0.28), Vec3::new(3.3, 1.5, 1.7));
+        d = smin(d, under, 2.4);
         let (up, low) = self.lid_margins(e.azimuth);
         let mut lid = e.radius - (r + 0.22);
         // The crease above the upper lid, and a soft one below the lower.
@@ -488,7 +491,7 @@ pub struct Complexion {
 impl Default for Complexion {
     fn default() -> Self {
         Self {
-            base: Vec3::new(0.80, 0.49, 0.35),
+            base: Vec3::new(0.80, 0.465, 0.32),
             flush: Vec3::new(0.74, 0.27, 0.19),
             lips: Vec3::new(0.66, 0.20, 0.17),
             freckles: 0.8,

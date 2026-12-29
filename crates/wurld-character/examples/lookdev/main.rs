@@ -2,6 +2,7 @@
 //! built. It uses the real shading models from `wurld_render::{fibre, skin}`.
 #![allow(clippy::disallowed_methods)]
 mod bvh;
+mod film;
 mod shots;
 use bvh::{Bvh, Prim};
 use rayon::prelude::*;
@@ -611,5 +612,5 @@ fn main() {
     let get = |k: &str, d: f32| a.iter().position(|x| x == k).map_or(d, |i| a[i + 1].parse().unwrap());
     let shot = a.get(1).map_or("portrait", |s| s.as_str()).to_owned();
     let out = a.get(2).cloned().unwrap_or("/tmp/look.ppm".into());
-    shots::run(&shot, &out, &get);
+    if shot == "film" { film::run(&out, &get) } else { shots::run(&shot, &out, &get) }
 }
