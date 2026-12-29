@@ -22,6 +22,10 @@ pub struct Production {
     /// grammar of [`crate::grammar`].
     #[serde(default = "default_story")]
     pub story: String,
+    /// The cast file, relative to the production: who acts and speaks, shot
+    /// by shot. See [`crate::stages::performance`]. It need not exist.
+    #[serde(default = "default_cast")]
+    pub cast: String,
     #[serde(default)]
     pub look: Look,
     #[serde(default)]
@@ -35,6 +39,10 @@ pub struct Production {
     /// Changes to the quality presets, by name (`draft`, `preview`, `final`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub quality: BTreeMap<String, QualityPatch>,
+}
+
+fn default_cast() -> String {
+    "cast.json".to_owned()
 }
 
 fn default_story() -> String {
@@ -143,6 +151,8 @@ pub struct SoundSpec {
     /// Gains of the ambience layers `wind`, `water`, `rain`, and of
     /// `footsteps` and `impacts`. 1 is the default level; 0 silences a layer.
     pub levels: BTreeMap<String, f32>,
+    /// A tune made from the seed, under the whole film. `None` for no music.
+    pub music: Option<crate::sound::Music>,
 }
 
 impl Default for SoundSpec {
@@ -151,6 +161,7 @@ impl Default for SoundSpec {
             loudness: -18.0,
             seed: 1,
             levels: BTreeMap::new(),
+            music: None,
         }
     }
 }
@@ -193,6 +204,11 @@ pub struct Quality {
     pub fps: f64,
     /// Paths per pixel.
     pub samples: u32,
+    /// The frame rate the film file plays at. 0 is `fps`. Above `fps`, each
+    /// picture is held: `fps` 12 with `play_fps` 24 is animation on twos,
+    /// which halves the rendering.
+    #[serde(default)]
+    pub play_fps: f64,
     /// The renderer's draft mode: short paths, no motion blur.
     pub draft: bool,
     /// Size of the layout pictures as a fraction of the format's resolution,
@@ -214,6 +230,7 @@ pub struct QualityPatch {
     pub scale: Option<f64>,
     pub fps: Option<f64>,
     pub samples: Option<u32>,
+    pub play_fps: Option<f64>,
     pub draft: Option<bool>,
     pub layout_scale: Option<f64>,
     pub layout_fps: Option<f64>,
@@ -231,6 +248,7 @@ impl Quality {
                 scale: 1.0 / 6.0,
                 fps: 12.0,
                 samples: 4,
+                play_fps: 0.0,
                 draft: true,
                 layout_scale: 1.0 / 12.0,
                 layout_fps: 2.0,
@@ -244,6 +262,7 @@ impl Quality {
                 scale: 0.5,
                 fps: 0.0,
                 samples: 16,
+                play_fps: 0.0,
                 draft: false,
                 layout_scale: 1.0 / 8.0,
                 layout_fps: 4.0,
@@ -257,6 +276,7 @@ impl Quality {
                 scale: 1.0,
                 fps: 0.0,
                 samples: 64,
+                play_fps: 0.0,
                 draft: false,
                 layout_scale: 1.0 / 6.0,
                 layout_fps: 6.0,
@@ -276,6 +296,7 @@ impl Quality {
             scale,
             fps,
             samples,
+            play_fps,
             draft,
             layout_scale,
             layout_fps,
@@ -298,6 +319,15 @@ impl Quality {
 
     pub fn frame_rate(&self, format: &Format) -> f64 {
         if self.fps > 0.0 { self.fps } else { format.fps }
+    }
+
+    /// The rate the film file plays at: `play_fps`, or the rate it was rendered at.
+    pub fn play_rate(&self, format: &Format) -> f64 {
+        if self.play_fps > 0.0 {
+            self.play_fps
+        } else {
+            self.frame_rate(format)
+        }
     }
 }
 

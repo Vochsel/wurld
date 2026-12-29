@@ -9,6 +9,7 @@ pub mod edit;
 pub mod fx;
 pub mod layout;
 pub mod lighting;
+pub mod performance;
 pub mod qc;
 pub mod render;
 pub mod sound;
@@ -24,7 +25,10 @@ pub fn key(stage: Stage, ctx: &Ctx) -> Result<u64, String> {
     let mut hasher = StableHasher::new();
     hasher.str(stage.name());
     match stage {
-        Stage::Story => story::key(ctx, &mut hasher),
+        Stage::Performance => performance::key(ctx, &mut hasher),
+        Stage::Story => story::key(ctx, &mut hasher).map(|()| {
+            hasher.u64(ctx.file_hash(&ctx.dir(Stage::Performance).join("performance.json")));
+        }),
         Stage::Layout => layout::key(ctx, &mut hasher),
         Stage::Assets => assets::key(ctx, &mut hasher),
         Stage::Animation => animation::key(ctx, &mut hasher),
@@ -42,6 +46,7 @@ pub fn key(stage: Stage, ctx: &Ctx) -> Result<u64, String> {
 
 pub fn run(stage: Stage, ctx: &Ctx) -> Result<Outcome, String> {
     match stage {
+        Stage::Performance => performance::run(ctx),
         Stage::Story => story::run(ctx),
         Stage::Layout => layout::run(ctx),
         Stage::Assets => assets::run(ctx),
@@ -76,6 +81,7 @@ pub fn estimate(stage: Stage, ctx: &Ctx) -> Estimate {
     let name = format!("{}/{quality}", stage.name());
     // (units of work, seconds per unit when nothing has been measured)
     let (units, guess) = match stage {
+        Stage::Performance => (shots, 0.3),
         Stage::Story => (shots, 0.01),
         Stage::Layout => ((seconds * ctx.quality.layout_fps).round(), 2.0),
         Stage::Assets => (shots, 1.0),

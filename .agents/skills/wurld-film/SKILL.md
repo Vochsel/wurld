@@ -11,6 +11,7 @@ A **production** is a folder: `library/productions/<id>/` with
 | --- | --- |
 | `production.json` | brief, format, look, titles, sound, deliverables, quality overrides |
 | `story.json` | beats and shots; a shot may use a `template` (see `wurld-story`) |
+| `cast.json` | characters: who stands where, their voices, acting shot by shot (`keys`, `walks`, `blinks`), and the `lines` they say. The `performance` stage speaks the lines (needs `flite` and `sox`) and the sound stage mixes them. Copy `library/productions/pip-and-moss` |
 | `overrides/<department>.json` | small patches by shot id: `camera`, `lighting`, `animation`, `fx`, `edit`, `sound` |
 | `places/`, `assets/`, `cameras/` | things only this film uses; they shadow the library. Places and assets are scripts (`place.js`) with their compiled `.json` |
 
@@ -64,6 +65,14 @@ A production may override any of these under `"quality": { "draft": { ... } }`.
 Cost is almost all rendering, and it is per place: at draft (320x180) a bare flat takes
 about 1 s a frame on 4 busy cores, a forest about 8 s. Keep forest shots short while drafting.
 `--dry-run` is honest once a place has been rendered once at that quality.
+
+## With characters (learnt on `pip-and-moss`)
+
+- Measure before you plan. Render six frames of the set with `wurld film` and read the seconds a take: two characters with fur and an oak cost about 8 s a frame at 320x180 on a busy 4-core machine, most of it posing and rebuilding hair, not tracing. Then pick size, `fps` and `play_fps` (on twos or threes) to fit the budget; `timings.md` in the run folder says what each stage and shot really cost.
+- Keep the set cheap and lit: no trees between the sun and the cast, far trees static and only where the camera looks, character `quality` 0.1 for wide shots, `motion: false` on characters unless you need motion blur.
+- One clock: give every acted shot `"time": "continue"` so the performance runs through the cuts. Write walks in the place's metres; keep `at` and `facing` in `cast.json` the same as the place's transforms.
+- A hiding character in shade disappears. Check the storyboard for every beat that depends on seeing a face, and raise the place's exposure for faces rather than the sky.
+- Read `performance/performance.md` for line lengths before timing shots: Flite's "Hello." is a full second.
 
 ## Rules
 

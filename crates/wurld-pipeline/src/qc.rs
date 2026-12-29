@@ -73,6 +73,7 @@ impl Fix {
     pub fn file(&self) -> String {
         match self.department.as_str() {
             "story" => "story.json".to_owned(),
+            "cast" => "cast.json".to_owned(),
             "production" => "production.json".to_owned(),
             department => format!("overrides/{department}.json"),
         }

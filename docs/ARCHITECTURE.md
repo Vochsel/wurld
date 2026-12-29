@@ -818,6 +818,7 @@ A folder, by convention `library/productions/<id>/`:
 | File | What |
 | --- | --- |
 | `production.json` | `id`, `title`, `brief`, `story` (default `story.json`), `format` (`resolution`, `fps`, `duration` as [shortest, longest] seconds), `look` (`grade`, per-shot `shots`, `auto_exposure`), `titles` (`opening`, `closing`, `seconds`, `fade_out`), `sound` (`loudness` in LUFS, `seed`, `levels`), `deliverables` (`film`, `poster` shot id, `contact_sheet`, `glb` place ids, `report`), `quality` (patches to the presets, by name) |
+| `cast.json` | Optional. Who acts and speaks: `place`, `characters` (each with the place `param` that takes its performance, where the place stands it (`at`, `facing`), a `voice` for Flite, `step` length, `pan`), `shots` (acting by shot id and character: `keys`, `walks`, `blinks`, timed in seconds into the shot, walks in the place's metres) and `lines` (`shot`, `at`, `who`, `text`). See `wurld_pipeline::stages::performance` and `library/productions/pip-and-moss` |
 | `story.json` | A treatment: a story (see "Stories") whose shots may use a `template`, plus `subjects` and `side` |
 | `overrides/<department>.json` | `{ "all": {...}, "shots": { "<id>": {...} } }`: JSON merge patches onto shots. Each department may set only its own fields: `camera` (camera, handheld), `lighting` (hour, weather, params, and `exposure` in stops), `animation` (time, speed, params, seed), `fx` (params, weather, seed), `edit` (duration, transition, captions). `sound.json` holds `cues` and per-shot levels |
 | `places/`, `assets/` | Places and assets of this film alone. When present, the run cooks against an overlay library of symlinks in which they shadow the real one |
@@ -828,6 +829,7 @@ A folder, by convention `library/productions/<id>/`:
 ### Stages
 
 ```
+performance ─ story (and sound)
 story ─┬─ layout ─── lighting ──────────┐
        ├─ assets ───┐                   │
        ├─ animation ┼─ render ── comp ──┴─ edit ──┐
@@ -837,7 +839,8 @@ story ─┬─ layout ─── lighting ──────────┐
 
 | Stage | Does | Writes (under the run folder) |
 | --- | --- | --- |
-| `story` | Expands templates, applies overrides, checks continuity and pacing | `story/story.json`, `notes.json`, `continuity.json`, `shots.md` |
+| `performance` | Lays the cast's acting from `cast.json` on the place's clock, shot after shot, so a pose held at a cut is still held after it; turns walks into each character's own metres; speaks every line with `flite` and `sox` (phoneme times drive the mouths); finds the footfalls of each walk. Without the tools the lines are timed by length and silent (`voice_missing`). Shots that act must run the place's clock on: `"time": "continue"` | `performance/performance.json` (place parameters, lines, footfalls, findings), `performance.md`, `dialogue.wav`, `voices/` |
+| `story` | Sets the performances as place parameters of every shot in the cast's place. Expands templates, applies overrides, checks continuity and pacing | `story/story.json`, `notes.json`, `continuity.json`, `shots.md` |
 | `layout` | Previz: a draft path-traced animatic at a few frames a second, a storyboard of three panels a shot; measures brightness and which way each subject crosses the screen | `layout/animatic.mp4`, `storyboard.png`, `layout.json` |
 | `assets` | Plans every place, walks the assets they use, gathers thumbnails and licences | `assets/assets.json`, `assets.png` |
 | `animation` | Tracks each shot's subject at 24 Hz or more: position, speed, heading, footfalls, foot slide | `animation/animation.json` |
@@ -853,6 +856,8 @@ story ─┬─ layout ─── lighting ──────────┐
 A run lives in `renders/<id>/<quality>/` beside the library (`--out` moves the root), with `manifest.json` recording each stage's key, state, time, outputs and note. `costs.json` and the take cache sit beside the quality folders.
 
 **Caching.** Each stage has a key: a `StableHasher` over exactly what it reads (the production's files, the content of upstream JSON artefacts, a digest of every file of each place it cooks, the quality). A stage runs when its key differs from the manifest's or an output is missing. Because keys hash artefact content, not upstream keys, a change that leaves an artefact the same stops there: changing a caption re-runs story, comp, edit and deliver, and no take is rendered. Rendering is keyed per shot, and takes are cached per frame by the film library, so an interrupted run resumes at the take it stopped on. Stages whose needs are met run in parallel (`--jobs`).
+
+**Time.** `timings.md` in the run folder is rewritten after every run, finished or not: each stage as it was last made, and each shot's takes rendered, reused and seconds a frame. A quality's `play_fps` above its `fps` holds each picture in the film file: `"fps": 12, "play_fps": 24` is animation on twos and halves the rendering.
 
 **Options.** `--stage S` runs S and what it needs. `--shot ID` renders and comps one shot and stops before the edit. `--quality draft|preview|final` picks the preset (1/6 size, 12 fps, 4 samples; 1/2 size, 16 samples; full size, 64 samples), each with its own run folder. `--dry-run` prints what would run and for how long: every stage's seconds per unit of work are recorded after it runs (rendering per place and quality, since a forest costs a hundred times a bare flat), and an estimate says whether it is measured or a guess. `--force` ignores the cache.
 
@@ -884,11 +889,12 @@ A templated shot continues the place's clock from the previous shot in the same 
 | `feet_floating`, `feet_sunk`, `feet_sliding` | The subject's lowest points against the ground below them; the slide of the planted foot from the animation track |
 | `missing_asset`, `missing_place`, `place_error`, `licence` | From the assets stage |
 | `duration`, `duration_mismatch`, `missing_stream` | ffprobe on the film against the story, the edit and the sound |
+| `line_overrun`, `line_overlap`, `key_after_shot`, `voice_missing` | From the performance stage: a line cut by the next shot or begun before the speaker's last one ended, a key timed after its shot, lines left silent for want of Flite. Fixed in `cast.json` |
 | `silent`, `loudness`, `peak` | BS.1770 gated loudness of the mix against `sound.loudness`; sample peak against -1 dB |
 
 ### Sound
 
-`wurld_pipeline::sound` synthesises 48 kHz stereo from seeded noise and filters, with no samples: beds of wind (level by weather), water (by distance from camera to the nearest water surface) and rain, and cues for footsteps (at the animation stage's footfalls, louder when near, panned by screen position), impacts and splashes (from `overrides/sound.json`). The mix is normalised to the target loudness and limited below -1 dB. The same production gives the same samples on every run.
+`wurld_pipeline::sound` synthesises 48 kHz stereo from seeded noise and filters, with no samples: beds of wind (level by weather), water (by distance from camera to the nearest water surface) and rain, and cues for footsteps (at the animation stage's footfalls, louder when near, panned by screen position), impacts and splashes (from `overrides/sound.json`). A character's walks give footsteps too, and the voices of the performance stage are laid over the mix, with ambience and music stepping back to under half while someone speaks. `sound.music` (`tempo`, `key`, `level`, `busy`, `seed`) adds a small tune made from the seed: a struck melody on a pentatonic scale over four chords and a soft bass, ending on the key note. `sound.levels` also takes `music` and `voices`. The mix is normalised to the target loudness and limited below -1 dB. The same production gives the same samples on every run.
 
 ### Known gaps
 
@@ -896,7 +902,9 @@ A templated shot continues the place's clock from the previous shot in the same 
 - The fx stage steps simulations to check and measure them, but writes no cache that the renderer reads: rendering cooks them again.
 - Scene probes rebuild a place's acceleration structure for each probe, which takes seconds in a forest; `qc_probes` is 2 a shot at draft.
 - `subject_occluded` and the feet checks sample a subject's points sparsely and can miss thin occluders.
-- Sound has no dialogue or music, and effects only happen where the scene reports an event or a cue is written.
+- Voices are Flite's: clear, robotic, the same voice for every mood. Music is one generated tune with no knowledge of the story's beats. Effects only happen where the scene reports an event or a cue is written.
+- The cast's marks (`at`, `facing`) are written twice, in the place script and in `cast.json`; nothing checks that they agree. Characters walk straight lines on level ground, cannot hold or touch things, and turn back to their facing after every walk.
+- The animation stage cooks every subject shot at 24 Hz, which with two characters takes longer than a draft render; QC's occlusion check does not know a character is meant to hide.
 - `--shot` re-keys the per-shot stages, so the next full run redoes the cheap stages (not the takes).
 - Overrides patch shots only; they cannot add or remove shots. Edit the story for that.
 - A place's digest covers its folder and the whole of `library/assets`, `characters` and `motions`, not only the assets it uses, so editing any asset makes every shot stale. While others are changing the library, run a long production against a copy of it (`--library`).

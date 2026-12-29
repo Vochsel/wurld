@@ -44,6 +44,8 @@ pub fn key(ctx: &Ctx, hasher: &mut StableHasher) -> Result<(), String> {
         .u64(ctx.file_hash(&ctx.dir(Stage::Animation).join("animation.json")))
         .u64(ctx.file_hash(&ctx.dir(Stage::Fx).join("fx.json")))
         .u64(ctx.file_hash(&override_path(ctx)))
+        .u64(ctx.file_hash(&ctx.dir(Stage::Performance).join("performance.json")))
+        .u64(ctx.file_hash(&ctx.dir(Stage::Performance).join("dialogue.wav")))
         .str(&serde_json::to_string(&(&ctx.production.sound, &ctx.production.titles)).unwrap_or_default())
         .f64(ctx.fps());
     Ok(())
@@ -176,6 +178,35 @@ pub fn plan(ctx: &Ctx) -> Result<Plan, String> {
             reason: format!("{id}: overrides/sound.json"),
         });
     }
+    // The cast: a footstep wherever a walk puts a foot down, and room for the voices.
+    let cast = super::performance::Performances::load(ctx).unwrap_or_default();
+    for foot in &cast.footfalls {
+        // A subject that the animation stage heard walking in this shot already has its steps.
+        if animation
+            .shots
+            .get(&foot.shot)
+            .is_some_and(|track| track.subject == foot.who && !track.footfalls.is_empty())
+        {
+            continue;
+        }
+        plan.cues.push(Cue {
+            kind: CueKind::Footstep,
+            at: lead + foot.at,
+            gain: (0.7 * level(&foot.shot, "footsteps") * 100.0).round() / 100.0,
+            pan: ((foot.position[0] * 0.08).clamp(-0.6, 0.6) * 100.0).round() as f32 / 100.0,
+            reason: format!("{}: `{}` walks", foot.shot, foot.who),
+        });
+    }
+    plan.speech = cast
+        .lines
+        .iter()
+        .filter(|l| l.voiced)
+        .map(|l| [lead + l.start, lead + l.end])
+        .collect();
+    plan.music = ctx.production.sound.music.clone().map(|mut music| {
+        music.level *= ctx.production.sound.levels.get("music").copied().unwrap_or(1.0);
+        music
+    });
     plan.cues.sort_by(|a, b| a.at.total_cmp(&b.at));
     Ok(plan)
 }
@@ -185,6 +216,26 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, String> {
     let plan = plan(ctx)?;
     let spec = &ctx.production.sound;
     let mut samples = mix(&plan, spec.seed);
+    // The voices go on top, at a level the ambience is then balanced under.
+    let voices = ctx.dir(Stage::Performance).join("dialogue.wav");
+    let mut spoken = 0;
+    if !plan.speech.is_empty() && voices.is_file() {
+        let (_, track) = media::read_wav(&voices)?;
+        let lead = plan.speech[0][0]
+            - super::performance::Performances::load(ctx)?
+                .lines
+                .iter()
+                .find(|l| l.voiced)
+                .map_or(0.0, |l| l.start);
+        let from = (lead.max(0.0) * RATE as f64).round() as usize;
+        let gain = 1.6 * spec.levels.get("voices").copied().unwrap_or(1.0);
+        for (i, voice) in track.iter().enumerate() {
+            let Some(frame) = samples.get_mut(from + i) else { break };
+            frame[0] += voice[0] * gain;
+            frame[1] += voice[1] * gain;
+        }
+        spoken = plan.speech.len();
+    }
     let reached = normalise(&mut samples, spec.loudness);
     media::write_wav(&folder.join("mix.wav"), RATE, &samples)?;
     crate::write_json(&folder.join("plan.json"), &plan)?;
@@ -203,8 +254,13 @@ pub fn run(ctx: &Ctx) -> Result<Outcome, String> {
             .map(|f| format!("sound/{f}"))
             .to_vec(),
         note: format!(
-            "{:.1} s, {} bed(s), {} cue(s), {:.1} LUFS, peak {:.1} dB",
-            plan.seconds, report.beds, report.cues, report.lufs, report.peak_db
+            "{:.1} s, {} bed(s), {} cue(s), {spoken} line(s){}, {:.1} LUFS, peak {:.1} dB",
+            plan.seconds,
+            report.beds,
+            report.cues,
+            if plan.music.is_some() { ", music" } else { "" },
+            report.lufs,
+            report.peak_db
         ),
         units: plan.seconds,
     })

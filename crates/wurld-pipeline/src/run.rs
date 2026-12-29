@@ -19,6 +19,7 @@ const PIPELINE_VERSION: u64 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
+    Performance,
     Story,
     Layout,
     Assets,
@@ -34,7 +35,8 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Stage; 12] = [
+    pub const ALL: [Stage; 13] = [
+        Stage::Performance,
         Stage::Story,
         Stage::Layout,
         Stage::Assets,
@@ -51,6 +53,7 @@ impl Stage {
 
     pub fn name(self) -> &'static str {
         match self {
+            Stage::Performance => "performance",
             Stage::Story => "story",
             Stage::Layout => "layout",
             Stage::Assets => "assets",
@@ -76,13 +79,14 @@ impl Stage {
     /// What must be finished before this stage can run.
     pub fn needs(self) -> &'static [Stage] {
         match self {
-            Stage::Story => &[],
+            Stage::Performance => &[],
+            Stage::Story => &[Stage::Performance],
             Stage::Layout | Stage::Assets | Stage::Animation | Stage::Fx => &[Stage::Story],
             Stage::Lighting => &[Stage::Layout],
             Stage::Render => &[Stage::Assets, Stage::Animation, Stage::Fx],
             Stage::Comp => &[Stage::Render, Stage::Lighting],
             Stage::Edit => &[Stage::Comp],
-            Stage::Sound => &[Stage::Animation, Stage::Fx],
+            Stage::Sound => &[Stage::Performance, Stage::Animation, Stage::Fx],
             Stage::Deliver => &[Stage::Edit, Stage::Sound],
             Stage::Qc => &[Stage::Deliver],
         }
@@ -90,6 +94,7 @@ impl Stage {
 
     pub fn about(self) -> &'static str {
         match self {
+            Stage::Performance => "lay the cast's acting on the clock; speak the lines",
             Stage::Story => "resolve shot templates and overrides into a story; check continuity and pacing",
             Stage::Layout => "previz: a rough animatic and a storyboard sheet",
             Stage::Assets => "check every place and asset the shots use; gather thumbnails",
@@ -473,6 +478,70 @@ impl MakeReport {
     }
 }
 
+/// Where the time of a run folder went: each stage as it was last made, and
+/// each shot's rendering with its seconds a frame. Written as `timings.md`
+/// after every run, finished or not.
+pub fn timings(out: &Path, manifest: &Manifest) -> String {
+    let mut text = format!(
+        "# {} at {}: where the time went\n\n| Stage | Time | Result |\n| --- | --- | --- |\n",
+        manifest.production, manifest.quality
+    );
+    let mut total = 0.0;
+    for stage in Stage::ALL {
+        let Some(record) = manifest.stages.get(stage.name()) else {
+            continue;
+        };
+        total += record.seconds;
+        let result = match (&record.state, &record.error) {
+            (State::Failed, Some(error)) => format!("FAILED: {error}"),
+            _ => record.note.clone(),
+        };
+        text += &format!("| {} | {} | {result} |\n", stage.name(), human(record.seconds));
+    }
+    text += &format!("| all | {} | each stage as it was last made |\n", human(total));
+    let mut shots: Vec<(String, stages::render::ShotRecord)> = std::fs::read_dir(out.join("render/shots"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.path().file_stem()?.to_string_lossy().into_owned();
+                    Some((name, crate::read_json(&e.path()).ok()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !shots.is_empty() {
+        shots.sort_by(|a, b| a.0.cmp(&b.0));
+        text += "\n| Shot | Place | Frames | Rendered | Reused | Time | A frame |\n| --- | --- | --- | --- | --- | --- | --- |\n";
+        let (mut frames, mut seconds) = (0usize, 0.0);
+        for (name, shot) in &shots {
+            let each = if shot.rendered > 0 {
+                format!("{:.1} s", shot.seconds / shot.rendered as f64)
+            } else {
+                "-".to_owned()
+            };
+            text += &format!(
+                "| {name} | {} | {} | {} | {} | {} | {each} |\n",
+                shot.place,
+                shot.frames,
+                shot.rendered,
+                shot.reused,
+                human(shot.seconds)
+            );
+            frames += shot.rendered;
+            seconds += shot.seconds;
+        }
+        if frames > 0 {
+            text += &format!(
+                "\n{frames} takes rendered in {}: {:.1} s a frame. A shot's time is of the run that last rendered it; reused takes cost nothing.\n",
+                human(seconds),
+                seconds / frames as f64
+            );
+        }
+    }
+    text
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -790,6 +859,8 @@ pub fn make(
         }
         let costs = ctx.costs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         crate::write_json(&costs_path, &costs)?;
+        let manifest = manifest.lock().expect("no panics hold this");
+        crate::write_file(&out.join("timings.md"), timings(&out, &manifest).as_bytes())?;
     }
     for stage in Stage::ALL {
         if !reports.contains_key(&stage) && !options.dry_run {
@@ -945,6 +1016,7 @@ mod tests {
         assert_eq!(
             Stage::Comp.closure(),
             [
+                Stage::Performance,
                 Stage::Story,
                 Stage::Layout,
                 Stage::Assets,
@@ -957,7 +1029,13 @@ mod tests {
         );
         assert_eq!(
             Stage::Sound.closure(),
-            [Stage::Story, Stage::Animation, Stage::Fx, Stage::Sound]
+            [
+                Stage::Performance,
+                Stage::Story,
+                Stage::Animation,
+                Stage::Fx,
+                Stage::Sound
+            ]
         );
         // Every stage comes after what it needs, so the declared order is a running order.
         for stage in Stage::ALL {
