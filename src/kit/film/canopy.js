@@ -110,14 +110,21 @@ export function thatch(t, o, r, sq, pal, crown, count, size, seed, droop = 0) {
     const p = V(o.x + r * dir.x, o.y + sq * r * h, o.z + r * dir.z)
     const n = p.clone().sub(crown.at).divide(crown.size).addScaledVector(dir, 0.46).normalize()
     const ink = t.leafCol(new THREE.Color(), p, crown, pal, (t.r() - 0.49) * 0.61)
+    // The highest sprays lie across the top of the clump and face the sky.
+    // Fanned out from the middle like the rest, they would leave it bare.
+    const cap = t.distant ? 0 : Math.min(1, Math.max(0, (h - 0.34) / 0.46))
     const l = (0.71 + 0.342 * t.r()) * r * (t.distant ? 1.24 : 1),
-      turn = a + (t.r() - 0.5) * 1.32
-    const stem = V(Math.cos(turn), h * 0.89 - 0.32 - droop * 1.18 + (t.r() - 0.5) * 1.08, Math.sin(turn)).normalize()
+      turn = a + (t.r() - 0.5) * (1.32 + cap * 2.4)
+    const rise = h * 0.89 - 0.32 - droop * 1.18 + (t.r() - 0.5) * 1.08
+    const stem = V(Math.cos(turn), rise + ((t.r() - 0.5) * 0.62 - 0.06 - rise) * cap, Math.sin(turn)).normalize()
     const across = V(-Math.sin(turn), t.r() - 0.5, Math.cos(turn))
       .normalize()
-      .applyAxisAngle(stem, (t.r() - 0.5) * 2.69)
+      .applyAxisAngle(stem, (t.r() - 0.5) * (2.69 - 1.42 * cap))
       .multiplyScalar(l * 0.46)
-    const base = p.clone().addScaledVector(dir, -r * (0.324 + t.r() * 0.268))
+    const base = p
+      .clone()
+      .addScaledVector(dir, -r * (0.324 + t.r() * 0.268) * (1 - 0.62 * cap))
+      .addScaledVector(stem, -0.47 * l * cap)
     const tip = base.clone().addScaledVector(stem, l)
     const light = n.clone().addScaledVector(stem, 0.31).normalize()
     const left = base.clone().sub(across),

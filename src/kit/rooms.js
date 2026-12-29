@@ -17,11 +17,11 @@ const arm = (k, u, v, r, col, kind = k.arms || 'arm_tub', y = 0) => { k.seat(u, 
 const round = (k, u, v, R, h, col, { base = h > 0.6 ? k.base || 'pedestal' : 'tulip', leg, y = 0, bare } = {}) => { k.prop('round', u, v, y + h - 0.035, 0, { s: [R, 0.035, R], a: of(col, 'wood') }); k.prop(base === 'legs' ? 'pedestal' : base, u, v, y, 0, { s: [Math.max(0.6, R * 2), h - 0.035, Math.max(0.6, R * 2)], a: leg || (base === 'tulip' ? '#b98f4a' : DARK) }); k.body(u, v, 0, R * 1.7, R * 1.7, y, y + h); k.tops.push({ u, v, y: y + h, r: 0, w: R * 2, d: R * 2, R, bare }) }
 const ringOf = (k, u, v, R, n, f, a0 = 0) => { for (let i = 0; i < n; i++) { const a = a0 + (i / n) * TAU; f(u + Math.cos(a) * R, v + Math.sin(a) * R, a - PI / 2) } }
 const cafe = (k, u, v, R, n, wood, seat, a0 = 0.4) => { round(k, u, v, R, 0.74, wood); ringOf(k, u, v, R + 0.24, n, (a, b, r) => k.chair(a, b, 0.03, r, seat), a0) }
-// a long upholstered bench, its back on the plus side if s is 1. style: channels, buttons or plain cushions
+// a long upholstered bench, its back on the plus side if s is 1. style: channels, buttons, a chesterfield's deep diamonds, or plain cushions
 const bank = (k, u0, u1, v, col, s = 1, style = k.banks || 'channel', y = 0) => {
   const L = u1 - u0, r = s > 0 ? 0 : PI, n = Math.max(1, Math.floor(L / 0.95)); col = of(col, 'leather'); for (let i = 0; i < n; i++) { const u = u0 + ((i + 0.5) * L) / n; k.seat(u, v - s * 0.04, y, r, 0.45, 'sit', 0.24, 0.08); k.prop('pad', u, v - s * 0.02, y + 0.29, r, { s: [(L / n) * 1.01, 0.17, 0.52], a: col }) }
   k.rect(u0 + 0.02, v - 0.2, u1 - 0.02, v + 0.2, y, 0.1, '#2b2320|wood'); k.rect(u0, v - 0.24, u1, v + 0.24, y + 0.1, 0.24, col); const b = v + s * 0.25
-  if (style === 'channel') { const m = Math.round(L / 0.17); for (let i = 0; i < m; i++) k.prop('pad', u0 + ((i + 0.5) * L) / m, b, y + 0.4, r, { s: [(L / m) * 1.05, 0.6, 0.15], a: col }) } else { const m = Math.max(1, Math.round(L / (style === 'button' ? 0.6 : 0.8))); for (let i = 0; i < m; i++) k.prop(style === 'button' ? 'tuft' : 'pad', u0 + ((i + 0.5) * L) / m, b, y + 0.4, r, { s: style === 'button' ? [L / m / 0.6, 1.05, 1] : [L / m, 0.56, 0.17], a: col }) }
+  if (style === 'channel') { const m = Math.round(L / 0.17); for (let i = 0; i < m; i++) k.prop('pad', u0 + ((i + 0.5) * L) / m, b, y + 0.4, r, { s: [(L / m) * 1.05, 0.6, 0.15], a: col }) } else if (style === 'chester') { const m = Math.max(1, Math.round(L / 1.15)); for (let i = 0; i < m; i++) k.prop('chester', u0 + ((i + 0.5) * L) / m, v + s * 0.27, y + 0.43, r, { s: [L / m, 1.16, 1.15], a: col }) } else { const m = Math.max(1, Math.round(L / (style === 'button' ? 0.6 : 0.8))); for (let i = 0; i < m; i++) k.prop(style === 'button' ? 'tuft' : 'pad', u0 + ((i + 0.5) * L) / m, b, y + 0.4, r, { s: style === 'button' ? [L / m / 0.6, 1.05, 1] : [L / m, 0.56, 0.17], a: col }) }
   k.rect(u0, s > 0 ? v + 0.27 : v - 0.33, u1, s > 0 ? v + 0.33 : v - 0.27, y, 1.02, '#4a3426|wood')
 }
 const rug = (k, u, v, w, d, col, edge) => { k.rect(u - w / 2, v - d / 2, u + w / 2, v + d / 2, 0.03, 0.012, of(edge, 'carpet')); k.rect(u - w / 2 + 0.14, v - d / 2 + 0.14, u + w / 2 - 0.14, v + d / 2 - 0.14, 0.042, 0.006, of(col, 'carpet')) }
@@ -175,7 +175,7 @@ function salonDisplay(k,a,b,o) {
   for (const [j,y] of rows.entries()) {
     k.rect(-a*.75,b-.32,a*.75,b-.09,y,.03,shelf)
     if (j>0) k.box(0,b-.305,y-.01,a*1.48,.016,.009,'#ffdfac',{bag:k.glow})
-    if (o.hang && !j) for (const s of [-1,0,1]) k.pole(s*a*.74,b-.31,.03,s*a*.74,b-.31,2.7,.016,trim)
+    if (o.hang && !j) { const was = k.sliced; k.sliced = true; for (const s of [-1,0,1]) k.pole(s*a*.74,b-.31,.03,s*a*.74,b-.31,2.7,.016,trim); k.sliced = was }
     const count = Math.floor((a*1.44)/.103)
     for(let i=0;i<count;i++) {
       const family = Math.floor((i+(seed%3)+j)/5)

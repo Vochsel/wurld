@@ -1,13 +1,13 @@
 // Life around a venue: its guests and staff, people on the footpaths, traffic and parking. Any venue gets it from its furniture and its street map.
-import { dice, groundOf, inside, pairs } from '../geo.js'
+import { dice, groundOf, inside, numberOf, pairs } from '../geo.js'
 import { crowd } from './crowd.js'
 import { gather, people, shades } from './people.js'
 import { traffic } from './traffic.js'
 import { walkers } from './walkers.js'
 import { busy, region } from './hours.js'
 
-export function life(scene, keep, night, m, { G, own, film = false, density = 1, vehicles, doors = [], bays = [], country, smart = false, blocked = () => false }) {
-  const rnd = dice(1 + (parseInt(m.id.slice(0, 7), 16) % 99991)), place = region(country), folk = people(scene, keep, { all: gather(rnd, smart), film, contact: film ? (...args) => shade.draw(...args) : null }), shade = shades(scene, keep), groups = []
+export function life(scene, keep, night, m, { G, own, film = false, density = 1, vehicles, doors = [], bays = [], country, smart = false, dodge = [], blocked = () => false }) {
+  const rnd = dice(1 + (numberOf(m.id, 7) % 99991)), place = region(country), folk = people(scene, keep, { all: gather(rnd, smart), film, contact: film ? (...args) => shade.draw(...args) : null }), shade = shades(scene, keep, 1200, true), groups = []
   const ground = groundOf(m); let hole = null
   // clear of buildings and trees, looked up in 24 m squares
   const map = new Map(), put = (k, v) => (map.get(k) || map.set(k, []).get(k)).push(v), sq = 24; for (const b of [...m.buildings.map((q) => pairs(q.slice(3))), ...own]) { const X = b.map((p) => p[0]), Y = b.map((p) => p[1]); if (Math.min(...X) > 460 || Math.max(...X) < -460 || Math.min(...Y) > 460 || Math.max(...Y) < -460) continue; for (let i = Math.floor(Math.min(...X) / sq); i <= Math.max(...X) / sq; i++) for (let j = Math.floor(Math.min(...Y) / sq); j <= Math.max(...Y) / sq; j++) put(`${i},${j}`, b) }
@@ -26,7 +26,7 @@ export function life(scene, keep, night, m, { G, own, film = false, density = 1,
     }
     return h + weight*(surface-h)
   }
-  const cars = traffic(scene, keep, night, { roads: m.road, oneway: m.oneway, place, rnd, clear, own: bays, ground: roadGround, vehicles }), street = walkers({ roads: m.road, rnd, clear, doors, ground }); let sky = null, last = null, long = [0, 0, 0], drivers = new Map()
+  const cars = traffic(scene, keep, night, { roads: m.road, oneway: m.oneway, place, rnd, clear, own: bays, ground: roadGround, vehicles }), street = walkers({ roads: m.road, rnd, clear, doors, ground, dodge }); let sky = null, last = null, long = [0, 0, 0], drivers = new Map()
   const cast = (x, y, z, k) => { shade.draw(x, y + 0.02, z, 0.62 * k, 0.62 * k, 0, 0.3); if (long[2] > 0.02) shade.draw(x + long[0] * 0.5, y + 0.025, z + long[1] * 0.5, 0.5 * k, (Math.hypot(long[0], long[1]) + 0.5) * k, Math.atan2(long[0], long[1]), long[2]) }
   // rings spreading over the water from whoever's in it
   const ripple = (x, y, z, k, size, beat) => { const t = folk.clock.value * 0.55 + beat; for (const j of [0, 0.5]) { const q = (t + j) % 1; shade.draw(x, y + j * 0.002, z, (0.7 + q * 1.5) * (0.6 + size), (0.7 + q * 1.5) * (0.6 + size), 0, 0.115 * k * (1 - q) * Math.min(1, q * 6), 3) } }

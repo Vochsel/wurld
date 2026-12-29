@@ -12,7 +12,8 @@ const house = 0,
   ribbon = 5,
   fin = 6,
   screen = 7,
-  frame = 8
+  frame = 8,
+  shop = 9
 const spans = [3.32, 2.59, 3.48, 4.32, 1.71, 4.79, 2.8, 3.15, 5.9]
 const storeys = [3.13, 3.28, 3.64, 3.1, 3.76, 3.45, 3.8, 3.27, 4.18]
 const commercial = [curtain, fin, frame, ribbon, curtain, loggia, stone, fin, screen]
@@ -26,7 +27,7 @@ const brass = paint('#8d7259'),
   plaster = paint('#cec7b9'),
   basalt = paint('#655e55')
 
-export function frontage(B, block, out, from, ring, side, { pitch, h, g, cx, cy, area, off, city }) {
+export function frontage(B, block, out, from, ring, side, { pitch, h, g, cx, cy, area, off, city, front }) {
   const key = Math.abs(Math.round(cx * 157.3 + cy * 211.7 + area * 0.731)) % 8191
   // Spread the compact shader key over the full generator range before
   // taking a first draw. With a small seed every tower would pick glass.
@@ -43,18 +44,22 @@ export function frontage(B, block, out, from, ring, side, { pitch, h, g, cx, cy,
   const bronze = rand() < 0.33 ? brass : aluminium
   let vertex = from / 3
   for (let i = 0; i < ring.length; i++) {
-    const len = side[i],
-      bays = Math.max(1, Math.round(len / ideal)),
-      dx = len / bays
+    // The street front of a house has its door in one bay. A shop's has its
+    // window below, one tenancy to a bay, and rooms above.
+    const len = side[i], street = front?.i === i, trade = street && front.shop,
+      bays = Math.max(1, Math.round(len / (trade ? 5.4 : ideal))),
+      dx = len / bays, storeysUp = Math.max(1, Math.round((height - 3.35) / 3.3))
+    if (street) { front.bays = bays; front.door = Math.min(14, Math.floor(rand() * bays)) }
     // Blocks.walls emits the six vertices of each face in ring order.
     // Its UV normally wraps the whole perimeter. Start a fresh course
     // at every corner, leaving roof and equipment mappings untouched.
     const origin = B.w[2 * vertex]
     for (let j = 0; j < 6; j++, vertex++) {
       B.w[2 * vertex] -= origin
-      out.push(type, key, dx, dy)
+      if (trade) out.push(shop, key, dx, height > 5.7 ? (height - 3.35) / storeysUp : 3.3)
+      else out.push(street && type === house ? 0.2 + 0.02 * front.door : type, key, dx, dy)
     }
-    if (len < 5.1 || off > 321 || area < 61 || height < 4.4 || pitch) continue
+    if (len < 5.1 || off > 321 || area < 61 || height < 4.4 || pitch || trade) continue
     const [x, y] = ring[i],
       [ex, ey] = ring[(i + 1) % ring.length]
     const r = Math.atan2(ey - y, ex - x),

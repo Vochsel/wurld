@@ -1,5 +1,5 @@
 // A venue nobody has modelled by hand: how it looks, its rooms and where they go, all worked out from its map outline, its height and its zones' names.
-import { areaOf, ccw, dice, inside, pairs } from './geo.js'
+import { areaOf, ccw, dice, inside, numberOf, pairs } from './geo.js'
 import { STYLE } from './rooms.js'
 
 const NAMES = [[/salon|\bhair|barber|blow|nail|toni/i, 'salon'], [/pool|cabana|beach/i, 'pool'], [/terrace|garden|patio|courtyard|outdoor|deck/i, 'terrace'], [/gym|fitness|yoga|pilates/i, 'gym'], [/\bspa\b|wellness|treatment/i, 'spa'], [/ballroom|banquet|\bfunction|\bevents?\b/i, 'banquet'], [/meeting|conference|boardroom|training/i, 'meeting'], [/lounge|club|library|executive/i, 'lounge'], [/bars?\b|pubs?\b|tavern|cellar|cocktail|saloon/i, 'bar'], [/restaurant|caf[eé]|coffee|espresso|bakery|dining|kitchen|grill|bistro|eatery|breakfast|cucina|brasserie/i, 'restaurant'], [/shop|store|retail|boutique/i, 'boutique'], [/office|staff/i, 'office'], [/lobby|reception|arrival|entrance|foyer|lift|corridor|public/i, 'lobby']]
@@ -8,7 +8,7 @@ export const kindOf = (name, venue = '', floors = 1, up = false) => NAMES.find((
 
 const WALLS = [['#ddd2bf', '#5d6b72', '#a7a498'], ['#f1ede4', '#5f7480', '#d5d1c6'], ['#b9856a', '#3f4c55', '#8c857a'], ['#c9ccca', '#4d6472', '#9aa09f'], ['#8f7563', '#33424c', '#a29a8c'], ['#e6d6b8', '#55636b', '#b9ae97']]
 export function auto(m) {
-  const rnd = dice(1 + (parseInt(m.id.slice(0, 7), 16) % 99991)), h = m.hero[0], ring = ccw(pairs(h.ring)), tall = h.floors > 5, fh = h.h / h.floors, [wall, glass, roof] = WALLS[Math.floor(rnd() * WALLS.length)], hotel = tall || m.zones.length > 2
+  const rnd = dice(1 + (numberOf(m.id, 7) % 99991)), h = m.hero[0], ring = ccw(pairs(h.ring)), tall = h.floors > 5, fh = h.h / h.floors, [wall, glass, roof] = WALLS[Math.floor(rnd() * WALLS.length)], hotel = tall || m.zones.length > 2
   const look = { wall, glass, roof, cell: [tall ? 3.6 : 3.8, fh], pane: tall ? [0.16, 0.84, 0.2, 0.8] : [0.24, 0.76, 0.24, 0.76], base: Math.min(h.h * 0.8, tall ? 5 : 3.8), shop: [0.06, 0.94, 0.08, 0.8], shopW: 4, para: 1, ...(tall && rnd() < 0.5 ? { fin: [3.6, 0.3, wall] } : {}), ...(h.h > 14 ? { bands: [5] } : {}) }
   // fronts: the building's sides, the longest and nearest a road first. Rooms go along them one after another.
   const road = m.road.filter((r) => r[0] >= 6).flatMap((r) => pairs(r.slice(1))), sides = ring.map((a, i) => { const b = ring[(i + 1) % ring.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]), mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], near = Math.min(80, ...road.map((p) => Math.hypot(p[0] - mid[0], p[1] - mid[1]))); return { a, b, L, t: [(b[0] - a[0]) / L, (b[1] - a[1]) / L], score: L - near * 0.5, used: 1.2 } }).filter((q) => q.L > 4).sort((p, q) => q.score - p.score), rooms = {}, done = []

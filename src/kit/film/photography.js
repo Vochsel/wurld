@@ -1,14 +1,21 @@
 // Sky and mirror shared by the viewport and the offline camera. Distances in metres.
 import * as THREE from 'three'
 import { floorLighting } from './contact.js'
+import { noise } from '../clouds.js'
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js'
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z)
+// The clouds are solid shapes in a layer a kilometre up, in km. Each line of sight steps to the first one it
+// meets, homes in on its surface, then goes on through it, gathering light that has come from the sun's side.
 const skyShader = /* glsl */ `
+  precision highp sampler3D;
+  uniform sampler3D puffs;
   uniform vec3 towards;
   uniform float dark, cloudCover, evening, rain;
   uniform vec2 drift;
   varying vec3 ray;
+  const float BASE = 1., SCALE = .68;
+  float DEEP, dotSize;
   float rnd(vec2 p) {
     vec3 p3 = fract(p.xyx * .1031);
     p3 += dot(p3, p3.yzx + 33.33);
@@ -22,7 +29,7 @@ const skyShader = /* glsl */ `
   float skyNoise(vec2 p) {
     float sum = 0., weight = .52;
     float footprint = max(length(dFdx(p)),length(dFdy(p)));
-    for(int i=0;i<6;i++) {
+    for(int i=0;i<5;i++) {
       sum += mix(noise2(p),.5,smoothstep(.36,1.25,footprint))*weight;
       footprint *= 2.068;
       p = mat2(1.7,1.17,-1.17,1.7)*p + 1.2;
@@ -30,46 +37,114 @@ const skyShader = /* glsl */ `
     }
     return sum;
   }
+  // where in the layer there's cloud at all, and how tall it has grown
+  float clump(vec2 m) {
+    float field = textureLod(puffs,vec3(m*.083,.31),0.).b*.56+textureLod(puffs,vec3(m*.21+.37,.72),0.).b*.44;
+    return smoothstep(.645-cloudCover*.33,.80-cloudCover*.30,field);
+  }
+  float shapeAt(vec3 q, float c, float y, float lod) {
+    float top = mix(.4,1.,smoothstep(.1,.95,c));
+    float profile = smoothstep(-.02,.1,y)*(1.-smoothstep(top*.42,top,y));
+    return textureLod(puffs,q*vec3(.42,.62,.42),lod).r*profile-(1.-c*.84)*.61;
+  }
+  // t: km along the sight line. slope: how fast it climbs, allowing for the layer curving away
+  vec3 point(vec3 dir, float t, float a, float slope) { return vec3(dir.x*t-drift.x*.001,(t-a)*slope,dir.z*t-drift.y*.001)/SCALE; }
+  vec4 cumulus(vec3 dir, float h, vec3 sunC, vec3 above, vec3 under) {
+    float slope = h+.021, a = BASE/slope, b = min((BASE+DEEP)/slope,a+5.2), st = (b-a)/float(LOOK), t = a, c = 0.;
+    bool hit = false;
+    for (int i=0;i<LOOK;i++) {
+      t = a+st*(float(i)+.45); vec3 q = point(dir,t,a,slope); c = clump(q.xz);
+      if (c>.01 && shapeAt(q,c,q.y*SCALE/DEEP,1.)>0.) { hit = true; break; }
+    }
+    if (!hit) return vec4(0.,0.,0.,1.);
+    float lo = max(a,t-st), hi = t;
+    for (int i=0;i<4;i++) { float m = (lo+hi)*.5; vec3 q = point(dir,m,a,slope); if (shapeAt(q,clump(q.xz),q.y*SCALE/DEEP,1.)>0.) hi = m; else lo = m; }
+    t = hi;
+    float T = 1., ds = .017+.0016*t, first = -1., mu = dot(dir,towards);
+    // light thrown forward round the edges of a cloud in front of the sun
+    float phase = .74+1.9*pow(max(0.,mu),9.)+.5*pow(max(0.,mu),2.);
+    vec3 sum = vec3(0.);
+    for (int i=0;i<THROUGH;i++) {
+      vec3 q = point(dir,t,a,slope); float y = q.y*SCALE/DEEP; c = clump(q.xz);
+      float d = shapeAt(q,c,y,0.);
+      if (d>0.) {
+        float lod = log2(max(1e-4,dotSize*t/SCALE*48.*2.1)), thin = 1.-smoothstep(0.,.3,d);  // each layer of detail is blurred only as far as the dots need
+        float rough = textureLod(puffs,q*2.1+.2,max(0.,lod)).g*.5+textureLod(puffs,q*vec3(5.7,6.3,5.7)+.61,max(0.,lod+1.45)).g*.31+textureLod(puffs,q*vec3(17.1,18.6,17.1)+.13,max(0.,lod+3.2)).g*.19;
+        float fold = textureLod(puffs,q*vec3(1.13,1.3,1.13)+.43,0.).r;
+        d -= (1.-rough)*.2*mix(.35,1.,thin)+(1.-fold)*.07;
+        if (d>0.) {
+          if (first<0.) first = t;
+          d = min(1.,d*6.8);
+          float block = 0.;
+          for (int k=1;k<=3;k++) { float far = float(k*k)*.052; vec3 l = q+towards*far; block += max(0.,shapeAt(l,c,l.y*SCALE/DEEP,1.))*float(2*k-1); }
+          float powder = 1.-.42*exp(-d*3.);
+          float light = (exp(-block*2.9)*.93+exp(-block*.62)*.2)*powder;
+          // from below, a cloud is as bright as it is thin: daylight comes down through the gaps between its lumps
+          float heavy = c*(1.-.75*y)*max(0.,1.05+(fold-.48)*4.4+(rough-.478)*3.1), through = exp(-heavy*2.5);
+          vec3 col = sunC*light*phase+mix(under*.68,above*1.24,max(smoothstep(.0,.8,y),through))*(.86+.28*smoothstep(.36,.6,rough));
+          float pass = exp(-d*ds*30.);
+          sum += col*T*(1.-pass); T *= pass;
+          if (T<.025) { T = 0.; break; }
+        }
+      }
+      t += ds; ds *= 1.17;
+      if (t>b) break;
+    }
+    if (first<0.) return vec4(0.,0.,0.,1.);
+    // far-off ones pale into the haze
+    float air = exp(-first*.052);
+    return vec4(sum*air,1.-(1.-T)*air);
+  }
   void main() {
     vec3 dir = normalize(ray);
     float h = max(0.,dir.y), sun = max(0., dot(dir,towards));
+    dotSize = max(length(dFdx(dir)),length(dFdy(dir)));
     vec3 rim = mix(vec3(.76,.91,1.05), vec3(1.25,.79,.49), evening);
-    vec3 zenith = mix(vec3(.075,.29,.68),vec3(.12,.24,.50),evening);
+    vec3 zenith = mix(vec3(.066,.245,.62),vec3(.12,.24,.50),evening);
     vec3 sky = mix(rim,zenith,1.-exp(-h*3.7));
     sky += vec3(1.,.78,.5)*(pow(sun,8.)*.36+pow(sun,85.)*1.2+pow(sun,1200.)*4.);
-    sky = mix(sky,vec3(.78,.84,.92),cloudCover*.4);
+    sky = mix(sky,vec3(.70,.78,.88),cloudCover*.17);
     vec3 after = mix(vec3(.088,.061,.102),vec3(.003,.012,.044),1.-exp(-h*8.));
     after += vec3(.025,.041,.088)*pow(sun,6.);
     sky = mix(sky,after,dark);
     if(h>.002) {
-      // Project onto a high cloud deck. Offset is integrated wind travel
-      // in metres, shared with moving shadows and independent of camera zoom.
       vec2 p = (dir.xz/(h+.041)-drift/3650.)*vec2(1.86,2.56) + vec2(0.,3.);
-
-      float s = skyNoise(p + .9*skyNoise(p*.47));
-      float a = smoothstep(.635-cloudCover*.254,.784-cloudCover*.191,s);
-      float deck = smoothstep(.71,.99,cloudCover);
-      a = mix(a, .882+.118*a, deck);
-      float b = smoothstep(.49,.8,skyNoise(p*vec2(.27,1.6)));
-      vec3 mist = mix(vec3(.82,.90,.99)+vec3(.85,.78,.69)*s,vec3(.095,.113,.18),dark);
-      vec3 base = mix(vec3(.34,.414,.51),vec3(.059,.068,.095),dark);
-      mist = mix(mist,base*(.76+s*.36),clamp(rain*.75+deck*.28+.18*(1.-s),0.,1.));
-      mist += vec3(.22,.12,.063)*evening*(1.-dark)*pow(sun,3.);
-      sky = mix(sky,mist,min(1.,a*.884+b*.21)*smoothstep(.006,.163,h));
-      sky = mix(sky,base*(.91+.27*s),rain*.51);
+      // a thin high veil, in fair weather
+      float veil = smoothstep(.5,.86,skyNoise(p*vec2(.34,.71)+.8*skyNoise(p*.21)))*(.1+.12*evening)*smoothstep(.05,.3,cloudCover)*(1.-.8*cloudCover);
+      sky = mix(sky,mix(vec3(1.05,1.1,1.16)+vec3(.35,.12,-.1)*evening,vec3(.07,.08,.12),dark),veil*smoothstep(.02,.3,h));
+      float a = 0.;
+      if (cloudCover>.015) {
+        DEEP = .46+.36*cloudCover;
+        // a full deck lets less light through to its underside
+        float shut = smoothstep(.72,1.,cloudCover), low = smoothstep(.0,.16,towards.y);
+        vec3 sunC = mix(vec3(1.72,1.64,1.5),vec3(1.95,1.12,.56),evening)*mix(1.,.42,shut)*(1.-.5*rain);
+        vec3 above = mix(vec3(.60,.70,.84),vec3(.52,.47,.55),evening)*(1.-.25*rain), under = mix(vec3(.262,.296,.352),vec3(.33,.27,.30),evening)*(1.-.3*rain);
+        sunC = mix(sunC,vec3(.022,.027,.043),dark); above = mix(above,vec3(.02,.025,.041),dark); under = mix(under,vec3(.034,.031,.033),dark);
+        vec4 cloud = cumulus(dir,h,sunC,above,under);
+        float edge = smoothstep(.002,.05,h);
+        a = (1.-cloud.a)*edge;
+        sky = sky*(1.-a)+cloud.rgb*edge;
+        // under a closed sky, the gaps are more cloud, higher up
+        float s = skyNoise(p+.9*skyNoise(p*.47));
+        vec3 grey = mix(vec3(.46,.52,.60)*(.74+.5*s),vec3(.059,.068,.095),dark)*(1.-.35*rain);
+        sky = mix(sky,grey,max(shut*.86,rain*.62)*(1.-a)*smoothstep(.0,.1,h));
+        a = max(a,shut*.9);
+      }
       sky += vec3(19.,16.,12.)*smoothstep(.999976,.999992,sun)*(1.-a)*(1.-dark);
     }
     gl_FragColor=vec4(sky,1.);
   }`
 
-export function dome(scene, keep, air) {
-  const U = { towards: { value: V(0, 1, 0) }, dark: { value: 0 }, evening: { value: 0 }, cloudCover: { value: 0 }, drift: air.drift || { value: new THREE.Vector2() }, rain: air.rain || { value: 0 } }
+export function dome(scene, keep, air, steps = { LOOK: 14, THROUGH: 11 }) {
+  const U = { towards: { value: V(0, 1, 0) }, dark: { value: 0 }, evening: { value: 0 }, cloudCover: { value: 0 }, drift: air.drift || { value: new THREE.Vector2() }, rain: air.rain || { value: 0 }, puffs: { value: noise() } }
   const sky = new THREE.Mesh(
     keep(new THREE.SphereGeometry(1, 48, 24)),
     keep(
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
         uniforms: U,
+        // LOOK: steps to find a cloud; THROUGH: steps into it
+        defines: steps,
         depthWrite: false,
         vertexShader:
           'varying vec3 ray; void main(){ ray=position; gl_Position=(projectionMatrix*vec4(mat3(viewMatrix)*position,1.)).xyww; }',

@@ -1,7 +1,7 @@
 // Trees and plants grown from simple rules: a trunk and limbs, then clumps thatched all over with leaves that hang like roof tiles, lit as one soft crown.
 // Each kind has a few shapes and two levels of detail; every tree is a turned, scaled and slightly tinted copy of one of them.
 import * as THREE from 'three'
-import { PIT, dice } from './geo.js'
+import { LIPS, PIT, dice } from './geo.js'
 
 const C = (h) => new THREE.Color(h), V = (x, y, z) => new THREE.Vector3(x, y, z), mix = (a, b, k) => a + (b - a) * k, SHAPES = 3
 const balls = [0, 1, 2].map((d) => new THREE.IcosahedronGeometry(1, d).attributes.position)
@@ -18,13 +18,14 @@ class Plant {
   // a clump: lumpy, darker underneath and near the middle of the crown
   // shade: how much darker, for when leaves go over it
   clump(o, r, sq, pal, crown, seed, d = 1, shade = 0) {
-    if (this.foliage && shade) r *= this.distant ? .96 : .746
+    const inner = this.foliage && shade && !this.distant ? .42 : 1  // seen through gaps in the leaves, the middle of a crown is in deep shade
+    const under = this.foliage && shade && !this.distant; if (this.foliage && shade) r *= this.distant ? .96 : .746
     if (this.distant) d = 0
     const P = balls[d], Q = [V(0, 0, 0), V(0, 0, 0), V(0, 0, 0)], n = V(0, 0, 0), f = V(0, 0, 0), e = V(0, 0, 0), col = C('#000')
     for (let i = 0; i < P.count; i += 3) {
-      Q.forEach((q, j) => { const x = P.getX(i + j), y = P.getY(i + j), z = P.getZ(i + j), k = r * mix(0.62, 1.22, lump(x * 3.1, y * 2.7, z * 3.3, seed)); q.set(o.x + x * k, o.y + y * k * sq, o.z + z * k) })
+      Q.forEach((q, j) => { const x = P.getX(i + j), y = P.getY(i + j), z = P.getZ(i + j), k = r * mix(0.62, 1.22, lump(x * 3.1, y * 2.7, z * 3.3, seed)); q.set(o.x + x * k, o.y + y * k * sq * (under && y > 0 ? .66 : 1), o.z + z * k) })
       f.copy(Q[1]).sub(Q[0]).cross(e.copy(Q[2]).sub(Q[0])).normalize(); const j = (this.r() - 0.5) * 0.14
-      for (const q of Q) { n.copy(q).sub(crown.at).divide(crown.size).multiplyScalar(0.8).addScaledVector(f, 0.18).normalize(); this.v(q, n, this.leafCol(col, q, crown, pal, j * 0.4 - shade), 0.6) }
+      for (const q of Q) { n.copy(q).sub(crown.at).divide(crown.size).multiplyScalar(0.8).addScaledVector(f, 0.18).normalize(); this.v(q, n, this.leafCol(col, q, crown, pal, j * 0.4 - shade).multiplyScalar(inner), 0.6) }
     }
   }
   leafCol(col, q, crown, [lo, hi], j) { const h = (q.y - crown.at.y) / crown.size.y, out = Math.hypot((q.x - crown.at.x) / crown.size.x, (q.z - crown.at.z) / crown.size.z, h); return col.copy(lo).lerp(hi, Math.min(1, Math.max(0, 0.5 + h * 0.4 + (out - 0.85) * 0.5 + j))) }
@@ -79,6 +80,7 @@ function palmy(t, full, { bark, cols, high, lean = 0.5, thick = 0.17, fronds, le
 // long thin leaves in a tuft
 const tuft = (t, o, n, len, wide, cols, up = 0.5) => { for (let i = 0; i < n; i++) t.frond(o, i * 2.39996, len * mix(0.75, 1.05, t.r()), mix(0.1, up * 1.6, (i % 7) / 6), 0.45, wide, cols, 0, 2) }
 
+const flat = (t, P, n, cols) => P.forEach((p, i) => t.v(p, n, cols[i], 0.12))
 const KIND = {
   broad: { r: 3, f: (t, x) => leafy(t, x, { bark: '#7d6a56', cols: pal('#66834f', '#c0d394'), high: 5, crown: [3, 2.4], n: x ? 9 : 4, size: x ? 1.45 : 1.9, trunk: 0.24, leaf: 0.34 }) },
   plane: { r: 3.2, f: (t, x) => leafy(t, x, { bark: '#b0a48e', cols: pal('#6d8a4f', '#ccd99a'), high: 6.2, crown: [3.1, 3.2], n: x ? 10 : 4, size: x ? 1.5 : 2.1, trunk: 0.22, leaf: 0.4 }) },
@@ -95,6 +97,56 @@ const KIND = {
   pandanus: { r: 1.8, f: (t, x) => { for (let i = 0; i < 4; i++) { const a = i * 1.6 + 0.3, h = 2 + (i % 3) * 0.6, o = V(Math.cos(a) * 0.85, h, Math.sin(a) * 0.85), m = V(Math.cos(a) * 0.2, h * 0.55, Math.sin(a) * 0.2); t.limb(V(0, -0.2, 0), m, 0.13, 0.1, '#8a7760', 6); t.limb(m, o, 0.1, 0.09, '#94826a', 6); tuft(t, o, x ? 22 : 9, 1.15, 0.06, pal('#58793f', '#a3b866'), 0.6) } } },
   dragon: { r: 1.7, f: (t, x) => { const trunk = V(0.06, 1.5, 0); t.limb(V(0, -0.2, 0), trunk, 0.19, 0.15, '#93836e', 8); for (let i = 0; i < 6; i++) { const a = i * 1.05, k = i % 2, m = V(Math.cos(a) * 0.55, 2.1 + k * 0.25, Math.sin(a) * 0.55), o = V(Math.cos(a) * (0.75 + k * 0.35), 2.75 + k * 0.5, Math.sin(a) * (0.75 + k * 0.35)); t.limb(trunk, m, 0.11, 0.085, '#93836e', 6); t.limb(m, o, 0.085, 0.07, '#9d8d77', 6); tuft(t, o, x ? 24 : 9, 0.72, 0.045, pal('#5c7a4a', '#a9bf7e'), 0.9) } } },
   bird: { r: 1, f: (t, x) => { const n = x ? 12 : 7; for (let i = 0; i < n; i++) { const a = i * 2.39996, h = 0.75 + (i / n) * 1.1, o = V(Math.cos(a) * 0.32, h, Math.sin(a) * 0.32); t.limb(V(0, 0, 0), o, 0.025, 0.018, '#7f9a55', 4, 0.2); t.frond(o, a, 0.72, 0.62, 0.5, 0.17, pal('#4d7a3c', '#97ba62'), 0, 4) } } },
+  // leaves only, hanging in strings, for a tree whose limbs are drawn by hand (world/oldtree.js)
+  weep: { r: 1, f: (t, x) => { const c = { at: V(0, 0.15, 0), size: V(1.05, 0.95, 1.05) }, p = pal('#667d48', '#c3cd85'); for (const [i, [a, b, d, r]] of (x ? [[0, 0, 0, 0.72], [0.42, -0.16, 0.24, 0.52], [-0.36, -0.12, -0.34, 0.52], [-0.1, 0.24, 0.3, 0.46]] : [[0, 0, 0, 0.95]]).entries()) if (x) t.thatch(V(a, b, d), r, 0.8, p, c, 120, 0.26, i * 3, 1); else t.spray(V(a, b, d), r, 0.8, p, c, 16, 0.5, 1) } },
+  // a mat of ivy two metres square, flat against a wall and facing +z
+  ivy: { r: 1, f: (t, x) => {
+    const p = pal('#36542f', '#a3bf66'), col = C('#000'), dim = C('#000')
+    for (let i = 0, N = x ? 760 : 130; i < N; i++) {
+      const a = t.r() * 2 - 1, b = t.r() * 2 - 1, edge = Math.max(Math.abs(a), Math.abs(b)); if (edge > 0.82 + 0.18 * Math.sin(a * 9 + b * 7) * Math.cos(b * 11 - a * 5)) continue
+      const z = 0.03 + 0.17 * t.r() * (0.6 + 0.4 * Math.sin(a * 4 + 1) * Math.cos(b * 5)), s = (x ? 0.115 : 0.26) * mix(0.7, 1.35, t.r()), o = V(a * 1.08, b * 1.08, z), tip = V((t.r() - 0.5) * 1.1, -1, 0.25 + 0.5 * t.r()).normalize(), out = V((t.r() - 0.5) * 0.9, 0.5, 1).normalize(), u = tip.clone().cross(out).normalize()
+      col.copy(p[0]).lerp(p[1], Math.min(1, 0.1 + (z / 0.2) * 0.55 * (0.5 + t.r()))); dim.copy(col).multiplyScalar(0.72)
+      const at = o.clone().addScaledVector(tip, -s * 0.4), l = o.clone().addScaledVector(u, -s * 0.52), g = o.clone().addScaledVector(u, s * 0.52), e = o.clone().addScaledVector(tip, s * 0.72)
+      flat(t, [at, g, e, at, e, l], out, [dim, col, col, dim, col, col])
+    }
+  } },
+// a low mound of philodendron: every leaf cut into fingers, held out over the ones below, the odd one turning
+  philo: { r: 1, f: (t, x) => {
+    const core = { at: V(0, 0.5, 0), size: V(1, 1, 1) }, green = pal('#2c4120', '#8c9c54'), old = pal('#5c4a26', '#b39a52'), dim = C('#000'), lit = C('#000'); t.clump(V(0, 0.36, 0), 0.6, 0.86, pal('#0e150b', '#1c2813'), core, 3, x ? 1 : 0)
+    for (let i = 0, N = x ? 205 : 40; i < N; i++) {
+      const h = 1 - (1.16 * (i + 0.5)) / N, a = i * 2.39996 + t.r() * 0.6, w = Math.sqrt(1 - Math.min(1, h * h)), R = mix(0.7, 1, t.r() ** 0.6), len = (x ? 0.5 : 0.8) * mix(0.78, 1.2, t.r()), wide = len * 0.56
+      const out = V(Math.cos(a) * w, h * 0.75 + 0.12, Math.sin(a) * w).normalize(), d = V(Math.cos(a) * mix(0.5, 1, w), mix(0.35, -0.42, w), Math.sin(a) * mix(0.5, 1, w)).add(V(t.r() - 0.5, (t.r() - 0.5) * 0.8, t.r() - 0.5).multiplyScalar(0.95)).normalize(), n = out.clone().add(V((t.r() - 0.5) * 0.5, 0.55, (t.r() - 0.5) * 0.5)); n.addScaledVector(d, -n.dot(d)).normalize()
+      const at = V(Math.cos(a) * w * R * 0.8, 0.16 + Math.max(-0.1, h) * 1.02 * R, Math.sin(a) * w * R * 0.8).addScaledVector(d, -len * 0.42), u = d.clone().cross(n), mid = (k) => at.clone().addScaledVector(d, len * k).add(V(0, -len * 0.3 * k * k, 0)), p = t.r() < (h < 0.3 ? 0.2 : 0.06) ? old : green
+      lit.copy(p[0]).lerp(p[1], Math.min(1, Math.max(0, (R - 0.7) * 1.7 + h * 0.3 + (t.r() - 0.4) * 0.5))); dim.copy(lit).multiplyScalar(0.62)
+      const m = x ? 5 : 3, half = 0.385 / m
+      for (let j = 0; j < m; j++) for (const s of [-1, 1]) {
+        const k = 0.1 + (0.8 * (j + 0.5)) / m, L = wide * (0.62 + 0.42 * Math.sin(k * 2.9)) * (1 - 0.38 * k), th = mix(0.05, 1, k), f = u.clone().multiplyScalar(s * Math.cos(th)).addScaledVector(d, Math.sin(th)).addScaledVector(n, -0.24).normalize(), A = mid(k - half), B = mid(k + half), M = mid(k).addScaledVector(f, L * 0.66), E = M.clone().addScaledVector(d, -half * len * 0.95), F = M.clone().addScaledVector(d, half * len * 0.95), T = mid(k).addScaledVector(f, L), q = n.clone().addScaledVector(u, s * 0.35).normalize()
+        flat(t, [A, B, F, A, F, E, E, F, T], q, [dim, dim, lit, dim, lit, lit, lit, lit, lit])
+      }
+      const c = mid(0.86); flat(t, [c.clone().addScaledVector(u, -wide * 0.13), c.clone().addScaledVector(u, wide * 0.13), mid(1.14)], n, [lit, lit, lit])
+    }
+  } },
+  // the giant bird of paradise, grown old: ringed trunks, each with its leaves in one flat fan, torn into strips by the wind, dead ones hanging below
+  nicolai: { r: 1.8, f: (t, x) => {
+    const green = pal('#35482f', '#93a56c'), dead = pal('#5d4b33', '#a08c66'), col = C('#000'), dim = C('#000')
+    const leaf = (o, d, side, len, wide, droop, p, n) => {
+      const mid = (k) => o.clone().addScaledVector(d, len * k).add(V(0, -droop * len * k * k, 0)), face = side.clone().cross(d).normalize(); if (face.y < 0) face.negate(); const W = (k) => wide * Math.sin(Math.min(1, 0.1 + k * 0.92) * 3.0) ** 0.7
+      for (let j = 0; j < n; j++) for (const s of [-1, 1]) {
+        const k = j / n, l = (j + (t.r() < 0.6 ? 0.96 : 0.7)) / n, sag = t.r() * 0.5, A = mid(k), B = mid(l), E = mid(Math.min(1.04, k + 0.1)).addScaledVector(side, s * W(k)).addScaledVector(face, W(k) * 0.35).add(V(0, -W(k) * sag, 0)), F = mid(Math.min(1.08, l + 0.1)).addScaledVector(side, s * W(l)).addScaledVector(face, W(l) * 0.35).add(V(0, -W(l) * sag, 0)), q = face.clone().addScaledVector(side, -s * 0.3).normalize()
+        col.copy(p[0]).lerp(p[1], 0.25 + 0.6 * t.r()); dim.copy(col).multiplyScalar(0.72); for (const [v, c, w] of [[A, dim, k * 0.5], [B, dim, l * 0.5], [F, col, 0.3 + l * 0.6], [A, dim, k * 0.5], [F, col, 0.3 + l * 0.6], [E, col, 0.3 + k * 0.6]]) t.v(v, q, c, w)
+      }
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = i * 2.39996 + t.r() * 0.6, H = [4.5, 3.1, 3.9, 2][i] * mix(0.92, 1.08, t.r()), lean = 0.3 + 0.45 * t.r(), top = V(Math.cos(a) * (0.25 + lean), H, Math.sin(a) * (0.25 + lean)), f = a + 0.9 + t.r() * 1.4, side = V(-Math.sin(f), 0, Math.cos(f)), n = x ? 9 : 6
+      t.limb(V(Math.cos(a) * 0.22, -0.2, Math.sin(a) * 0.22), top, 0.115, 0.1, '#857a66', x ? 9 : 5, 0.06)
+      if (x) for (let j = 1; j < H / 0.3; j++) { const p = V(Math.cos(a) * 0.22, -0.2, Math.sin(a) * 0.22).lerp(top, (j * 0.3) / H); t.limb(p, p.clone().add(V(0, 0.05, 0)), 0.126, 0.108, j % 2 ? '#6e6350' : '#968a74', 9, 0.06) }
+      for (let j = 0; j < n; j++) {
+        const g = mix(-1.35, 1.35, (j + 0.5) / n) + (t.r() - 0.5) * 0.22, d = V(Math.cos(f) * Math.sin(g), Math.cos(g), Math.sin(f) * Math.sin(g)).add(V((t.r() - 0.5) * 0.25, 0, (t.r() - 0.5) * 0.25)).normalize(), stem = mix(0.95, 0.6, Math.abs(g) / 1.4), o = top.clone().addScaledVector(d, stem)
+        t.limb(top, o, 0.045, 0.024, '#6f8a4c', x ? 5 : 3, 0.25); leaf(o, d, side, mix(1.05, 1.45, t.r()), 0.33, mix(0.12, 0.42, Math.abs(g) / 1.4), green, x ? 11 : 4)
+      }
+      for (let j = 0; j < (x ? 5 : 2); j++) { const b = f + (j % 2 ? 0 : Math.PI) + (t.r() - 0.5) * 1.2; leaf(top.clone().add(V(Math.cos(b) * 0.13, -0.05 - 0.1 * j, Math.sin(b) * 0.13)), V(Math.cos(b) * 0.32, -1, Math.sin(b) * 0.32).normalize(), V(-Math.sin(b), 0, Math.cos(b)), 0.9 + 0.5 * t.r(), 0.15, 0.1, dead, x ? 6 : 3) }
+    }
+  } },
   fern: { r: 0.8, f: (t) => tuft(t, V(0, 0.05, 0), 16, 0.85, 0.13, pal('#4f7a3a', '#a2c268'), 0.7) },
   agave: { r: 0.7, f: (t) => tuft(t, V(0, 0.05, 0), 18, 0.75, 0.09, pal('#7c9384', '#c1cfb4'), 1.2) },
   saguaro: { r: 0.9, f: (t, x) => { const g = '#7d9466', arm = (o, h, r) => { const m = o.clone().add(V(0, h, 0)); t.limb(o, m, r, r * 0.95, g, x ? 10 : 6); t.limb(m, m.clone().add(V(0, r * 0.9, 0)), r * 0.95, r * 0.35, '#a4b488', x ? 10 : 6) }; arm(V(0, -0.3, 0), 5.2, 0.3); const n = 1 + Math.floor(t.r() * 3); for (let i = 0; i < n; i++) { const a = i * 2.4 + t.r(), y = 1.9 + i * 0.5, e = V(Math.cos(a) * 0.85, y + 0.25, Math.sin(a) * 0.85); t.limb(V(0, y, 0), e, 0.19, 0.19, g, x ? 8 : 5); arm(e, 1.2 + t.r(), 0.2) } } },
@@ -121,16 +173,17 @@ function shape(kind, i, full, foliage, distant = false) {
 
 export const breeze = () => ({
   roomBounds: { value: new THREE.Vector4() }, roomPose: { value: new THREE.Vector4(1, 0, 0, 0) },
-  time: { value: 0 }, wind: { value: 0.06 }, dir: { value: new THREE.Vector2(1, 0) }, pit: { value: new THREE.Vector4() }, pitT: { value: 0 }, pitY: { value: 1e6 }, lipA: { value: new THREE.Vector4(0, 0, 1, 0) }, lipB: { value: new THREE.Vector4() }, lipS: { value: new THREE.Vector4() }, sky: { value: new THREE.Color('#dfe8e8') } })
+  time: { value: 0 }, wind: { value: 0.06 }, dir: { value: new THREE.Vector2(1, 0) }, pit: { value: new THREE.Vector4() }, pitT: { value: 0 }, pitY: { value: 1e6 }, lipA: { value: new THREE.Vector4(0, 0, 1, 0) }, lipB: { value: new THREE.Vector4() }, lipS: { value: new THREE.Vector4() }, lipN: { value: 0 }, lipE: { value: Array.from({ length: LIPS }, () => new THREE.Vector4()) }, lipK: { value: Array.from({ length: LIPS }, () => new THREE.Vector3()) }, sky: { value: new THREE.Color('#dfe8e8') } })
 // plants: [{ k: kind, x, y, z, r: crown radius, h: extra height, rot, near }], in scene directions
 // where each crown is, so the camera can keep out of them and look past them: [x, z, radius, bottom, top]
 const TALL = new Map(); export function crowns(plants) { return plants.map((p) => { if (!TALL.has(p.k)) { const g = shape(p.k, 0, false); g.computeBoundingBox(); TALL.set(p.k, g.boundingBox.max.y) } const s = p.r / KIND[p.k].r, h = TALL.get(p.k) * s * (p.h || 1) * 1.05; return [p.x, p.z, p.r, h < 2.5 ? p.y : p.y + h * 0.28, p.y + h] }) }
 
-export function grove(plants, keep, air, outdoor, exterior = !!outdoor) {
+// clip: a plane the plants are cut off at
+export function grove(plants, keep, air, outdoor, exterior = !!outdoor, clip = null) {
   const g = new THREE.Group(), sets = new Map(), o = new THREE.Object3D(), tint = C('#fff')
   plants.forEach((p, i) => { const key = `${p.k}|${(i * 7 + 3) % SHAPES}|${p.near !== false}`; if (!sets.has(key)) sets.set(key, []); sets.get(key).push([p, i]) })
   if (!plants.length) return g
-  const mt = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide })); mt.defines.MOVING = ''
+  const mt = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide, ...(clip ? { clippingPlanes: [clip], clipShadows: true } : {}) })); mt.defines.MOVING = ''
   if (exterior && air.roomBounds) mt.defines.STREET_TREE = 1
   mt.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, { gustT: air.time, gustA: air.wind, gustD: air.dir, pit: air.pit, pitT: air.pitT, pitY: air.pitY })
@@ -163,6 +216,7 @@ export function grove(plants, keep, air, outdoor, exterior = !!outdoor) {
     if (geometry.attributes.uv && !leaf) {
       leaf = keep(mt.clone())
       leaf.defines = { ...mt.defines }
+      leaf.clippingPlanes = mt.clippingPlanes  // the plane itself, which moves: a copy would stay put
       leaf.onBeforeCompile = mt.onBeforeCompile
       leaf.map = air.film.foliage.branches()
       leaf.alphaTest = .32
