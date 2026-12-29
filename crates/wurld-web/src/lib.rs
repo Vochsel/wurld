@@ -40,6 +40,33 @@ pub fn node_catalog() -> String {
     wurld_nodes::registry().catalog_json()
 }
 
+/// A graph file written as the script that makes it (`wurld to-js`).
+#[wasm_bindgen(js_name = toJs)]
+pub fn to_js(json: &str) -> Result<String, JsError> {
+    let graph = wurld_graph::Graph::from_json(json).map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(wurld_script::to_js(&graph, &wurld_nodes::registry()))
+}
+
+/// The hash of a graph file: the same for the same graph natively and here,
+/// however it was written. See `wurld hash`.
+#[wasm_bindgen(js_name = graphHash)]
+pub fn graph_hash(json: &str) -> Result<String, JsError> {
+    let graph = wurld_graph::Graph::from_json(json).map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(wurld_script::graph_hash(&graph))
+}
+
+/// The names of the `Math` functions a script host replaces with [`script_math`], separated by spaces.
+#[wasm_bindgen(js_name = scriptMathNames)]
+pub fn script_math_names() -> String {
+    wurld_script::MATH.join(" ")
+}
+
+/// WURLD's own maths for scripts: function number `op` of the list above.
+#[wasm_bindgen(js_name = scriptMath)]
+pub fn script_math(op: u32, a: f64, b: f64) -> f64 {
+    wurld_script::math(op as usize, a, b)
+}
+
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 extern "C" {

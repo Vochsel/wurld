@@ -6,6 +6,7 @@ pub mod clean;
 pub mod device;
 pub mod film;
 pub mod make;
+pub mod script;
 pub mod shoot;
 pub mod studio;
 pub mod thumbs;
@@ -30,17 +31,17 @@ pub fn library_for(file: &Path, explicit: Option<&Path>) -> PathBuf {
 }
 
 /// An evaluator over the node library and the asset library in a folder.
+/// Assets and places written as scripts are read as such.
 pub fn evaluator(library: &Path) -> Evaluator {
+    wurld_script::install();
     let mut evaluator = Evaluator::new(Arc::new(wurld_nodes::registry()), Arc::new(FsResolver::new(library)));
     evaluator.validate = true;
     evaluator
 }
 
-/// Loads a graph file and makes an evaluator for it.
+/// Loads a graph file (`.json`, or a script: `.js`) and makes an evaluator for it.
 pub fn open(file: &Path, library: &Path) -> Result<(Arc<Graph>, Evaluator), String> {
-    let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let graph = Graph::from_json(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok((Arc::new(graph), evaluator(library)))
+    Ok((script::open_file(file)?.graph, evaluator(library)))
 }
 
 /// Reads `NAME=VALUE` overrides. Numbers, booleans and lists are read as

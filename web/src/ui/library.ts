@@ -114,7 +114,7 @@ export class LibraryPanel {
       h('div.lib-actions', row.kind === 'place'
         ? h('button.primary', { onclick: () => this.actions.openPlace(entry) }, 'Open place')
         : [
-            h('button.primary', { title: 'Add this asset to the open graph as a node', onclick: () => this.actions.addAsset(entry) }, 'Add to graph'),
+            h('button.primary', { title: 'Add a line to the script that instances this asset', onclick: () => this.actions.addAsset(entry) }, 'Add to script'),
             h('button', { title: 'Open the asset itself to edit it', onclick: () => this.actions.openAsset(entry) }, 'Open'),
           ]),
       entry.licence ? h('div.dim.small', `${entry.licence}${entry.author ? ` · ${entry.author}` : ''}`) : null,

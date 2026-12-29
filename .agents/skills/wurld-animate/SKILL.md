@@ -10,28 +10,27 @@ Everything is a function of time alone, so any frame cooks on its own and shots 
 
 ## A walker, complete
 
-From `library/productions/tiny/places/tiny-walk/place.json`:
+From `library/productions/tiny/places/tiny-walk/place.js`:
 
-```json
-"bones":   { "type": "skeleton_humanoid" },
-"body":    { "type": "mannequin", "inputs": { "skeleton": "bones" }, "params": { "top": [0.7, 0.2, 0.15] } },
-"walk":    { "type": "clip_procedural", "inputs": { "skeleton": "bones" } },
-"path":    { "type": "curve", "params": { "points": "-8 0, 14 0" } },
-"walking": { "type": "character_on_path",
-             "inputs": { "geometry": "body", "skeleton": "bones", "clip": "walk", "path": "path", "ground": "ground" } },
-"walker":  { "type": "subject", "inputs": { "in": "walking" }, "params": { "name": "walker" } }
+```js
+export const bones = skeletonHumanoid()
+export const body = bones.mannequin({ top: [0.7, 0.2, 0.15] })
+export const walk = bones.clipProcedural()
+export const path = curve({ points: "-8 0, 14 0" })
+export const walking = body.characterOnPath({ skeleton: bones, clip: walk, path, ground })
+export const walker = walking.subject({ name: "walker" })
 ```
 
-then add `"walker"` to the `geometry` of `scene_output`. Curve points are `x z` pairs in metres.
+then add `walker` to the place's `scene: [ground, stones, walker]`. Curve points are `x z` pairs in metres.
 `character_on_path` locks the clip's stride to the distance travelled, so feet do not slide,
 and stands the figure on the `ground` input. `subject` is what lets a story say `"subject": "walker"`.
 
 ```sh
 wurld nodes character      # character_on_path, character_load and their parameters
 wurld nodes clip           # clip_load, clip_procedural, clip_blend, clip_retime, clip_ik, ...
-wurld check library/productions/tiny/places/tiny-walk/place.json
-wurld cook  library/productions/tiny/places/tiny-walk/place.json --frame 24 --node walker
-wurld render library/productions/tiny/places/tiny-walk/place.json --frame 24 -o /tmp/walk.png --size 320x180 --samples 8
+wurld check library/productions/tiny/places/tiny-walk/place.js
+wurld cook  library/productions/tiny/places/tiny-walk/place.js --frame 24 --node walker
+wurld render library/productions/tiny/places/tiny-walk/place.js --frame 24 -o /tmp/walk.png --size 320x180 --samples 8
 ```
 
 Render two frames half a second apart and LOOK: the figure must have moved along the path and changed pose.

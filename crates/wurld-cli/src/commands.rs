@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use wurld_cli::device::{self, Device, Speed};
 use wurld_cli::make::{DeviceBackend, find_production};
+use wurld_cli::script::{Built, build, find_scripts};
 use wurld_pipeline::run::{MakeOptions, Ran, Stage};
 
 /// The production's path, and the library if one was given or the name is an id.
@@ -27,6 +28,28 @@ pub fn make(
     device: Device,
 ) -> Result<ExitCode, String> {
     let (path, library) = locate(cli, production);
+    // The pipeline reads compiled graph files and hashes them for its caches,
+    // so the scripts of the production and the library are compiled first.
+    let folder = if path.is_dir() {
+        path.clone()
+    } else {
+        path.parent().unwrap_or(Path::new(".")).to_path_buf()
+    };
+    let real = wurld_cli::library_for(&folder.join("production.json"), library.as_deref());
+    let roots = [
+        folder.join("places"),
+        folder.join("assets"),
+        real.join("places"),
+        real.join("assets"),
+    ];
+    for (script, built) in build(&find_scripts(&roots), dry_run) {
+        match built {
+            Built::Written if dry_run => eprintln!("stale: {} (compiled by a real run)", script.display()),
+            Built::Written => eprintln!("compiled {}", script.display()),
+            Built::Failed(error) => return Err(error),
+            Built::Current | Built::Module => {}
+        }
+    }
     let options = MakeOptions {
         quality: run.quality()?,
         stage: stage.as_deref().map(Stage::parse).transpose()?,

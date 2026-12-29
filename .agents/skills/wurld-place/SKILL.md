@@ -1,17 +1,53 @@
 ---
 name: wurld-place
-description: Build a WURLD place - a graph whose output is a scene with terrain, scattered assets, water, sky, cameras, routes and subjects - either invented from a seed or from real survey and map data (heights, tree tops, roads, buildings). Use when a story needs a location, to add a camera, route or walker to one, or to rebuild a real site.
+description: Build a WURLD place - a short script (code that builds a node graph) whose output is a scene with terrain, scattered assets, water, sky, cameras, routes and subjects - either invented from a seed or from real survey and map data (heights, tree tops, roads, buildings). Use when a story needs a location, to add a camera, route or walker to one, or to rebuild a real site.
 ---
 
 # Build a place
 
-A place is `library/places/<id>/place.json`: a graph ending in `scene_output` (or the `scene_*` nodes).
-Reference: [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md), "Writing a place", "Terrain and water", "Cameras".
+A place is code: `library/places/<id>/place.js`, a JavaScript module that builds a graph ending in a scene.
+`place.json` beside it is that graph, compiled; commit both, edit only the script.
+Reference: [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md), "Scripts", "Writing a place", "Terrain and water", "Cameras".
+
+```js
+import { asset, expr, grid, material, params, place } from "wurld"
+
+const p = params({
+  hour: { default: 9, min: 0, max: 24, doc: "Local hour of day." },
+  weather: { choices: ["clear", "overcast"], doc: "Overcast dims the sun." },
+})
+const sand = material({ name: "quarry/sand", base_color: [0.62, 0.55, 0.42], roughness: 0.95 })
+export const ground = grid({ size: [80, 0, 80], columns: 80, rows: 80 })
+  .noiseDisplace({ amplitude: 0.6, frequency: 0.06, direction: "up", seed: 3 })
+  .materialAssign({ material: sand })
+export const spots = ground.scatter({ count: 300, seed: 7 }).wrangle({ code: "@pscale = 0.3 + rand(@id);" })
+export const stones = asset("rock/boulder", { seed: 2 }).copyToPoints({ points: spots, random_yaw: true })
+
+export default place({
+  id: "quarry", name: "Quarry", licence: "CC0-1.0", author: "WURLD", source: "Invented.",
+  description: "A sand flat strewn with boulders.",
+  params: p,
+  scene: [ground, stones],                       // geometry in; sun, sky and main camera below
+  environment: { sun_azimuth: expr`${p.hour} * 15`, sun_elevation: expr`max(2, 62 - abs(${p.hour} - 12) * 9)`,
+                 camera_position: [0, 1.6, 14], camera_target: [0, 0.5, 0] },
+  cameras: { high: { position: [0, 30, 40], target: [0, 0, 0], fov: 35 } },
+})
+```
+
+How the code reads:
+
+- A node type is a function: `copy_to_points` is `copyToPoints`; parameters keep their names. `wurld nodes <word>` finds types; `crates/wurld-script/js/wurld.d.ts` has every one with docs, units and defaults.
+- `a.scatter({...})` wires `a` into the first input; name other inputs in the object (`{ points: spots }`).
+- `export const` names a node (`ground`), which is what `wurld cook` prints and errors name. `.as("name")` and `.note("why")` also work.
+- `p.hour` is the promoted parameter; inside `expr` it becomes `ch("../hour")`, evaluated each cook. Plain JavaScript numbers are fixed when the script runs.
+- It is JavaScript: use loops, functions, conditionals and `import "./parts/x.js"` to build repetitive things. For variation use `random(seed)`; `Math.random`, `Date` and `**` are errors (determinism).
+- A scene made by hand (`scene_environment`, `scene_water`, ...) goes in `scene:` as one node instead of a list.
 
 | Read this place | For |
 | --- | --- |
-| `library/places/pebble-flat` | the smallest: ground, an asset varied in a loop, scatter, sun from `hour` |
-| `library/productions/creek-walk/places/pebble-walk` | the same with a walking subject |
+| `library/places/pebble-flat/place.js` | the smallest, as code: ground, an asset varied in a loop, scatter, sun from `hour` |
+| `library/productions/tiny/places/tiny-walk/place.js` | as code, with a walking subject |
+| `library/productions/creek-walk/places/pebble-walk` | the same as a JSON graph (`wurld to-js` shows any of these as code) |
 | `library/places/fernwater` | all from a seed: eroded hills, a stream, a forest, weather, cameras, a route |
 | `library/places/teven` | from a survey: measured ground, mapped trees and features, flight routes |
 | `library/places/warrenview` | from a street map and a measured building |
@@ -19,20 +55,24 @@ Reference: [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md), "Writing a pla
 ## Loop
 
 ```sh
-wurld new place quarry                              # library/places/quarry/place.json
-wurld check library/places/quarry/place.json
-wurld cook  library/places/quarry/place.json        # per-node results, cameras, bounds, time
-wurld render library/places/quarry/place.json -o /tmp/quarry.png --size 320x180 --samples 8
-wurld render library/places/pebble-flat/place.json -o /tmp/flat.png --size 320x180 --samples 8 \
+wurld new place quarry                              # library/places/quarry/place.js (and its place.json)
+wurld check library/places/quarry/place.js          # errors name the script line and the node
+wurld cook  library/places/quarry/place.js          # per-node results, cameras, bounds, time
+wurld render library/places/quarry/place.js -o /tmp/quarry.png --size 320x180 --samples 8
+wurld render library/places/pebble-flat/place.js -o /tmp/flat.png --size 320x180 --samples 8 \
     --set hour=17 --set stones=900 --camera main
+wurld build library/places/quarry/place.js          # write place.json before committing (`wurld make` does it too)
+wurld to-js library/places/fernwater/place.json     # read a JSON place as code, or start converting it
 ```
 
+Every command compiles the script first, so there is no separate build step while working.
+The studio (`cd web && npm run dev`) shows the same script beside a live viewport, with completions.
 LOOK at each render. Work at 320x180 and 8 samples (about 1 s for a small place, 8 s for a forest).
 
 ## What stories need from a place
 
-- **Promoted `hour` (0 to 24) and `weather`** (an enum): shots set them. Wire them to `scene_environment`, or to the sun as pebble-flat does.
-- **Named cameras** (`scene_camera`, or `camera_position` on `scene_output`) and **routes** (`scene_route`) for `view` and `route` moves.
+- **Promoted `hour` (0 to 24) and `weather`** (an enum) in `params`: shots set them. Wire them to `sceneEnvironment`, or to the sun as pebble-flat does.
+- **Named cameras** (`cameras: { name: {...} }` in `place`, or `camera_position` in `environment`) and **routes** (`routes: { name: {...} }`) for `view` and `route` moves.
 - **Subjects**: a `subject` node naming the thing shots frame (`wurld-animate`).
 - **Everything a function of time**, so any frame cooks alone.
 - Keep paths clear: scatter leaves stones where a walker goes unless you move or exclude them (`scatter_exclude`, or a `wrangle` as in pebble-walk).

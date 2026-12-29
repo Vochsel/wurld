@@ -172,6 +172,14 @@ export class Engine {
   exportGlb() {
     return this.send({ op: 'exportGlb' }) as Promise<Uint8Array>
   }
+  /** A graph file written as the script that makes it. */
+  toJs(json: string) {
+    return this.send({ op: 'toJs', json }) as Promise<string>
+  }
+  /** The hash of a graph file: the same as `wurld hash` gives natively. */
+  graphHash(json: string) {
+    return this.send({ op: 'graphHash', json }) as Promise<string>
+  }
   pathTrace(width: number, height: number, samples: number, camera: Camera, time: number) {
     return this.send({ op: 'pathTrace', width, height, samples, camera, time }) as Promise<Uint8Array>
   }

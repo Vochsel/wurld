@@ -24,6 +24,7 @@ wurld-io.workspace = true
 wurld-gpu.workspace = true
 pollster.workspace = true
 wurld-pipeline.workspace = true
+wurld-script = { workspace = true, features = ["js"] }
 clap.workspace = true
 serde_json.workspace = true
 serde.workspace = true

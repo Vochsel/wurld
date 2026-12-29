@@ -10,11 +10,11 @@ Reference: [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md), "Rendering and
 ## Stills
 
 ```sh
-wurld render library/places/pebble-flat/place.json -o /tmp/flat.png --size 320x180 --samples 8
-wurld render library/places/pebble-flat/place.json -o /tmp/flat.png --size 320x180 --samples 8 \
+wurld render library/places/pebble-flat/place.js -o /tmp/flat.png --size 320x180 --samples 8
+wurld render library/places/pebble-flat/place.js -o /tmp/flat.png --size 320x180 --samples 8 \
     --set hour=17 --set stones=900 --camera main --exposure 0.5
-wurld render library/places/pebble-flat/place.json -o /tmp/flat.exr --size 320x180 --samples 8 --no-denoise
-wurld render library/assets/rock/boulder.json -o /tmp/boulder.png --size 256x256 --samples 16
+wurld render library/places/pebble-flat/place.js -o /tmp/flat.exr --size 320x180 --samples 8 --no-denoise
+wurld render library/assets/rock/boulder.js -o /tmp/boulder.png --size 256x256 --samples 16
 ```
 
 `.png` is the graded picture; `.exr` the linear frame with its layers. The last line printed says

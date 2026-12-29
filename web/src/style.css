@@ -97,26 +97,45 @@ textarea { resize: vertical; font-family: var(--mono); font-size: 11px; line-hei
 
 /* ---- layout ---------------------------------------------------------- */
 
+/* The code beside the picture: one panel on the left (the script, the graph
+   it made, or the library, by tab), the viewport, and the parameters. */
 #app {
   height: 100dvh;
   display: grid;
-  grid-template-columns: var(--left) minmax(0, 1fr) var(--right);
-  grid-template-rows: 36px minmax(110px, calc((100dvh - 36px - 62px) * var(--split))) 5px minmax(90px, 1fr) 62px;
-  grid-template-areas: 'top top top' 'left view right' 'left split right' 'left graph right' 'time time time';
+  --panel-width: calc((100vw - var(--right)) * var(--split));
+  grid-template-columns: var(--panel-width) 5px minmax(0, 1fr) var(--right);
+  grid-template-rows: 36px 30px minmax(0, 1fr) 62px;
+  grid-template-areas: 'top top top top' 'tabs split view right' 'panel split view right' 'time time time time';
 }
 .topbar { grid-area: top; }
-.left { grid-area: left; border-right: 1px solid var(--line); }
+.tabs { grid-area: tabs; display: flex; background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; }
+.tabs button { border: 0; border-radius: 0; background: none; color: var(--dim); border-bottom: 2px solid transparent; padding: 0 14px; }
+.tabs button:hover { color: var(--text); }
+.tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.tabs button[data-tab='params'] { display: none; }
+.script, .graph, .left { grid-area: panel; display: none; min-width: 0; min-height: 0; overflow: hidden; }
+body[data-tab='code'] .script, body[data-tab='params'] .script, body[data-tab='graph'] .graph, body[data-tab='library'] .left { display: block; }
+.script .cm-editor { height: 100%; }
 .right { grid-area: right; border-left: 1px solid var(--line); }
-.viewport { grid-area: view; }
+.viewport, .render-view { grid-area: view; }
 .splitter { grid-area: split; }
-.graph { grid-area: graph; }
 .timeline { grid-area: time; }
-.tabs { display: none; }
 .left, .right { background: var(--panel); min-height: 0; min-width: 0; overflow: hidden; }
-body.hide-left #app { --left: 0px; }
-body.hide-left .left { display: none; }
+body.hide-left #app { --panel-width: 0px; grid-template-columns: 0 0 minmax(0, 1fr) var(--right); }
+body.hide-left .script, body.hide-left .graph, body.hide-left .left, body.hide-left .tabs, body.hide-left .splitter { display: none; }
 body.hide-right #app { --right: 0px; }
 body.hide-right .right { display: none; }
+
+/* The graph is what the script made: its editing controls are put away. */
+.graph button[title^='Add a node'], .chip[title^='Make this node the result'] { display: none; }
+
+/* A path-traced still, laid over the live viewport until it is clicked away. */
+.render-view { z-index: 3; display: flex; align-items: center; justify-content: center; background: #0b0c0e; cursor: pointer; position: relative; min-width: 0; min-height: 0; }
+.render-view[hidden] { display: none; }
+.render-view canvas { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; image-rendering: auto; }
+.render-note { position: absolute; left: 10px; bottom: 8px; color: var(--dim); background: rgba(0, 0, 0, 0.55); padding: 2px 7px; border-radius: 4px; }
+button.render { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+button.render[hidden] { display: none; }
 
 .topbar {
   display: flex;
@@ -150,7 +169,7 @@ body.hide-right .right { display: none; }
 .cook.bad::before { background: var(--bad); }
 @keyframes pulse { 50% { opacity: 0.25; transform: scale(0.7); } }
 
-.splitter { background: var(--line-soft); cursor: row-resize; touch-action: none; }
+.splitter { background: var(--line-soft); cursor: col-resize; touch-action: none; }
 .splitter:hover { background: var(--select); }
 
 /* ---- viewport --------------------------------------------------------- */
@@ -378,14 +397,18 @@ button.icon.first::before { transform: translate(-45%, -50%) scaleX(-1); border-
     grid-template-rows: 40px minmax(120px, 36dvh) 34px minmax(0, 1fr) auto;
     grid-template-areas: 'top' 'view' 'tabs' 'panel' 'time';
   }
-  .graph, .left, .right { grid-area: panel; display: none; border: 0; }
-  body[data-tab='graph'] .graph, body[data-tab='library'] .left, body[data-tab='params'] .right { display: block; }
-  body.hide-left .left, body.hide-right .right { display: none; }
-  body[data-tab='library'].hide-left .left, body[data-tab='params'].hide-right .right { display: block; }
+  .script, .graph, .left, .right { grid-area: panel; display: none; border: 0; }
+  body[data-tab='code'] .script, body[data-tab='graph'] .graph, body[data-tab='library'] .left, body[data-tab='params'] .right { display: block; }
+  body[data-tab='params'] .script { display: none; }
+  body.hide-left #app { grid-template-columns: minmax(0, 1fr); }
+  body.hide-left .tabs { display: flex; }
+  body.hide-right .right { display: none; }
+  body[data-tab='params'].hide-right .right { display: block; }
   .splitter { display: none; }
-  .tabs { grid-area: tabs; display: flex; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-  .tabs button { flex: 1; border: 0; border-radius: 0; background: none; color: var(--dim); border-bottom: 2px solid transparent; font-size: 13px; }
-  .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+  .tabs { border-top: 1px solid var(--line); }
+  .tabs button { flex: 1; font-size: 13px; padding: 0 4px; }
+  .tabs button[data-tab='params'] { display: block; }
+  .script .cm-scroller { font-size: 12px; }
   body { font-size: 13px; }
   button { padding: 5px 10px; }
   .topbar { gap: 6px; padding: 0 8px; }

@@ -172,8 +172,7 @@ impl Places {
     fn scene(&mut self, shot: &Shot, local: f64, fps: f64) -> Result<Scene, String> {
         if !self.open.contains_key(&shot.place) {
             let path = self.library.join(format!("places/{}/place.json", shot.place));
-            let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            let graph = Graph::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let graph = wurld_graph::read_graph_file(&path).map_err(|e| e.to_string())?;
             self.open
                 .insert(shot.place.clone(), (Arc::new(graph), evaluator(&self.library)));
         }

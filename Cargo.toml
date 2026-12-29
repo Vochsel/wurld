@@ -19,6 +19,7 @@ wurld-render = { path = "crates/wurld-render" }
 wurld-gpu = { path = "crates/wurld-gpu" }
 wurld-io = { path = "crates/wurld-io" }
 wurld-pipeline = { path = "crates/wurld-pipeline" }
+wurld-script = { path = "crates/wurld-script", default-features = false }
 
 # `libm` makes glam use the pure-Rust libm, so results match on native and wasm.
 glam = { version = "0.34", features = ["serde", "libm", "scalar-math"] }
@@ -36,6 +37,9 @@ console_error_panic_hook = "0.1"
 wgpu = { version = "31", default-features = false }
 bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "1"
+# The JavaScript engine of `wurld-script`: pure Rust, Unlicense OR MIT.
+boa_engine = { version = "0.22", default-features = false }
+boa_gc = "0.22"
 # Only the legacy converter example of wurld-anim uses this, to bake textures to point colours.
 image-webp = "0.2"
 

@@ -52,7 +52,7 @@ const HISTORY = 120
 export class Store {
   doc: GraphDoc = { wurld: 1, nodes: {}, output: '' }
   /** File name the document was opened from or will be saved as. */
-  fileName = 'untitled.json'
+  fileName = 'untitled.js'
   dirty = false
   selection = new Set<string>()
   /** The wire selected in the editor, as `node input source`. */
@@ -74,6 +74,21 @@ export class Store {
   storyCamera: Camera | null = null
   captions: string[] = []
   fade = 0
+
+  /** The script that makes the graph: the source of truth when `readOnly`. */
+  script = ''
+  /** The script's path, as its imports see it (a library path, or a bare file name). */
+  scriptPath = 'untitled.js'
+  /** What is wrong with the script, if it did not make a graph. */
+  scriptError: { file: string; line: number; column: number; message: string } | null = null
+  /** For each node, the script line that made it. */
+  lines: Record<string, { file: string; line: number; column: number }> = {}
+  /** True while a script makes the graph: the graph is then an inspector, not an editor. */
+  readOnly = true
+  /** The node on show in the viewport, when it is not the script's own choice. */
+  shown: string | null = null
+  /** Called when an edit of a read-only graph is refused. */
+  onRefuse: () => void = () => {}
 
   private listeners: Listener[] = []
   private pending = new Set<Change>()
@@ -102,7 +117,7 @@ export class Store {
 
   /** The node the viewport shows: the display flag, or the output. */
   get display(): string {
-    const name = this.doc.display
+    const name = this.shown ?? this.doc.display
     return name && this.doc.nodes[name] ? name : this.doc.output
   }
 
@@ -115,6 +130,7 @@ export class Store {
     this.fileName = fileName
     this.dirty = false
     this.selection.clear()
+    this.shown = null
     this.selectedWire = null
     this.overrides = {}
     this.nodeCook.clear()
@@ -123,6 +139,26 @@ export class Store {
     this.cook = { ...this.cook, error: null, scene: null, output: '' }
     layout(this.doc, this.types)
     this.emit('doc', 'selection', 'display', 'title', 'cook')
+  }
+
+  /**
+   * Replaces the graph with what the script now makes. Selection, parameter
+   * overrides and node positions carry over by name.
+   */
+  setDoc(doc: GraphDoc, lines: Store['lines']) {
+    for (const [name, node] of Object.entries(doc.nodes)) {
+      const before = this.doc.nodes[name]?.ui
+      if (before && !node.ui) node.ui = before
+    }
+    const changed = JSON.stringify(doc) !== JSON.stringify(this.doc)
+    this.doc = doc
+    this.lines = lines
+    for (const name of [...this.selection]) if (!doc.nodes[name]) this.selection.delete(name)
+    if (this.shown && !doc.nodes[this.shown]) this.shown = null
+    for (const name of [...this.nodeCook.keys()]) if (!doc.nodes[name]) this.nodeCook.delete(name)
+    this.selectedWire = null
+    layout(this.doc, this.types)
+    if (changed) this.emit('doc', 'selection', 'display', 'title')
   }
 
   /** The document as file text, with editor positions. */
@@ -135,6 +171,8 @@ export class Store {
    * the same `merge` key (a slider being dragged) share one step.
    */
   edit(change: (doc: GraphDoc) => void, options: { merge?: string; positions?: boolean } = {}) {
+    // A graph made by a script is changed in the script. Moving nodes about is still allowed.
+    if (this.readOnly && !options.positions) return this.onRefuse()
     const before = JSON.stringify(this.doc)
     change(this.doc)
     if (JSON.stringify(this.doc) === before) return
@@ -153,9 +191,11 @@ export class Store {
   private lastEdit = 0
 
   undo() {
+    if (this.readOnly) return
     this.step(this.undoStack, this.redoStack)
   }
   redo() {
+    if (this.readOnly) return
     this.step(this.redoStack, this.undoStack)
   }
   private step(from: string[], to: string[]) {
@@ -199,6 +239,10 @@ export class Store {
   }
 
   addNode(type: string, at: [number, number], wireFrom?: string): string {
+    if (this.readOnly) {
+      this.onRefuse()
+      return this.current ?? this.doc.output
+    }
     const name = this.uniqueName(type)
     this.edit((doc) => {
       const node: GraphNode = { type, ui: [Math.round(at[0]), Math.round(at[1])] }
@@ -311,6 +355,11 @@ export class Store {
   }
 
   setDisplay(name: string) {
+    // Looking at a node of a script's graph is a matter for the session, not the script.
+    if (this.readOnly) {
+      this.shown = name === this.doc.output ? null : name
+      return this.emit('display')
+    }
     this.edit((doc) => {
       if (name === doc.output) delete doc.display
       else doc.display = name

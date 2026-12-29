@@ -24,10 +24,16 @@ function walk(dir) {
 }
 
 const rel = (path) => relative(library, path).split(sep).join('/')
-const index = { wurld: 1, assets: [], places: [], stories: [], data: [], problems: [] }
+const index = { wurld: 1, assets: [], places: [], stories: [], scripts: [], data: [], problems: [] }
 
 for (const path of existsSync(library) ? walk(library) : []) {
   const name = rel(path)
+  if (name.endsWith('.js')) {
+    // A graph written as code. The `.json` beside it is its compiled form, and
+    // is what the engine loads; the studio opens the script.
+    index.scripts.push(name)
+    continue
+  }
   if (!name.endsWith('.json')) {
     index.data.push({ path: name, bytes: statSync(path).size })
     continue
@@ -80,13 +86,20 @@ for (const path of existsSync(library) ? walk(library) : []) {
   }
 }
 
+for (const entry of [...index.assets, ...index.places]) {
+  const script = entry.path.replace(/\.json$/, '.js')
+  if (index.scripts.includes(script)) entry.script = script
+}
+
 rmSync(out, { recursive: true, force: true })
 mkdirSync(out, { recursive: true })
 if (existsSync(library)) cpSync(library, out, { recursive: true })
 writeFileSync(join(out, 'index.json'), JSON.stringify(index))
+// The types of the script library, for editors outside the studio.
+cpSync(resolve(web, '../crates/wurld-script/js/wurld.d.ts'), join(web, 'public/wurld.d.ts'))
 const bytes = index.data.reduce((sum, d) => sum + d.bytes, 0)
 console.log(
-  `library: ${index.assets.length} assets, ${index.places.length} places, ${index.stories.length} stories, ` +
+  `library: ${index.assets.length} assets, ${index.places.length} places, ${index.stories.length} stories, ${index.scripts.length} scripts, ` +
     `${index.data.length} data files (${(bytes / 1048576).toFixed(1)} MB)`,
 )
 for (const problem of index.problems) console.warn(`  skipped ${problem.path}: ${problem.message}`)

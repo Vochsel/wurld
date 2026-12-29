@@ -16,6 +16,8 @@ wurld-nodes.workspace = true
 wurld-anim.workspace = true
 wurld-render.workspace = true
 wurld-io.workspace = true
+# The builder, `to_js` and the script library; the browser runs scripts itself.
+wurld-script.workspace = true
 serde_json.workspace = true
 # The generated JavaScript must come from the same version of wasm-bindgen as
 # the command-line tool that `web/scripts/build-wasm.mjs` runs.

@@ -1,0 +1,26 @@
+[package]
+name = "wurld-script"
+description = "WURLD graphs written as code: a Rust builder and a JavaScript front end."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["js"]
+# The embedded JavaScript engine. Without it (wasm) only the builder, the
+# generators and `to_js` are built; the browser runs scripts itself.
+js = ["dep:boa_engine", "dep:boa_gc"]
+
+[dependencies]
+wurld-core.workspace = true
+wurld-graph.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libm.workspace = true
+boa_engine = { workspace = true, optional = true }
+boa_gc = { workspace = true, optional = true }
+
+[dev-dependencies]
+wurld-nodes.workspace = true
+serde_json.workspace = true
