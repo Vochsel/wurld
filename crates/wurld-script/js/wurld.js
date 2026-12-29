@@ -17,7 +17,7 @@
 // bits on every machine); use `random(seed)` for random numbers.
 
 const HOST_MATH = globalThis.__wurld_math
-if (HOST_MATH) for (const name of Object.keys(HOST_MATH)) Math[name] = HOST_MATH[name]
+if (HOST_MATH) for (const name of Object.getOwnPropertyNames(HOST_MATH)) Math[name] = HOST_MATH[name]
 
 const FRAME = /(?:\(|@|\s|^)([^\s()@]+):(\d+):(\d+)\)?\s*$/
 function frames(stack) {
@@ -170,6 +170,7 @@ function describe(value) {
   if (value instanceof Node) return `a node (${value._.type})`
   if (value instanceof Expr) return 'an expression'
   if (Array.isArray(value)) return 'a list'
+  if (typeof value === 'number') return `the number ${value}`
   return typeof value === 'object' ? 'an object' : `${typeof value} ${JSON.stringify(value)}`
 }
 

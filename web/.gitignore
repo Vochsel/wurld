@@ -3,3 +3,4 @@ dist
 src/engine/pkg
 public/library
 test/out
+public/wurld.d.ts

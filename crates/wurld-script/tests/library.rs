@@ -71,3 +71,33 @@ fn every_library_script_matches_its_compiled_graph() {
         );
     }
 }
+
+/// `tests/hashes.json` pins the graph hash of every script here and in the
+/// library. `web/test/parity.mjs` evaluates the same scripts in Node and the
+/// studio's smoke test in a browser; both must get these hashes.
+/// After a deliberate change: WURLD_BLESS=1 cargo test -p wurld-script --test library
+#[test]
+fn script_hashes_are_pinned_for_the_browser() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut hashes = std::collections::BTreeMap::new();
+    for path in files("js") {
+        let name = format!("library/{}", path.strip_prefix(library()).unwrap().to_string_lossy());
+        hashes.insert(
+            name,
+            graph_hash(&compile_file(&path).unwrap_or_else(|e| panic!("{e}")).graph),
+        );
+    }
+    let maths = here.join("tests/parity/maths.js");
+    let compiled = compile_file(&maths).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(compiled.files.len(), 2, "maths.js imports a module");
+    hashes.insert("tests/parity/maths.js".to_owned(), graph_hash(&compiled.graph));
+    let text = serde_json::to_string_pretty(&hashes).unwrap() + "\n";
+    let pinned = here.join("tests/hashes.json");
+    if std::env::var_os("WURLD_BLESS").is_some() {
+        std::fs::write(&pinned, &text).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&pinned).unwrap_or_default() == text,
+        "tests/hashes.json is out of date:\n{text}"
+    );
+}

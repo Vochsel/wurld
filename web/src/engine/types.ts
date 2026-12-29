@@ -181,6 +181,8 @@ export interface EngineInfo {
   catalog: NodeType[]
   /** Whether the engine runs in a worker, off the interface thread. */
   threaded: boolean
+  /** Whether the engine can path trace a still: the "Render" button shows only then. */
+  pathTrace?: boolean
 }
 
 export interface LibraryEntry {
@@ -196,6 +198,8 @@ export interface LibraryEntry {
   params: ParamDef[]
   inputs: InputDef[]
   nodes: number
+  /** The script this graph is compiled from, if it is written as code. */
+  script?: string
   stories?: string[]
   bounds?: unknown
 }
@@ -214,5 +218,7 @@ export interface LibraryIndex {
   assets: LibraryEntry[]
   places: LibraryEntry[]
   stories: LibraryStory[]
+  /** Graphs written as code (`.js`), by library path. */
+  scripts?: string[]
   data: { path: string; bytes: number }[]
 }

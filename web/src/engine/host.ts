@@ -3,7 +3,7 @@
 // freezes the interface, or on the main thread where a canvas cannot be
 // handed to a worker.
 
-import init, { Session, Viewport, createViewport, node_catalog, version } from './pkg/wurld.js'
+import init, { Session, Viewport, createViewport, graphHash, node_catalog, toJs, version } from './pkg/wurld.js'
 import type { Camera } from './types'
 
 export type Request =
@@ -26,6 +26,8 @@ export type Request =
   | { op: 'shadows'; on: boolean }
   | { op: 'exportObj' }
   | { op: 'exportGlb' }
+  | { op: 'toJs'; json: string }
+  | { op: 'graphHash'; json: string }
   | { op: 'pathTrace'; width: number; height: number; samples: number; camera: Camera; time: number }
 
 export type HostEvent = { event: 'stats'; stats: string; ms: number } | { event: 'renderError'; message: string }
@@ -69,6 +71,11 @@ export class EngineHost {
           backend: viewport.backend(),
           adapter: viewport.adapter(),
           catalog: JSON.parse(node_catalog()),
+          // RENDER HOOK. The studio shows its "Render" button only when this is
+          // true. Today it is the session's `render` (a still, in one call).
+          // When wurld-web gains its path tracing API, test for it here and
+          // call it in the `pathTrace` case below; nothing else needs to change.
+          pathTrace: typeof (Session.prototype as { render?: unknown }).render === 'function',
         }
       }
       case 'assets':
@@ -148,7 +155,12 @@ export class EngineHost {
         return this.need().exportObj()
       case 'exportGlb':
         return this.need().exportGlb()
+      case 'toJs':
+        return toJs(request.json)
+      case 'graphHash':
+        return graphHash(request.json)
       case 'pathTrace':
+        // RENDER HOOK: see `init` above.
         return this.need().render(
           request.width,
           request.height,

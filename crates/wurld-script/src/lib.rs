@@ -233,3 +233,39 @@ pub fn install() {
             .map_err(|e| GraphError::File(e.to_string()))
     });
 }
+
+/// The functions of `Math` that scripts get from WURLD instead of their engine,
+/// so a number a script computes has the same bits everywhere.
+pub const MATH: [&str; 22] = [
+    "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "expm1",
+    "log", "log2", "log10", "log1p", "cbrt", "atan2", "pow", "hypot",
+];
+
+/// `MATH[op]` of `a` (and `b`, for the last three).
+pub fn math(op: usize, a: f64, b: f64) -> f64 {
+    match MATH.get(op).copied().unwrap_or_default() {
+        "sin" => libm::sin(a),
+        "cos" => libm::cos(a),
+        "tan" => libm::tan(a),
+        "asin" => libm::asin(a),
+        "acos" => libm::acos(a),
+        "atan" => libm::atan(a),
+        "sinh" => libm::sinh(a),
+        "cosh" => libm::cosh(a),
+        "tanh" => libm::tanh(a),
+        "asinh" => libm::asinh(a),
+        "acosh" => libm::acosh(a),
+        "atanh" => libm::atanh(a),
+        "exp" => libm::exp(a),
+        "expm1" => libm::expm1(a),
+        "log" => libm::log(a),
+        "log2" => libm::log2(a),
+        "log10" => libm::log10(a),
+        "log1p" => libm::log1p(a),
+        "cbrt" => libm::cbrt(a),
+        "atan2" => libm::atan2(a, b),
+        "pow" => libm::pow(a, b),
+        "hypot" => libm::hypot(a, b),
+        _ => f64::NAN,
+    }
+}

@@ -141,32 +141,20 @@ fn lint(library: Module, name: &str, source: &str, context: &mut Context) -> JsR
     )))
 }
 
-macro_rules! maths {
-    ($object:ident: $($name:ident)*; $($name2:ident)*) => {
-        $($object.function(
-            NativeFunction::from_fn_ptr(|_, args, context| {
-                let x = args.first().cloned().unwrap_or_default().to_number(context)?;
-                Ok(JsValue::from(libm::$name(x)))
-            }),
-            js_string!(stringify!($name)),
-            1,
-        );)*
-        $($object.function(
-            NativeFunction::from_fn_ptr(|_, args, context| {
-                let x = args.first().cloned().unwrap_or_default().to_number(context)?;
-                let y = args.get(1).cloned().unwrap_or_default().to_number(context)?;
-                Ok(JsValue::from(libm::$name2(x, y)))
-            }),
-            js_string!(stringify!($name2)),
-            2,
-        );)*
-    };
-}
-
 /// Locks the engine down and swaps in the deterministic maths.
 fn prepare(context: &mut Context) -> JsResult<()> {
     let mut maths = ObjectInitializer::new(context);
-    maths!(maths: sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp expm1 log log2 log10 log1p cbrt; atan2 pow hypot);
+    for (op, name) in crate::MATH.iter().enumerate() {
+        maths.function(
+            NativeFunction::from_copy_closure(move |_, args, context| {
+                let a = args.first().cloned().unwrap_or_default().to_number(context)?;
+                let b = args.get(1).cloned().unwrap_or_default().to_number(context)?;
+                Ok(JsValue::from(crate::math(op, a, b)))
+            }),
+            JsString::from(*name),
+            1,
+        );
+    }
     let maths = maths.build();
     context.register_global_property(js_string!("__wurld_math"), maths, Attribute::all())?;
     context.eval(Source::from_bytes(crate::HARDEN_JS.as_bytes()))?;

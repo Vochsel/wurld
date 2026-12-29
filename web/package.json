@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "WURLD Studio: the node editor and realtime viewport, in the browser.",
+  "description": "WURLD Studio: the code editor, realtime viewport and graph inspector, in the browser.",
   "scripts": {
     "prepare-engine": "node scripts/build-wasm.mjs && node scripts/build-library.mjs",
     "wasm": "node scripts/build-wasm.mjs",
@@ -12,9 +12,19 @@
     "build": "npm run prepare-engine && tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node test/smoke.mjs"
+    "test": "node test/parity.mjs && node test/smoke.mjs",
+    "parity": "node test/parity.mjs"
   },
   "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@lezer/highlight": "^1.2.5",
+    "codemirror": "^6.0.2",
     "typescript": "^5.9.0",
     "vite": "^7.0.0"
   }
