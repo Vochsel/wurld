@@ -325,6 +325,19 @@ pub fn reproject(
                 continue;
             }
             let [mx, my] = motion[i];
+            // Where something blurs past something else, neighbours follow one or the other at
+            // random, and mixing the two would leave a dotted edge. Such places go without.
+            let mut apart = 0.0f32;
+            for dy in -2..=2 {
+                for dx in -2..=2 {
+                    let m = motion[at(x as i32 + dx, y as i32 + dy)];
+                    apart = apart.max((m[0] - mx).abs().max((m[1] - my).abs()));
+                }
+            }
+            let together = 1.0 - ((apart * motion_scale.abs() - 0.35) / 0.9).clamp(0.0, 1.0);
+            if together <= 0.0 {
+                continue;
+            }
             let (px, py) = (x as f32 - mx * motion_scale, y as f32 - my * motion_scale);
             if px < 0.0 || py < 0.0 || px > (w - 1) as f32 || py > (h - 1) as f32 {
                 continue;
@@ -364,9 +377,13 @@ pub fn reproject(
                 }
             }
             let slack = (high - low) * 0.25 + Vec3::splat(1e-4);
-            old = old.clamp(low - slack, high + slack);
+            let kept = old.clamp(low - slack, high + slack);
             let now = rgb(current.pixels[i]);
-            let c = now.lerp(old, blend.min(0.95) * total.min(1.0));
+            // Far outside that range, it was something else: an eyelid where the eye is now.
+            let strange = (old - kept).abs().max_element() / (now.max_element() + 0.05);
+            let same = 1.0 - ((strange - 0.05) / 0.25).clamp(0.0, 1.0);
+            old = kept;
+            let c = now.lerp(old, blend.min(0.95) * total.min(1.0) * together * same);
             let p = &mut beauty.pixels[i];
             *p = [c.x, c.y, c.z, p[3]];
         }
@@ -529,5 +546,37 @@ mod tests {
         assert!((mixed - (0.1 + 1.9 * 0.3)).abs() < 0.02, "{mixed}");
         assert_eq!(out.pixels[(2 * w + 2) as usize][0], 0.1, "flat areas are untouched");
         assert_eq!(out.pixels[(2 * w + 6) as usize][0], 2.0);
+    }
+
+    /// A still, grey picture whose left half was grey a frame ago and whose right half was red.
+    fn steadied(motion: &[[f32; 2]]) -> Image {
+        let mut now = Image::new(16, 4);
+        let mut then = Image::new(16, 4);
+        for i in 0..64 {
+            now.pixels[i] = [0.5, 0.5, 0.5, 1.0];
+            let noisy = if i % 16 < 8 { 0.46 } else { 0.0 };
+            then.pixels[i] = [0.46, noisy, noisy, 1.0];
+        }
+        // A little contrast, so that the noise counts as the same surface.
+        now.pixels[33] = [0.42, 0.42, 0.42, 1.0];
+        let history = History {
+            beauty: then,
+            depth: vec![2.0; 64],
+        };
+        reproject(&mut now, &[2.0; 64], motion, &history, 1.0, 0.6);
+        now
+    }
+
+    #[test]
+    fn history_steadies_a_surface_and_not_what_was_hidden() {
+        let out = steadied(&[[0.0; 2]; 64]);
+        assert!(out.pixels[18][0] < 0.49, "{:?}", out.pixels[18]);
+        assert_eq!(out.pixels[28], [0.5, 0.5, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn blurred_edges_take_no_history() {
+        let motion: Vec<[f32; 2]> = (0..64).map(|i| [if i % 2 == 0 { 3.0 } else { 0.0 }, 0.0]).collect();
+        assert_eq!(steadied(&motion).pixels[18], [0.5, 0.5, 0.5, 1.0]);
     }
 }
