@@ -802,6 +802,330 @@
     "points": "red_car_at"
    }
   },
+  "g_umbrella_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "umbrella"
+   },
+   "note": "The garden and the street furniture the venue file places: umbrellas, tables, plants, the old fig, a bin, a bench, signs. Each kind is a library asset copied to the file's points."
+  },
+  "g_umbrella_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_umbrella_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_umbrella_kind": {
+   "type": "asset:furniture/umbrella",
+   "params": {}
+  },
+  "g_umbrellas": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_umbrella_kind",
+    "points": "g_umbrella_plain"
+   }
+  },
+  "g_cafe_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "cafe"
+   }
+  },
+  "g_cafe_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_cafe_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_cafe_kind": {
+   "type": "asset:furniture/table",
+   "params": {
+    "length": 0.8,
+    "width": 0.8,
+    "height": 0.74
+   }
+  },
+  "g_cafes": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_cafe_kind",
+    "points": "g_cafe_plain"
+   }
+  },
+  "g_picnic_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "picnic"
+   }
+  },
+  "g_picnic_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_picnic_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_picnic_kind": {
+   "type": "asset:furniture/picnic-table",
+   "params": {}
+  },
+  "g_picnics": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_picnic_kind",
+    "points": "g_picnic_plain"
+   }
+  },
+  "g_planter_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "planter"
+   }
+  },
+  "g_planter_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_planter_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_planter_kind": {
+   "type": "asset:prop/potted-plant",
+   "params": {
+    "size": 0.8,
+    "pot_color": [
+     0.5,
+     0.47,
+     0.42
+    ]
+   }
+  },
+  "g_planters": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_planter_kind",
+    "points": "g_planter_plain"
+   }
+  },
+  "g_palm_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "palm"
+   }
+  },
+  "g_palm_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_palm_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_palm_kind": {
+   "type": "asset:plant/bangalow-palm",
+   "params": {
+    "height": 8,
+    "seed": 3,
+    "lod": "=ch(\"../tree_lod\")"
+   }
+  },
+  "g_palms": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_palm_kind",
+    "points": "g_palm_plain"
+   }
+  },
+  "g_tree_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "tree"
+   }
+  },
+  "g_tree_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_tree_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_tree_kind": {
+   "type": "asset:plant/fig",
+   "params": {
+    "height": 17,
+    "seed": 4,
+    "lod": "=ch(\"../tree_lod\")"
+   }
+  },
+  "g_trees": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_tree_kind",
+    "points": "g_tree_plain"
+   }
+  },
+  "g_gum_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "gum"
+   }
+  },
+  "g_gum_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_gum_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_gum_kind": {
+   "type": "asset:plant/gum",
+   "params": {
+    "height": 13,
+    "seed": 6,
+    "lod": "=ch(\"../tree_lod\")"
+   }
+  },
+  "g_gums": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_gum_kind",
+    "points": "g_gum_plain"
+   }
+  },
+  "g_shrub_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "shrub"
+   }
+  },
+  "g_shrub_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_shrub_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_shrub_kind": {
+   "type": "asset:plant/shrub",
+   "params": {
+    "seed": 2,
+    "lod": "=ch(\"../tree_lod\")"
+   }
+  },
+  "g_shrubs": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_shrub_kind",
+    "points": "g_shrub_plain"
+   }
+  },
+  "g_bin_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "bin"
+   }
+  },
+  "g_bin_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_bin_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_bin_kind": {
+   "type": "asset:street/bin",
+   "params": {}
+  },
+  "g_bins": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_bin_kind",
+    "points": "g_bin_plain"
+   }
+  },
+  "g_bench_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "bench"
+   }
+  },
+  "g_bench_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_bench_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_bench_kind": {
+   "type": "asset:furniture/park-bench",
+   "params": {}
+  },
+  "g_benchs": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_bench_kind",
+    "points": "g_bench_plain"
+   }
+  },
+  "g_sign_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "sign"
+   }
+  },
+  "g_sign_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "g_sign_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "g_sign_kind": {
+   "type": "asset:street/road-sign",
+   "params": {}
+  },
+  "g_signs": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "g_sign_kind",
+    "points": "g_sign_plain"
+   }
+  },
   "assembled": {
    "type": "scene_output",
    "inputs": {
@@ -826,7 +1150,18 @@
      "hotel_wires",
      "side_pole",
      "cars",
-     "red_car"
+     "red_car",
+     "g_umbrellas",
+     "g_cafes",
+     "g_picnics",
+     "g_planters",
+     "g_palms",
+     "g_trees",
+     "g_gums",
+     "g_shrubs",
+     "g_bins",
+     "g_benchs",
+     "g_signs"
     ]
    }
   },
@@ -1034,7 +1369,7 @@
   "walk": {
    "type": "scene_route",
    "inputs": {
-    "scene": "view_probe"
+    "scene": "view_garden"
    },
    "params": {
     "name": "enmore-road",
@@ -1141,6 +1476,27 @@
     "fov": 60
    },
    "note": "probe"
+  },
+  "view_garden": {
+   "type": "scene_camera",
+   "inputs": {
+    "scene": "view_probe"
+   },
+   "params": {
+    "name": "garden",
+    "position": [
+     -27.33,
+     5.0,
+     2.34
+    ],
+    "target": [
+     -20.7,
+     0.0,
+     14.2
+    ],
+    "fov": 68
+   },
+   "note": "New: the beer garden from over the back fence."
   }
  },
  "output": "out"

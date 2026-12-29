@@ -1,0 +1,260 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/umbrella",
+    "name": "Market umbrella",
+    "category": "furniture",
+    "tags": [
+      "umbrella",
+      "parasol",
+      "shade",
+      "beer garden",
+      "cafe",
+      "outdoor",
+      "courtyard"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Invented.",
+    "description": "A market umbrella for a beer garden or a cafe table: an eight-sided canvas canopy with a vent cap on a timber pole in a round weighted base. The pole stands on the origin.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          3.6,
+          2.3,
+          4.6
+        ],
+        "target": [
+          0,
+          1.4,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -1.35,
+        0,
+        -1.35
+      ],
+      "max": [
+        1.35,
+        2.6,
+        1.35
+      ]
+    }
+  },
+  "params": [
+    {
+      "name": "span",
+      "type": "float",
+      "default": 2.7,
+      "min": 1.2,
+      "max": 5,
+      "doc": "Width of the canopy across, in metres."
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 2.6,
+      "min": 1.8,
+      "max": 4,
+      "doc": "Height to the top of the canopy, in metres."
+    },
+    {
+      "name": "color",
+      "type": "color",
+      "default": [
+        0.012,
+        0.013,
+        0.015
+      ],
+      "doc": "Colour of the canvas."
+    },
+    {
+      "name": "pole",
+      "type": "color",
+      "default": [
+        0.16,
+        0.09,
+        0.05
+      ],
+      "doc": "Colour of the pole."
+    }
+  ],
+  "nodes": {
+    "canopy0": {
+      "type": "cone",
+      "params": {
+        "radius": "=ch(\"../span\") * 0.5",
+        "from": [
+          0,
+          "=ch(\"../height\") - 0.55",
+          0
+        ],
+        "to": [
+          0,
+          "=ch(\"../height\") - 0.08",
+          0
+        ],
+        "sides": 8,
+        "caps": false
+      }
+    },
+    "valance0": {
+      "type": "cylinder",
+      "params": {
+        "radius": "=ch(\"../span\") * 0.5",
+        "from": [
+          0,
+          "=ch(\"../height\") - 0.67",
+          0
+        ],
+        "to": [
+          0,
+          "=ch(\"../height\") - 0.55",
+          0
+        ],
+        "sides": 8,
+        "caps": false
+      }
+    },
+    "cap0": {
+      "type": "cone",
+      "params": {
+        "radius": "=ch(\"../span\") * 0.13",
+        "from": [
+          0,
+          "=ch(\"../height\") - 0.12",
+          0
+        ],
+        "to": [
+          0,
+          "=ch(\"../height\")",
+          0
+        ],
+        "sides": 8,
+        "caps": false
+      }
+    },
+    "cloth0": {
+      "type": "merge",
+      "inputs": {
+        "in": [
+          "canopy0",
+          "valance0",
+          "cap0"
+        ]
+      }
+    },
+    "cloth1": {
+      "type": "normals",
+      "inputs": {
+        "in": "cloth0"
+      },
+      "params": {
+        "crease": 20
+      }
+    },
+    "cloth": {
+      "type": "surface",
+      "inputs": {
+        "in": "cloth1"
+      },
+      "params": {
+        "name": "furniture/umbrella/canvas-*",
+        "base_color": "=ch(\"../color\")",
+        "roughness": 0.9,
+        "double_sided": true,
+        "pattern": "noise",
+        "pattern_scale": 0.004,
+        "pattern_color": [
+          0.05,
+          0.05,
+          0.05
+        ],
+        "pattern_roughness": 1
+      }
+    },
+    "pole0": {
+      "type": "cylinder",
+      "params": {
+        "radius": 0.024,
+        "from": [
+          0,
+          0.05,
+          0
+        ],
+        "to": [
+          0,
+          "=ch(\"../height\") - 0.1",
+          0
+        ],
+        "sides": 10
+      }
+    },
+    "pole": {
+      "type": "surface",
+      "inputs": {
+        "in": "pole0"
+      },
+      "params": {
+        "name": "furniture/umbrella/pole-*",
+        "base_color": "=ch(\"../pole\")",
+        "roughness": 0.5,
+        "pattern": "grain",
+        "pattern_scale": 0.02,
+        "pattern_color": [
+          0.07,
+          0.04,
+          0.02
+        ]
+      }
+    },
+    "base0": {
+      "type": "lathe",
+      "params": {
+        "points": "0,0 0.26,0 0.26,0.05 0.07,0.09 0.04,0.3 0,0.3",
+        "sides": 20
+      }
+    },
+    "base": {
+      "type": "surface",
+      "inputs": {
+        "in": "base0"
+      },
+      "params": {
+        "name": "furniture/umbrella/base",
+        "base_color": [
+          0.03,
+          0.03,
+          0.032
+        ],
+        "roughness": 0.6,
+        "pattern": "noise",
+        "pattern_scale": 0.03,
+        "pattern_color": [
+          0.08,
+          0.08,
+          0.08
+        ],
+        "pattern_roughness": 0.9,
+        "pattern_bump": 0.001
+      }
+    },
+    "out": {
+      "type": "merge",
+      "inputs": {
+        "in": [
+          "cloth",
+          "pole",
+          "base"
+        ]
+      }
+    }
+  },
+  "output": "out"
+}
