@@ -515,10 +515,7 @@ fn water_from_above_and_below() {
     ]);
     pond(&mut scene);
     let (cpu, _) = check("water", &scene, &settings(32), 0.06, 0.015).unwrap();
-    assert!(
-        cpu.object_id.iter().any(|&id| id == -2),
-        "the pond is seen first somewhere"
-    );
+    assert!(cpu.object_id.contains(&-2), "the pond is seen first somewhere");
     // From under the surface: the body of water is a medium the camera starts in.
     let mut under = scene.clone();
     under.cameras[0].position = Vec3::new(0.0, 0.12, 3.0);

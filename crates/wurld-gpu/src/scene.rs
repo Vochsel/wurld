@@ -161,15 +161,17 @@ pub(crate) struct LocalSprite {
 
 pub(crate) struct GpuMesh {
     /// Holds the geometry so its address, the cache key, cannot be reused.
-    _keep: Arc<Geometry>,
+    geometry: Arc<Geometry>,
     pub buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
     pub parts: Vec<Part>,
     pub centre: Vec3,
     pub radius: f32,
     pub triangles: u32,
     sprites: Vec<LocalSprite>,
-    ribbon_vertices: Vec<RibbonVertex>,
-    ribbon_indices: Vec<u32>,
+    /// Ribbon vertices the geometry's curves make: two for each point of each polyline.
+    /// The ribbons are made from the geometry at each `set_scene`, straight into buffers:
+    /// the hair of a cast is gigabytes of vertices, too much to keep a second copy of here.
+    curve_vertices: u64,
     last_used: u64,
 }
 
@@ -222,6 +224,8 @@ pub(crate) struct UploadStats {
     pub instances: usize,
     /// Placements in the scene before thinning to the budget.
     pub placed: u64,
+    /// Ribbon vertices the scene's curves would make unthinned.
+    pub curve_vertices: u64,
     pub materials: usize,
     pub materials_uploaded: bool,
     /// Instance buffers written; the rest were reused.
@@ -238,8 +242,10 @@ pub(crate) struct GpuScene {
     material_buffer: wgpu::Buffer,
     pub material_bind_group: wgpu::BindGroup,
     pub water: Vec<GpuWater>,
-    pub sprites: Option<(wgpu::Buffer, u32)>,
-    pub ribbons: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// Particles: instance buffers and their counts. Split so none passes [`CHUNK_BYTES`].
+    pub sprites: Vec<(wgpu::Buffer, u32)>,
+    /// Curves: vertex and index buffers and index counts, split the same way.
+    pub ribbons: Vec<(wgpu::Buffer, wgpu::Buffer, u32)>,
     pub environment: Environment,
     pub lights: Vec<Light>,
     /// Changes whenever the instances do, so views know to cull again.
@@ -289,8 +295,8 @@ impl GpuScene {
             material_buffer,
             material_bind_group,
             water: Vec::new(),
-            sprites: None,
-            ribbons: None,
+            sprites: Vec::new(),
+            ribbons: Vec::new(),
             environment: Environment::default(),
             lights: Vec::new(),
             instance_version: 0,
@@ -309,7 +315,7 @@ impl GpuScene {
         material_layout: &wgpu::BindGroupLayout,
         water_layout: &wgpu::BindGroupLayout,
         scene: &Scene,
-        instance_budget: usize,
+        (instance_budget, curve_budget): (usize, usize),
     ) {
         self.generation += 1;
         self.environment = scene.environment;
@@ -348,6 +354,16 @@ impl GpuScene {
         let flat = crate::flat::flatten(&scene.root, instance_budget);
         stats.placed = flat.placed;
         let mut keys = Vec::with_capacity(flat.meshes.len());
+        // Meshes that are gone leave before new ones arrive, so that changing from one large
+        // scene to another does not hold both.
+        let wanted: std::collections::HashSet<usize> = flat.meshes.iter().map(|g| Arc::as_ptr(g) as usize).collect();
+        let before = self.meshes.len();
+        self.meshes.retain(|key, _| wanted.contains(key));
+        if self.meshes.len() < before {
+            // Dropped buffers are freed when the device next looks.
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = device.poll(wgpu::PollType::Poll);
+        }
         for geometry in &flat.meshes {
             let key = Arc::as_ptr(geometry) as usize;
             let generation = self.generation;
@@ -369,8 +385,35 @@ impl GpuScene {
         let mut draws: Vec<MeshDraw> = Vec::new();
         let mut bounds = Aabb::EMPTY;
         let mut sprites: Vec<SpriteRaw> = Vec::new();
-        let mut ribbon_vertices: Vec<RibbonVertex> = Vec::new();
-        let mut ribbon_indices: Vec<u32> = Vec::new();
+        // Curves over the budget are thinned, every mesh's by the same fraction.
+        let curve_vertices: u64 = flat
+            .instances
+            .iter()
+            .map(|i| self.meshes[&keys[i.mesh as usize]].curve_vertices)
+            .sum();
+        let keep_curves = if curve_budget > 0 && curve_vertices > curve_budget as u64 {
+            curve_budget as f32 / curve_vertices as f32
+        } else {
+            1.0
+        };
+        stats.curve_vertices = curve_vertices;
+        // The last scene's curves go before this one's are made, not after.
+        self.ribbons = Vec::new();
+        self.sprites = Vec::new();
+        let mut ribbon_buffers = Vec::new();
+        let mut ribbons = Ribbons::new(chunk_bytes(device) / size_of::<RibbonVertex>(), |vertices, indices| {
+            let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ribbon vertices"),
+                contents: bytemuck::cast_slice(vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ribbon indices"),
+                contents: bytemuck::cast_slice(indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            ribbon_buffers.push((vertex, index, indices.len() as u32));
+        });
         let mut changed = false;
         let limit = (device.limits().max_buffer_size / size_of::<InstanceRaw>() as u64).min(4_000_000) as usize;
         let mut start = 0;
@@ -384,7 +427,7 @@ impl GpuScene {
             start = end;
             let key = keys[mesh_index as usize];
             let mesh = &self.meshes[&key];
-            if !mesh.sprites.is_empty() || !mesh.ribbon_indices.is_empty() {
+            if !mesh.sprites.is_empty() || mesh.curve_vertices > 0 {
                 for &i in run {
                     let instance = &flat.instances[i as usize];
                     add_curves_and_points(
@@ -393,8 +436,8 @@ impl GpuScene {
                         max_scale(&instance.transform),
                         instance.tint,
                         &mut sprites,
-                        &mut ribbon_vertices,
-                        &mut ribbon_indices,
+                        keep_curves,
+                        &mut ribbons,
                     );
                 }
             }
@@ -452,32 +495,25 @@ impl GpuScene {
         }
         self.draws = draws;
 
-        self.sprites = (!sprites.is_empty()).then(|| {
-            for s in &sprites {
-                let (c, r) = (Vec3::new(s.centre[0], s.centre[1], s.centre[2]), s.centre[3]);
-                bounds.add(c - Vec3::splat(r));
-                bounds.add(c + Vec3::splat(r));
-            }
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("sprites"),
-                contents: bytemuck::cast_slice(&sprites),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            (buffer, sprites.len() as u32)
-        });
-        self.ribbons = (!ribbon_indices.is_empty()).then(|| {
-            let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ribbon vertices"),
-                contents: bytemuck::cast_slice(&ribbon_vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ribbon indices"),
-                contents: bytemuck::cast_slice(&ribbon_indices),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            (vertex, index, ribbon_indices.len() as u32)
-        });
+        for s in &sprites {
+            let (c, r) = (Vec3::new(s.centre[0], s.centre[1], s.centre[2]), s.centre[3]);
+            bounds.add(c - Vec3::splat(r));
+            bounds.add(c + Vec3::splat(r));
+        }
+        self.sprites = sprites
+            .chunks((chunk_bytes(device) / size_of::<SpriteRaw>()).max(1))
+            .map(|part| {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("sprites"),
+                    contents: bytemuck::cast_slice(part),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buffer, part.len() as u32)
+            })
+            .collect();
+        ribbons.flush();
+        drop(ribbons);
+        self.ribbons = ribbon_buffers;
 
         self.water = scene
             .water
@@ -663,17 +699,17 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
             }),
         )
     });
-    let (sprites, ribbon_vertices, ribbon_indices) = curves_and_points(geometry);
+    let mut curve_vertices = 0;
+    let sprites = points_and_curves(geometry, 1.0, |curve| curve_vertices += curve.len() as u64);
     GpuMesh {
-        _keep: geometry.clone(),
+        geometry: geometry.clone(),
         buffers,
         parts,
         centre,
         radius,
         triangles: indices.len() as u32 / 3,
         sprites,
-        ribbon_vertices,
-        ribbon_indices,
+        curve_vertices,
         last_used: 0,
     }
 }
@@ -691,8 +727,14 @@ fn mass_color(fibre: &Fibre, tint: Vec3) -> Vec3 {
     Vec3::new(through(pigment.x), through(pigment.y), through(pigment.z)) * tint
 }
 
-/// Bare points with `pscale` become particles, by the same rule as the path tracer; polylines become ribbons.
-fn curves_and_points(geometry: &Geometry) -> (Vec<LocalSprite>, Vec<RibbonVertex>, Vec<u32>) {
+/// Bare points with `pscale` become particles, by the same rule as the path tracer; polylines
+/// become ribbons: `curve` is given each polyline's vertices, two for every point of it,
+/// which are the corners of a triangle strip. Returns the particles.
+///
+/// `keep` below 1 thins the curves to that fraction, at random by their number, and widens
+/// the ones kept so that together they cover what all did (by at most [`MAX_WIDENING`]):
+/// half the hairs, each twice as wide.
+fn points_and_curves(geometry: &Geometry, keep: f32, mut curve: impl FnMut(&[RibbonVertex])) -> Vec<LocalSprite> {
     let points = geometry.points();
     let positions = geometry.positions();
     let colors = points.get::<Vec3>(names::CD);
@@ -729,10 +771,18 @@ fn curves_and_points(geometry: &Geometry) -> (Vec<LocalSprite>, Vec<RibbonVertex
 
     let prim_materials = geometry.prims().strings(names::MATERIAL);
     let mut vertices = Vec::new();
-    let mut indices = Vec::new();
+    let threshold = (keep.clamp(0.0, 1.0) as f64 * u32::MAX as f64) as u32;
+    let widening = if keep < 1.0 {
+        (1.0 / keep.max(1e-6)).min(MAX_WIDENING)
+    } else {
+        1.0
+    };
     for prim in 0..geometry.num_prims() {
         let line = geometry.prim_points(prim);
         if geometry.prim_kind(prim) != PrimKind::Polyline || line.len() < 2 {
+            continue;
+        }
+        if keep < 1.0 && crate::flat::mix(prim as u32) > threshold {
             continue;
         }
         let material = prim_materials.and_then(|m| geometry.materials.get(m.get(prim)));
@@ -746,13 +796,13 @@ fn curves_and_points(geometry: &Geometry) -> (Vec<LocalSprite>, Vec<RibbonVertex
             _ if solid => 1.0,
             _ => 0.0,
         };
-        let base = vertices.len() as u32;
+        vertices.clear();
         for (i, &point) in line.iter().enumerate() {
             let p = point as usize;
             let before = positions[line[i.saturating_sub(1)] as usize];
             let after = positions[line[(i + 1).min(line.len() - 1)] as usize];
             let tangent = (after - before).normalize_or_zero();
-            let half = 0.5 * widths.map_or_else(|| scales.map_or(0.02, |s| s[p] * 2.0), |w| w[p]);
+            let half = 0.5 * widening * widths.map_or_else(|| scales.map_or(0.02, |s| s[p] * 2.0), |w| w[p]);
             let color = colors.map_or(Vec3::ONE, |c| c[p]);
             let color = match fibre {
                 Some(fibre) if kind == 2.0 => mass_color(fibre, color),
@@ -768,47 +818,183 @@ fn curves_and_points(geometry: &Geometry) -> (Vec<LocalSprite>, Vec<RibbonVertex
                     glow: glow.extend(along).to_array(),
                 });
             }
-            if i > 0 {
-                let v = base + i as u32 * 2;
-                indices.extend_from_slice(&[v - 2, v - 1, v, v, v - 1, v + 1]);
+        }
+        curve(&vertices);
+    }
+    let _ = AttribClass::Point;
+    sprites
+}
+
+/// A curve kept by thinning grows by at most this factor.
+const MAX_WIDENING: f32 = 8.0;
+
+/// The most bytes in one buffer of particles or curves. Every WebGPU and WebGL2 device
+/// allows 256 MB; the hair of a cast of characters is several times that, so it is split.
+const CHUNK_BYTES: u64 = 64 << 20;
+
+fn chunk_bytes(device: &wgpu::Device) -> usize {
+    CHUNK_BYTES.min(device.limits().max_buffer_size) as usize
+}
+
+/// Gathers curve vertices and their triangles into chunks of at most `most` vertices and
+/// hands each full chunk to `emit`, which makes a vertex buffer and an index buffer of it:
+/// one draw. Only the chunk being filled is held, so the hair of a whole cast (gigabytes
+/// of vertices) is never in memory twice.
+struct Ribbons<F: FnMut(&[RibbonVertex], &[u32])> {
+    most: usize,
+    vertices: Vec<RibbonVertex>,
+    indices: Vec<u32>,
+    emit: F,
+}
+
+impl<F: FnMut(&[RibbonVertex], &[u32])> Ribbons<F> {
+    fn new(most: usize, emit: F) -> Self {
+        Self {
+            most: most.max(3),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            emit,
+        }
+    }
+
+    /// Hands over the chunk being filled, if it holds anything.
+    fn flush(&mut self) {
+        if !self.indices.is_empty() {
+            (self.emit)(&self.vertices, &self.indices);
+        }
+        self.vertices.clear();
+        self.indices.clear();
+    }
+
+    /// Adds a mesh's curves. `indices` are triangles into `vertices`. A mesh that fits a
+    /// chunk stays whole; a larger one is split between triangles.
+    fn add(&mut self, vertices: impl ExactSizeIterator<Item = RibbonVertex>, indices: &[u32]) {
+        let count = vertices.len();
+        if count <= self.most {
+            if self.vertices.len() + count > self.most {
+                self.flush();
+            }
+            let base = self.vertices.len() as u32;
+            self.vertices.extend(vertices);
+            self.indices.extend(indices.iter().map(|i| i + base));
+            return;
+        }
+        let vertices: Vec<RibbonVertex> = vertices.collect();
+        // Where each vertex went, and in which chunk (counted in `chunk`) that was.
+        let mut placed = vec![(usize::MAX, 0u32); count];
+        let mut chunk = 0;
+        for triangle in indices.as_chunks::<3>().0 {
+            let new = triangle.iter().filter(|&&i| placed[i as usize].0 != chunk).count();
+            if self.vertices.len() + new > self.most {
+                self.flush();
+                chunk += 1;
+            }
+            for &i in triangle {
+                if placed[i as usize].0 != chunk {
+                    placed[i as usize] = (chunk, self.vertices.len() as u32);
+                    self.vertices.push(vertices[i as usize]);
+                }
+                self.indices.push(placed[i as usize].1);
             }
         }
     }
-    let _ = AttribClass::Point;
-    (sprites, vertices, indices)
 }
 
-fn add_curves_and_points(
+fn add_curves_and_points<F: FnMut(&[RibbonVertex], &[u32])>(
     mesh: &GpuMesh,
     m: &Mat4,
     scale: f32,
     tint: Vec3,
     sprites: &mut Vec<SpriteRaw>,
-    ribbon_vertices: &mut Vec<RibbonVertex>,
-    ribbon_indices: &mut Vec<u32>,
+    keep: f32,
+    ribbons: &mut Ribbons<F>,
 ) {
     sprites.extend(mesh.sprites.iter().map(|s| SpriteRaw {
         centre: m.transform_point3(s.position).extend(s.radius * scale).to_array(),
         color: (s.color * tint.extend(1.0)).to_array(),
         glow: s.glow.extend(0.0).to_array(),
     }));
-    let base = ribbon_vertices.len() as u32;
-    ribbon_vertices.extend(mesh.ribbon_vertices.iter().map(|v| {
-        let p = m.transform_point3(Vec3::new(v.position[0], v.position[1], v.position[2]));
-        let t = m
-            .transform_vector3(Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]))
-            .normalize_or_zero();
-        RibbonVertex {
-            position: p.extend(v.position[3] * scale).to_array(),
-            tangent: t.extend(v.tangent[3]).to_array(),
-            color: [
-                v.color[0] * tint.x,
-                v.color[1] * tint.y,
-                v.color[2] * tint.z,
-                v.color[3],
-            ],
-            glow: v.glow,
+    if mesh.curve_vertices == 0 {
+        return;
+    }
+    let mut indices: Vec<u32> = Vec::new();
+    points_and_curves(&mesh.geometry, keep, |curve| {
+        let vertices = curve.iter().map(|v| {
+            let p = m.transform_point3(Vec3::new(v.position[0], v.position[1], v.position[2]));
+            let t = m
+                .transform_vector3(Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]))
+                .normalize_or_zero();
+            RibbonVertex {
+                position: p.extend(v.position[3] * scale).to_array(),
+                tangent: t.extend(v.tangent[3]).to_array(),
+                color: [
+                    v.color[0] * tint.x,
+                    v.color[1] * tint.y,
+                    v.color[2] * tint.z,
+                    v.color[3],
+                ],
+                glow: v.glow,
+            }
+        });
+        // Two triangles between each pair of points and the next.
+        indices.clear();
+        for v in (2..curve.len() as u32).step_by(2) {
+            indices.extend_from_slice(&[v - 2, v - 1, v, v, v - 1, v + 1]);
         }
-    }));
-    ribbon_indices.extend(mesh.ribbon_indices.iter().map(|i| i + base));
+        ribbons.add(vertices, &indices);
+    });
+}
+
+#[cfg(test)]
+mod ribbon_tests {
+    use super::*;
+
+    fn vertex(i: usize) -> RibbonVertex {
+        RibbonVertex {
+            position: [i as f32, 0.0, 0.0, 1.0],
+            tangent: [0.0; 4],
+            color: [0.0; 4],
+            glow: [0.0; 4],
+        }
+    }
+
+    /// The triangles of a ribbon along `count` vertices, as a strip.
+    fn strip(count: u32) -> Vec<u32> {
+        (0..count - 2).flat_map(|i| [i, i + 1, i + 2]).collect()
+    }
+
+    /// Adds meshes of `sizes` vertices to chunks of at most 10; returns every triangle as
+    /// the x of its three corners, and the first indices of each chunk.
+    fn chunked(sizes: &[usize]) -> (Vec<[u32; 3]>, Vec<Vec<u32>>) {
+        let mut triangles = Vec::new();
+        let mut chunks = Vec::new();
+        let mut ribbons = Ribbons::new(10, |vertices: &[RibbonVertex], indices: &[u32]| {
+            assert!(vertices.len() <= 10);
+            for t in indices.as_chunks::<3>().0 {
+                triangles.push([0, 1, 2].map(|c| vertices[t[c] as usize].position[0] as u32));
+            }
+            chunks.push(indices[..3].to_vec());
+        });
+        for &size in sizes {
+            ribbons.add((0..size).map(vertex), &strip(size as u32));
+        }
+        ribbons.flush();
+        drop(ribbons);
+        (triangles, chunks)
+    }
+
+    #[test]
+    fn curves_are_split_over_buffers_without_losing_a_triangle() {
+        // Meshes that fit stay whole, each in a chunk with room for it.
+        let (triangles, chunks) = chunked(&[6, 6, 6]);
+        assert_eq!((triangles.len(), chunks.len()), (12, 3));
+        assert_eq!(chunks[1], [0, 1, 2]);
+
+        // A mesh larger than a chunk is cut between triangles; shared corners are repeated.
+        let (triangles, chunks) = chunked(&[4, 25]);
+        assert!(chunks.len() >= 3);
+        let mut expected: Vec<[u32; 3]> = strip(4).as_chunks::<3>().0.to_vec();
+        expected.extend_from_slice(strip(25).as_chunks::<3>().0);
+        assert_eq!(triangles, expected);
+    }
 }

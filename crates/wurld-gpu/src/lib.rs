@@ -40,9 +40,18 @@ pub struct GpuSettings {
     /// Most triangles to draw in a frame. Beyond it, instances that are small
     /// on screen are thinned. 0 is no limit.
     pub triangle_budget: usize,
+    /// A ceiling the budget does not have: the budget only thins what is small on screen,
+    /// so a forest of heavy trees still draws hundreds of millions of triangles. Beyond
+    /// this many, the instances smallest on screen are left out altogether: the distance
+    /// of a heavy place empties. For software rasterisers and tests. 0 is no ceiling.
+    pub triangle_limit: usize,
     /// Most mesh placements to keep on the GPU. A scene with more (a forest
     /// of trees with leaves) is thinned as [`flat::flatten`] describes.
     pub instance_budget: usize,
+    /// Most ribbon vertices to make of curves (hair, grass, yarn): two for each point of
+    /// each curve, 64 bytes each. A scene with more has its curves thinned and the kept
+    /// ones widened to cover the same. 0 is no limit.
+    pub curve_budget: usize,
 }
 
 impl Default for GpuSettings {
@@ -56,11 +65,18 @@ impl Default for GpuSettings {
             shadow_distance: 0.0,
             exposure: 0.0,
             triangle_budget: 3_000_000,
+            triangle_limit: 0,
             // A browser tab has far less memory to spend than a workstation.
             instance_budget: if cfg!(target_arch = "wasm32") {
                 1_000_000
             } else {
                 3_000_000
+            },
+            // 256 MB of vertices in a browser, a gigabyte natively.
+            curve_budget: if cfg!(target_arch = "wasm32") {
+                4_000_000
+            } else {
+                16_000_000
             },
         }
     }
@@ -89,6 +105,8 @@ pub struct RenderStats {
     /// Mesh placements in the scene. More than `instances` when the scene
     /// was thinned to the instance budget.
     pub placed: u64,
+    /// Ribbon vertices the scene's curves make before thinning to the curve budget.
+    pub curve_vertices: u64,
     /// Instance buffers the last `set_scene` wrote; the rest were reused.
     pub instance_buffers_uploaded: usize,
     /// Instances drawn for the camera in the last frame.

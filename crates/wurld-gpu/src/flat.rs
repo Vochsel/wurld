@@ -42,7 +42,7 @@ fn water_fill(counts: &[u64], budget: u64) -> u64 {
     u64::MAX
 }
 
-fn mix(mut x: u32) -> u32 {
+pub(crate) fn mix(mut x: u32) -> u32 {
     x ^= x >> 16;
     x = x.wrapping_mul(0x7feb_352d);
     x ^= x >> 15;

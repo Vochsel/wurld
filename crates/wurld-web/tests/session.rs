@@ -161,8 +161,61 @@ fn plays_a_story() {
     assert_eq!(parse(engine.story_frame(0.0))["ok"], false);
 }
 
+/// The CPU path tracer a tile at a time, as a browser without WebGPU runs it: alone, and
+/// shared between two workers. Either way the frame is the one-call render, byte for byte.
+#[test]
+fn a_trace_in_tiles_is_the_whole_render() {
+    use wurld_web::trace::{CpuTrace, trace_settings};
+    let mut engine = engine();
+    let place = library().join("places/pebble-flat/place.json");
+    assert_eq!(
+        parse(engine.set_graph(&std::fs::read_to_string(place).unwrap()))["ok"],
+        true
+    );
+    assert_eq!(parse(engine.cook_open(0.0, 24.0, 0, ""))["ok"], true);
+    let whole = engine.path_trace(72, 40, 2, "", 0.0).unwrap();
+    let (scene, _) = engine.scene().unwrap();
+    let settings = trace_settings(72, 40, 2, "", 0.0).unwrap();
+
+    let mut alone = CpuTrace::new(scene, &settings);
+    assert_eq!((alone.tile_count(), alone.tile_rect(5)), (6, [64, 32, 8, 8]));
+    assert_eq!(alone.progress(), 0.0);
+    assert!(alone.pixels().iter().all(|&b| b == 0), "nothing is traced yet");
+    let mut steps = 0;
+    while alone.step().is_some() {
+        steps += 1;
+        // What is there so far is already the final picture's.
+        let so_far = alone.pixels();
+        let agree = so_far
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(whole.as_chunks::<4>().0)
+            .all(|(a, b)| a[3] == 0 || a == b);
+        assert!(agree, "after {steps} tiles");
+    }
+    assert_eq!(steps, 6);
+    assert!(alone.done());
+    assert_eq!(alone.pixels(), whole);
+
+    // Two workers: each built the scene; one traces the odd tiles and posts them over.
+    let mut gatherer = CpuTrace::new(scene, &settings);
+    let helper = CpuTrace::new(scene, &settings);
+    for index in (1..6).step_by(2) {
+        gatherer.put_tile(index, &helper.render_tile(index)).unwrap();
+    }
+    assert!(gatherer.put_tile(0, &[0.0; 5]).is_err());
+    let mut own = Vec::new();
+    while let Some(index) = gatherer.step() {
+        own.push(index);
+    }
+    assert_eq!(own, [0, 2, 4]);
+    assert_eq!(gatherer.pixels(), whole);
+}
+
 /// Draws the library's places with the realtime renderer. Set
 /// `WURLD_TEST_IMAGES` to a folder to keep the frames as PPM files.
+/// Nearly all of its time is cooking the places; the drawing is seconds.
 #[test]
 fn draws_every_place() {
     const LAVAPIPE: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
@@ -170,10 +223,22 @@ fn draws_every_place() {
         // SAFETY: no other thread of this test binary reads or writes this variable.
         unsafe { std::env::set_var("VK_ICD_FILENAMES", LAVAPIPE) };
     }
-    let (width, height) = (640, 360);
+    // Small and under a ceiling: this test is that every place gets through the renderer
+    // and shows something, on a software rasteriser too. Without the ceiling a forest draws
+    // 700 million triangles a frame (the budget only thins what is small on screen), which
+    // is minutes there. `wurld-gpu`'s own tests check the pictures at full quality.
+    let (width, height) = (320, 180);
     let settings = wurld_gpu::GpuSettings {
         width,
         height,
+        msaa: 1,
+        shadow_resolution: 256,
+        triangle_budget: 500_000,
+        triangle_limit: 1_500_000,
+        instance_budget: 200_000,
+        // The cast's hair is 25 million ribbon vertices, 1.6 GB; a software rasteriser keeps
+        // buffers in main memory.
+        curve_budget: 1_000_000,
         ..Default::default()
     };
     let mut renderer = match pollster::block_on(wurld_gpu::Renderer::new_headless(settings)) {
@@ -214,9 +279,11 @@ fn draws_every_place() {
             .first()
             .cloned()
             .unwrap_or_else(|| serde_json::from_value(cooked["scene"]["framing"].clone()).unwrap());
+        let start = std::time::Instant::now();
         renderer.set_scene(scene).unwrap();
         renderer.render(&camera, 2.0).unwrap();
         let pixels = pollster::block_on(renderer.read_rgba8()).unwrap();
+        eprintln!("  drawn in {:.1} s", start.elapsed().as_secs_f32());
         // Something is in the picture: it is not one flat colour.
         let first = &pixels[..3];
         assert!(
