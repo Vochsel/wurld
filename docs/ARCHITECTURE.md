@@ -1,6 +1,6 @@
 # WURLD architecture
 
-WURLD builds 3D content procedurally: virtual worlds, animation and effects. A scene is described by a graph of nodes, in the spirit of Houdini SOPs and Blender geometry nodes. Cooking the graph produces a `Scene`, which the renderers draw. Everything is Rust, and everything except the CLI also builds for `wasm32-unknown-unknown`.
+WURLD builds 3D content procedurally: virtual worlds, animation and effects. A scene is described by a graph of nodes, in the spirit of Houdini SOPs and Blender geometry nodes. People and agents write the graph as code (a JavaScript module, or Rust); the JSON graph file is what that code compiles to, and what is cached, cooked and drawn. Cooking the graph produces a `Scene`, which the renderers draw. Everything is Rust, and everything except the CLI also builds for `wasm32-unknown-unknown`.
 
 This document is the contract between the crates. If the code and this document disagree, fix one of them in the same change.
 
@@ -10,6 +10,7 @@ This document is the contract between the crates. If the code and this document 
 | --- | --- | --- | --- |
 | `wurld-core` | Data model: geometry, fields, volumes, noise, materials, scene, rig data | Finished and tested | glam, libm |
 | `wurld-graph` | Graph files, expressions, assets, the evaluator | Finished and tested | core |
+| `wurld-script` | Graphs as code: the script library (`wurld.js`, `wurld.d.ts`), the JavaScript host, a typed Rust builder, and `to_js` | Works and tested; see "Scripts" | core, graph, boa_engine (native only) |
 | `wurld-nodes` | The node library, and `register_all` | 12 nodes prove the pattern; about 100 to add | core, graph, anim, fx |
 | `wurld-anim` | Skeletons, clips, skinning, IK, crowds, cameras and framing, stories | Works and tested; see "Animation and effects" | core, graph |
 | `wurld-fx` | Particles, weather, smoke, trails, debris, flocks, cloth | Works and tested; see "Animation and effects" | core, graph, anim |
@@ -17,7 +18,7 @@ This document is the contract between the crates. If the code and this document 
 | `wurld-gpu` | wgpu realtime renderer: native (headless) and browser (WebGPU, WebGL2) | Works and tested; see "Realtime and studio" | core, wgpu |
 | `wurld-io` | glTF, OBJ, PNG, EXR, legacy surveys | All work, written here with no codec dependencies; GLB has no skins or animation | core |
 | `wurld-pipeline` | Productions: the stage graph of a film with caching, shot templates, continuity, QC, procedural sound | Works and tested; see "Pipeline" | core, graph, nodes, anim, render, io |
-| `wurld-cli` | The `wurld` binary, and the library behind it (`wurld_cli`) | `new`, `cook`, `check`, `nodes`, `assets`, `export` (GLB, OBJ), `render`, `film` and `thumbs` work | all but gpu, web |
+| `wurld-cli` | The `wurld` binary, and the library behind it (`wurld_cli`) | `new`, `cook`, `check`, `build`, `to-js`, `hash`, `script-api`, `nodes`, `assets`, `export` (GLB, OBJ), `render`, `film`, `thumbs`, `make`, `status` and `review` work | all but gpu, web |
 | `wurld-web` | wasm-bindgen API: sessions, viewports, stories, export | Works and tested; see "Realtime and studio" | all but cli |
 
 The folder `web/` holds WURLD Studio, the browser app built on `wurld-web` (TypeScript and Vite, no framework). The folder `legacy/` holds the previous Three.js renderer. Read it for ideas and do not change it.
@@ -132,7 +133,7 @@ Material names are global in a scene. Prefix them with the asset or place: `rock
 
 ### The file format
 
-A graph is a JSON file. Nodes are a map from name to node, kept sorted, so files diff well. `Graph::from_json` rejects unknown fields, so a typo is an error with a line number. Only parameters that differ from the defaults are written.
+A graph is a JSON file. It is the compiled form: most library files are written by hand in it, new ones are written as a script beside it (see "Scripts"), and either way this is what the evaluator, the pipeline and the browser read. Nodes are a map from name to node, kept sorted, so files diff well. `Graph::from_json` rejects unknown fields, so a typo is an error with a line number. Only parameters that differ from the defaults are written.
 
 ```json
 {
@@ -175,6 +176,7 @@ An asset is a graph file with a header, used as a node in other graphs with the 
 - The asset's `params` are the parameters of the node that instances it. Nodes inside read them with `ch("../name")`.
 - An asset may declare `inputs`. Inside, an `input` node with `"params": { "name": "curve" }` yields what is wired to that input. Wire the `input` node's own `default` input to stand-in geometry so the asset also cooks on its own.
 - Assets are found through the `AssetResolver` trait: `FsResolver` reads a library folder natively, `MemoryResolver` holds them in memory for wasm and tests.
+- `wurld_graph::read_graph_file(path)` reads any graph file. When a script loader is installed (`set_script_loader`; `wurld_script::install()` does it, and the CLI calls that), a `.js` file, or a `.js` beside the `.json` asked for, is evaluated instead of reading the JSON, so `asset:` references always see the script's current graph. `FsResolver` reads through it and lists `.js` files too. Without a loader (wasm, the pipeline's own tests) the compiled JSON is read.
 
 ### Evaluation
 
@@ -193,6 +195,88 @@ What follows from hashing resolved values:
 - **Cache.** Results stay in the evaluator between cooks and are dropped after `keep_generations` cooks without use (4 by default).
 
 Errors name the node by path and the parameter: ``node `forest/trunk`, parameter `radius`: expected a value (at column 4)``. A node inside an asset has the asset node's name as a prefix; inside a loop it also shows the iteration, as in `boulder/lumps [ITER=2, NITER=5]`. `CookStats` lists each node that cooked, with its time and a one-line summary of what it made.
+
+## Scripts (`wurld-script`)
+
+A graph is written as code. A script is an ES module whose default export is a graph; evaluating it gives exactly the `Graph` a JSON file would. `library/places/pebble-flat/place.js` is the complete example; its heart:
+
+```js
+import { $ITER, asset, expr, grid, material, params, place } from "wurld"
+
+const p = params({
+  hour: { default: 8, min: 0, max: 24, doc: "Local hour of day." },
+  stones: { type: "int", default: 400, min: 0, max: 20000, doc: "Number of boulders." },
+})
+export const sand = material({ name: "pebble-flat/sand", base_color: [0.62, 0.55, 0.42], roughness: 0.95 })
+export const ground = grid({ size: [80, 0, 80], columns: 80, rows: 80 })
+  .noiseDisplace({ amplitude: 0.6, frequency: 0.06, direction: "up", seed: 3 })
+  .materialAssign({ material: sand })
+export const variants = asset("rock/boulder", { seed: $ITER }).foreach({ count: 5, mode: "pack" })
+export const spots = ground.scatter({ count: p.stones, seed: 7 })
+export const stones = variants.copyToPoints({ points: spots, random_yaw: true })
+
+export default place({
+  id: "pebble-flat", name: "Pebble Flat", licence: "CC0-1.0", source: "Invented.", description: "…",
+  params: p,
+  scene: [ground, stones],
+  environment: { sun_elevation: expr`max(2, 62 - abs(${p.hour} - 12) * 9)` },
+  cameras: { high: { position: [0, 30, 40], target: [0, 0, 0] } },
+})
+```
+
+**The script is the source; the `.json` beside it is its compiled graph, and both are checked in.** `wurld build` compiles (every script in the library, or the files named); `wurld build --check` fails when a compiled file is stale, as does `cargo test -p wurld-script --test library`. Every CLI command that takes a graph file takes the `.js` or the `.json` and evaluates the script when there is one; `wurld make` compiles a production's scripts and the library's before it plans. The pipeline, `wurld-nodes`' library test and the studio's library index read the JSON and need no JavaScript engine.
+
+### The script library
+
+`wurld.js` is one module: a hand-written runtime (`crates/wurld-script/js/runtime.js`), the node catalogue, and one function per node type, generated from the registry. `wurld.d.ts` describes it for editors, with each parameter's documentation, default, range, choices and units (units are read from the documentation text). Both are checked in under `crates/wurld-script/js/`, as is the Rust builder's `src/nodes.rs`; `wurld script-api` regenerates all three and `cargo test -p wurld-script --test generated` fails when they are stale (`WURLD_BLESS=1` rewrites them). **After adding or changing a node, run `wurld script-api`.**
+
+- **Nodes.** A node type `copy_to_points` is the function `copyToPoints`; parameters keep their catalogue names (`random_yaw`). Arguments are the inputs in order, then an object of parameters; an input may also be named in that object (`characterOnPath({ skeleton: bones, path })`). `node("type", …)` reaches any type by name, and `asset("rock/boulder", { seed: 3 })` instances a library asset.
+- **Chains.** `a.transform({…})` is `transform(a, {…})`: the node becomes the first input. Further nodes given to a chain call join a trailing multi input (`a.merge(b, c)`).
+- **Names.** A node is named by `.as("name")`, else by the name it is exported under in the entry module, else by its type (`grid`, `grid_2`; an asset by the last part of its id). Exported nodes are kept even if the output does not read them. `.note("…")`, `.ui(x, y)` and `.set(name, value)` do what the file format's fields do.
+- **Parameters and expressions.** `params({...})` declares the graph's own parameters and returns a reference to each; a reference used as a value writes `=ch("../name")`. The tag `expr` writes an expression, with references and other expressions spliced in. `$F $T $FPS $SEED $ITER $NITER` and `ch(path)` are expressions. A JavaScript number is a constant computed when the script runs; an expression is computed at each cook.
+- **Graphs.** `place({...})`, `asset({...})` and `graph({...})` take the header fields (`id`, `name`, `licence`, `source`, …), `params`, and `output`. A place's `scene` is a scene node, or a list of geometry to give `scene_output` with `environment` as its parameters; `cameras` and `routes` add `scene_camera` and `scene_route` nodes by name; `stories` and `survey` fill the `place` block.
+- **Plain JavaScript.** Loops, functions, conditionals and modules work as usual: `import { tower } from "./parts/tower.js"` reads a file beside the script, and nothing above the script's root (the library, or the script's own folder).
+
+### Determinism in scripts
+
+A script has no files, network, clock or random numbers: `Date`, `performance`, `Math.random`, `fetch`, timers and the like are removed (`js/harden.js`), and using one is an error on its line. `random(seed)` and `rand(seed, index)` are seeded generators. Every `Math` function that a platform may round differently (`sin`, `pow`, `exp`, `hypot`, …) is replaced by the host's `libm` function, the same code natively and in wasm (`wurld_script::math`), and the `**` operator is refused with a pointer to `Math.pow`, because it cannot be replaced. A script that loops more than 20 million times or recurses deeper than 2,000 calls is stopped natively; in the studio it is stopped after 4 seconds.
+
+So the same script gives the same graph everywhere. `graph_hash` (16 hex digits over the canonical JSON; `wurld hash file`) is the proof: `crates/wurld-script/tests/hashes.json` pins the hash of every library script and of a script that exercises the maths, the native test checks them, and `web/test/parity.mjs` (part of `npm test`) evaluates the same files in Node through the browser host and the wasm maths and checks the same numbers. The smoke test checks one again in Chromium.
+
+### Hosts
+
+| Host | Engine | Where |
+| --- | --- | --- |
+| Native | [Boa](https://boajs.dev) 0.22: pure Rust, Unlicense or MIT, behind the crate feature `js` (off for wasm) | `src/js.rs`: `compile_file(path)`, `compile_source(name, source, read)` |
+| Browser, Node | the platform's own engine, running the same `wurld.js` | `js/host.js`: `new ScriptHost({ wurld, harden, math })`, `run(entry, read)` |
+
+Both call three functions of the runtime: `__lint(source)`, `__compile(namespace)`, which returns the graph and the script line that made each node, and `__where(error)`. An error names the script, the line and the node: `place.js:33:27: scatter: unknown parameter `cont`; did you mean `count`?`. Lines come from `Error().stack`, which both engines write the same way. `Compiled::locate` maps a later `GraphError` (a bad wire, an expression that fails to cook) from its node back to the line, and `wurld check` and `wurld cook` print it.
+
+### From Rust
+
+The same graphs from Rust, typed: every node type is a method that returns a builder with one method per parameter and input, and `Chain` gives every builder the methods that wire it into the next node.
+
+```rust
+let s = Script::place("flat");
+let stones = s.param(ParamDef::int("stones", 40));
+let ground = s.grid().size([80, 0, 80]).columns(8).noise_displace().amplitude(0.6).named("ground");
+let spots = ground.scatter().count(&stones).seed(7);
+let copies = s.asset_node("rock/boulder").set("seed", expr("$ITER")).foreach().count(5).copy_to_points().points(&spots);
+let graph = s.finish(&s.scene_output().geometry([ground.as_ref(), copies.as_ref()]))?;
+```
+
+Nodes the output does not read are left out unless `keep` names them. A test builds one place both ways and compares the graphs.
+
+### From JSON to script
+
+`wurld to-js file.json` (`wurld_script::to_js`) writes the script that makes a graph: parameters first, nodes in dependency order with chains where a node has one reader, `ch("../name")` turned back into references, notes and positions kept. `cargo test -p wurld-script --test library` converts every graph in `library/`, evaluates the script and requires an equal graph and hash. The studio uses it to open JSON files as code.
+
+### Known limits
+
+- The compiled JSON must be checked in beside a library script: the pipeline, the library tests of other crates and the browser index read it. A script with no JSON works in the CLI only.
+- `**` is refused rather than made deterministic. There are no noise functions in scripts; noise belongs in nodes and expressions.
+- In a browser a syntax error has no line from the engine; the studio takes it from its editor's parser. `web/test/parity.mjs` therefore checks the line of thrown errors only.
+- The Rust builder has no counterpart of `place({ scene: [...], cameras })`: write `scene_output` and `scene_camera` yourself.
 
 ## Adding a node
 
@@ -228,7 +312,7 @@ Names are `snake_case` and unique across the library. The built-in nodes are `nu
 
 ## Writing an asset
 
-`wurld new asset rock/boulder` writes a starter file. The complete example is `library/assets/rock/boulder.json`: a subdivided box is pushed onto a sphere by a `wrangle`, squashed, displaced by noise and given a procedural stone material. Its header and parameters look like this:
+`wurld new asset rock/boulder` writes a starter script, `boulder.js`, and its compiled `boulder.json`. Write the script (see "Scripts"); `wurld build` or any command given the file recompiles it. The complete example is `library/assets/rock/boulder.js`, and `boulder.json` beside it is what it compiles to: a subdivided box is pushed onto a sphere by a `wrangle`, squashed, displaced by noise and given a procedural stone material. Its header and parameters look like this:
 
 ```json
 {
@@ -336,7 +420,7 @@ Builds a few life-size clumps of a `kind` and instances them over the wired `sur
 
 ## Writing a place
 
-A place is a graph whose output is a `Scene`. It lives at `library/places/<id>/place.json`, and its `meta.id` is the folder name. The optional `place` block names a legacy survey (`geo.json` beside `geo.bin`, read with `wurld_io::survey::read_survey`) and the story files shot in the place. The complete example is `library/places/pebble-flat/place.json`. Its heart:
+A place is a graph whose output is a `Scene`. It lives at `library/places/<id>/place.json`, and its `meta.id` is the folder name. The optional `place` block names a legacy survey (`geo.json` beside `geo.bin`, read with `wurld_io::survey::read_survey`) and the story files shot in the place. New places are written as `place.js` beside it (see "Scripts", which shows this place as code); `place.json` is the compiled graph. The complete example is `library/places/pebble-flat/place.js`. The heart of its graph:
 
 ```json
 "boulder": { "type": "asset:rock/boulder", "params": { "seed": "=$ITER" } },
@@ -617,6 +701,7 @@ Tests (`cargo test -p wurld-gpu`) render on any adapter; with no GPU they use Me
 | `check(frame, seed)` | Validate without cooking |
 | `cookOpen(frame, fps, seed, node)` | Cook the output, or any node: summary, type, per-node times, and what the scene holds (bounds, cameras, routes, counts) |
 | `loadStory(json)`, `storyFrame(time)`, `closeStory()` | A story's shots; cook the shot at a time and get its camera, captions and fade |
+| `toJs(json)`, `graphHash(json)`, `scriptMathNames()`, `scriptMath(op, a, b)` | Free functions for scripts: a graph as the script that makes it, a graph's hash, and the `libm` maths the script host installs |
 | `exportObj()`, `exportGlb()`, `render(...)` | The last result as OBJ or GLB; a path-traced still as RGBA bytes |
 | `createViewport(canvas, w, h, webgl)` then `render(session, camera, time)`, `resize`, `setExposure`, `setShadows`, `stats` | The realtime renderer on a canvas or an offscreen canvas |
 
@@ -633,30 +718,38 @@ cd web
 npm install
 npm run dev        # cargo (wasm32, release) + wasm-bindgen + library index, then Vite on :5173
 npm run build      # the same, then a type check and a static site in web/dist
-npm test           # the smoke test, against web/dist
+npm test           # script parity with native, then the smoke test against web/dist
 ```
 
 `scripts/build-wasm.mjs` builds the engine into `src/engine/pkg`; `scripts/build-library.mjs` copies `library/` into `public/library` and writes `index.json`: every asset, place and story with its header and parameters, and every data file with its size. The app fetches the index and the graph files at start and data files (a survey, a character) when a graph names their folder.
+
+The studio is a code editor beside a live viewport. The script is the document: it is evaluated as you type (about a fifth of a second after the last key), the graph it makes is cooked, and the viewport and the parameter sliders follow. The graph is a read-only inspector behind a tab.
 
 The pieces, all plain TypeScript:
 
 | File | What it is |
 | --- | --- |
+| `src/script/host.ts`, `worker.ts`, `runner.ts` | Scripts: `wurld.js`, `harden.js` and `host.js` are imported from `crates/wurld-script/js` as text, so the browser runs the very files the native host embeds. A script runs in its own worker, which is ended and replaced if it has not finished in 4 seconds. With no workers (`?inline`) it runs on the main thread, unhardened and with no time limit. |
+| `src/ui/code.ts` | The editor ([CodeMirror 6](https://codemirror.net), MIT). Completions come from the node catalogue: node functions (adding the import), chain methods after a `.`, and a node's parameters inside its `{ }`, each with its documentation, default and range. Hovering a node function shows its documentation. Errors are marked on their line. |
 | `src/engine/host.ts`, `worker.ts`, `client.ts` | The engine's host (session and viewport), the worker that runs it, and the promise API the app uses. With no `OffscreenCanvas` the same host runs on the main thread (`?inline`). Only one cook runs at a time; while it runs the newest request waits and older ones are dropped. |
-| `src/state.ts` | The document (the graph file itself is the source of truth), selection, undo, overrides, cook results. Every edit goes through `Store.edit`. |
+| `src/state.ts` | The document (the script, and the graph it last made), selection, overrides, cook results. `Store.readOnly` is set: edits to the graph are refused with a pointer to the script line that makes the node. |
 | `src/layout.ts` | Places nodes that have no `ui` position: sources at the top, each node below what it reads. |
-| `src/ui/graph.ts`, `palette.ts` | The node editor and the add-node search |
+| `src/ui/graph.ts`, `palette.ts` | The graph inspector |
 | `src/ui/params.ts`, `controls.ts` | The parameters panel, generated from schemas |
 | `src/ui/viewport.ts` | The canvas, the orbit camera, the scene's views, the heads-up display |
 | `src/ui/library.ts`, `timeline.ts` | The library browser; frames and story shots |
 
-How it reads: data flows down the graph, inputs on a node's top edge and its output on the bottom. The coloured edge is the node's category. The blue tab is the display flag (the node the viewport shows; any node can be looked at), the amber underline is the graph's output. Cook times sit to the right of each node, bright if it cooked in the last cook and amber if it was slow; an error turns its node red with the message under it and in the status at the top, which jumps to the node. With nothing selected the parameters panel shows the graph: its header, its promoted parameters (edited as overrides for the session, not written to the file) and what the scene holds. A number is a field to type in, a slider if the schema gives a range, and something to scrub by dragging sideways; `=` starts an expression, and `ƒ` switches between the two. The dot beside a changed parameter resets it.
+How it works: a script that evaluates gives a graph and the line of each node; the graph is sent to the session with `updateGraph`, so overrides and the cook cache survive an edit and only what changed recooks. A script error, or a graph error mapped back to its line, is underlined in the editor and shown in the status; the viewport keeps the last graph that worked. The right-hand panel shows the graph's header, its promoted parameters as sliders (overrides for the session; the default is in the script's `params`) and what the scene holds. Opening a library file opens its script if it has one, and otherwise the JSON converted with `toJs`; "Add to script" in the library inserts an `asset("id")` line. Save writes the `.js`; Export also writes the compiled graph JSON, OBJ and GLB.
 
-Keys: `Tab` add a node, `Delete`, `D` display, `O` output, `Enter` rename, arrows walk the wires, `F` frame, `L` tidy, `Ctrl+C/V/D`, `Ctrl+Z` and `Ctrl+Shift+Z`, `Space` play, `,` and `.` step, `/` search the library, `[` and `]` hide the side panels, `Ctrl+S` and `Ctrl+O` for files, `?` for the list. Below 860 pixels wide the panels become tabs under the viewport.
+In the graph tab data flows down, inputs on a node's top edge and its output on the bottom. The coloured edge is the node's category, the blue tab is the display flag (any node can be looked at; this is for the session and is not written to the script), the amber underline is the output. Cook times sit to the right of each node; an error turns its node red. Selecting a node shows its parameters and documentation and moves the editor to its line.
 
-URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a story, `?webgl` forces WebGL2, `?inline` runs the engine on the main thread, `?fresh` ignores the remembered session.
+**Render** path traces the current view as a still over the viewport. Its hook is `renderStill` in `src/main.ts` and the `pathTrace` capability in `src/engine/host.ts` (both marked `RENDER HOOK`): the button is hidden when the engine has no render call, and today it calls `Session.render`; a progressive path tracing API replaces the body of that hook.
 
-`web/test/smoke.mjs` drives the built app in headless Chromium with software GL: it waits for `pebble-flat` to cook and draw, edits a place parameter and a node parameter and checks the picture changes each time, checks an expression error lands on its node and undo clears it, adds a node by search, plays a story frame, loads the phone layout, and fails on any console error. Screenshots go to `web/test/out/`. Playwright must be installed already; the script does not install it.
+Keys: `Ctrl+Space` complete, `Ctrl+Z` and `Ctrl+Shift+Z` in the editor, `Ctrl+S` and `Ctrl+O` for files, `?` for the list; with the editor not focused, `Space` play, `,` and `.` step, `F` frame, `/` search the library. Below 860 pixels wide the viewport is on top and Code, Graph, Parameters and Library are tabs under it.
+
+URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a story, `?webgl` forces WebGL2, `?inline` runs the engine and scripts on the main thread, `?fresh` ignores the remembered session.
+
+`npm test` runs `web/test/parity.mjs` (see "Scripts") and then `web/test/smoke.mjs`, which drives the built app in headless Chromium with software GL: it waits for `pebble-flat` to open as code, cook and draw, checks the script's graph hash against the native one, moves a slider and edits a number in the code and checks the picture changes each time, checks completions for node names and parameters, checks a wrong parameter, a syntax error, an endless loop and a bad expression are each reported on their line while the viewport keeps its picture, looks at the graph tab and checks it refuses edits, renders a still, plays a story frame, opens a JSON asset as a script that makes the same graph, loads the phone layout, and fails on any console error. Screenshots go to `web/test/out/`. Playwright must be installed already; the script does not install it.
 
 ### Known limits
 
@@ -665,7 +758,7 @@ URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a
 - The sky table and tone curve are copies of `wurld-render`'s (`wurld-gpu` does not depend on it); they belong in `wurld-core` once, shared.
 - A cook cannot be interrupted or sliced: the worker keeps the interface live, but the viewport waits for the cook, and in `?inline` mode the page waits too. `wasm32` has four gigabytes at most; a place can cook natively and still be too large for a tab.
 - WebGPU has not been run in a browser here (headless Chromium offers none without a GPU); the same code is tested natively on Vulkan and in the browser on WebGL2.
-- The studio does not edit a graph's promoted parameter list, its header or its inputs; it does not draw thumbnails in the library, show routes, or look inside an asset node (open the asset instead). Story files are played, not edited. Wires are not type-checked while dragging; the cook says what is wrong.
+- The studio does not draw thumbnails in the library, show routes, or look inside an asset node (open the asset instead). Story files are played, not edited. A script opened from disk in the studio is one file: it can import `wurld` and the library's scripts, but not other files of your own. Completions come from the catalogue, not from a type checker, so they do not know the type of an arbitrary expression. The graph inspector still shows parameter fields, though it refuses changes.
 
 ## Pipeline
 
@@ -804,7 +897,11 @@ cargo run --release -p wurld-cli -- thumbs                                      
 cargo run --release -p wurld-cli -- film library/places/pebble-flat/morning.story.json --draft -o morning.mp4
 cargo run --release -p wurld-cli -- film library/places/pebble-flat/morning.story.json --shot rise --frames 240..264 --jobs 2
 cargo run --release -p wurld-render --features parallel --example gallery -- out/gallery all 64 # the renderer's test scenes
-cargo run -p wurld-cli -- new asset plant/fern
+cargo run -p wurld-cli -- new asset plant/fern                                                    # plant/fern.js and its compiled .json
+cargo run -p wurld-cli -- build                                                                 # compile every script in the library; --check fails if any is stale
+cargo run -p wurld-cli -- to-js library/assets/plant/english-oak.json -o /tmp/oak.js            # a graph as the script that makes it
+cargo run -p wurld-cli -- hash library/places/pebble-flat/place.js                              # the same number natively and in the browser
+cargo run -p wurld-cli -- script-api                                                            # regenerate wurld.js, wurld.d.ts and nodes.rs after changing nodes
 cargo run --release -p wurld-cli -- make tiny --dry-run                                           # a production: the plan and its cost
 cargo run --release -p wurld-cli -- make tiny && cargo run --release -p wurld-cli -- review tiny  # the film, then what QC found
 cargo test --release -p wurld-cli --test make                                                   # the tiny production through every stage (needs ffmpeg)

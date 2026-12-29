@@ -12,10 +12,14 @@ A **production** is a folder: `library/productions/<id>/` with
 | `production.json` | brief, format, look, titles, sound, deliverables, quality overrides |
 | `story.json` | beats and shots; a shot may use a `template` (see `wurld-story`) |
 | `overrides/<department>.json` | small patches by shot id: `camera`, `lighting`, `animation`, `fx`, `edit`, `sound` |
-| `places/`, `assets/`, `cameras/` | things only this film uses; they shadow the library |
+| `places/`, `assets/`, `cameras/` | things only this film uses; they shadow the library. Places and assets are scripts (`place.js`) with their compiled `.json` |
 
 Formats and every field: [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md), section "Pipeline".
-Start from `library/productions/tiny` (5 s to make) or `creek-walk` (three places, 24 s film).
+Start from `library/productions/tiny` (5 s to make; its place is `places/tiny-walk/place.js`) or `creek-walk` (three places, 24 s film).
+
+Places and assets are **code**: short JavaScript modules that build node graphs (`wurld-place`, `wurld-asset`).
+The story, the production file and the overrides are data and stay JSON. `wurld make` compiles every script
+to the `.json` beside it before it plans, so edit the `.js` and run make; commit both files.
 
 ## The loop
 
@@ -64,5 +68,5 @@ about 1 s a frame on 4 busy cores, a forest about 8 s. Keep forest shots short w
 ## Rules
 
 - Never judge a film from numbers alone: open the sheets.
-- Fix causes in the production's files, not in `renders/`.
+- Fix causes in the production's files, not in `renders/`; in a place or asset, fix the `.js`, never the `.json` beside it.
 - Sound is synthesised from the scenes (wind by weather, water by distance, rain, footsteps from the walk); `overrides/sound.json` adds cues. See "Pipeline" for the form.
