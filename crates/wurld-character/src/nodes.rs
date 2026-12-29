@@ -40,6 +40,7 @@ pub fn thin(spec: &mut CharacterSpec, quality: f32) {
     }
     if let Some(sweater) = &mut spec.sweater {
         share(&mut sweater.fuzz);
+        sweater.coarse |= q < 0.25;
     }
 }
 

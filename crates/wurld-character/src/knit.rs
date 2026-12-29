@@ -28,6 +28,8 @@ pub struct Sweater {
     pub stitches: usize,
     /// Loose fibres standing off the yarn.
     pub fuzz: usize,
+    /// Draws each yarn as one thick strand rather than three plies, for realtime and the distance.
+    pub coarse: bool,
 }
 
 impl Default for Sweater {
@@ -39,6 +41,7 @@ impl Default for Sweater {
             collar: 1.0,
             stitches: 120,
             fuzz: 130_000,
+            coarse: false,
         }
     }
 }
@@ -281,7 +284,8 @@ impl Sweater {
     /// The yarns, the loose fibres, and the dark lining that stops light between stitches.
     pub fn knit(&self, belly: f32) -> Knit {
         let panels = [self.yoke(belly), self.sleeve(1.0), self.sleeve(-1.0), self.collar()];
-        const SAMPLES: usize = 10;
+        // Samples to a stitch.
+        let samples = if self.coarse { 6 } else { 10 };
         let mut yarn = Strands::default();
         let mut colors = Vec::new();
         type Yarn = (Vec<Vec3>, Vec<Vec3>, Vec<f32>);
@@ -289,12 +293,12 @@ impl Sweater {
         let mut hang = Vec::new();
         for (which, panel) in panels.iter().enumerate() {
             let rows = par_map(panel.rows - 1, |j| {
-                let n = panel.cols * SAMPLES;
+                let n = panel.cols * samples;
                 let mut path = Vec::with_capacity(n + 1);
                 let (mut tint, mut size) = (Vec::with_capacity(n + 1), Vec::with_capacity(n + 1));
                 for s in 0..=n {
-                    let t = s as f32 / SAMPLES as f32;
-                    let i = (s / SAMPLES) % panel.cols;
+                    let t = s as f32 / samples as f32;
+                    let i = (s / samples) % panel.cols;
                     let f = t - t.floor();
                     let seed = (which * 40_000 + j * 300 + i) as u32;
                     let wide = (panel.at(i as f32 + 1.0, j as f32, 0.0) - panel.at(i as f32, j as f32, 0.0)).length();
@@ -329,14 +333,17 @@ impl Sweater {
                 frame = (frame - along * frame.dot(along)).normalize_or(along.any_orthonormal_vector());
                 turned[s] = (frame, along.cross(frame));
             }
-            for ply in 0..3 {
+            let plies = if self.coarse { 1 } else { 3 };
+            for ply in 0..plies {
                 let mut ids = Vec::with_capacity(n);
                 for s in 0..n {
-                    let a = s as f32 / SAMPLES as f32 * TAU * 1.35 + ply as f32 * TAU / 3.0;
+                    let a = s as f32 / samples as f32 * TAU * 1.35 + ply as f32 * TAU / 3.0;
                     let (u, v) = turned[s];
-                    ids.push(geo.add_point(path[s] + (u * cos(a) + v * sin(a)) * size[s] * 0.52));
+                    ids.push(geo.add_point(
+                        path[s] + (u * cos(a) + v * sin(a)) * size[s] * if self.coarse { 0.0 } else { 0.52 },
+                    ));
                     hang.push(HANGS[*which]);
-                    width.push(size[s] * 1.2);
+                    width.push(size[s] * if self.coarse { 2.1 } else { 1.2 });
                     colors.push(tint[s]);
                 }
                 geo.add_polyline(&ids);
