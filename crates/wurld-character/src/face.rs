@@ -12,17 +12,58 @@ use wurld_core::{Quat, Vec3};
 
 /// The channel names, in the order an [`Expression`] stores them.
 pub const CHANNELS: [&str; 52] = [
-    "browDownLeft", "browDownRight", "browInnerUp", "browOuterUpLeft", "browOuterUpRight",
-    "cheekPuff", "cheekSquintLeft", "cheekSquintRight",
-    "eyeBlinkLeft", "eyeBlinkRight", "eyeLookDownLeft", "eyeLookDownRight", "eyeLookInLeft", "eyeLookInRight",
-    "eyeLookOutLeft", "eyeLookOutRight", "eyeLookUpLeft", "eyeLookUpRight", "eyeSquintLeft", "eyeSquintRight",
-    "eyeWideLeft", "eyeWideRight",
-    "jawForward", "jawLeft", "jawOpen", "jawRight",
-    "mouthClose", "mouthDimpleLeft", "mouthDimpleRight", "mouthFrownLeft", "mouthFrownRight", "mouthFunnel",
-    "mouthLeft", "mouthLowerDownLeft", "mouthLowerDownRight", "mouthPressLeft", "mouthPressRight", "mouthPucker",
-    "mouthRight", "mouthRollLower", "mouthRollUpper", "mouthShrugLower", "mouthShrugUpper",
-    "mouthSmileLeft", "mouthSmileRight", "mouthStretchLeft", "mouthStretchRight",
-    "mouthUpperUpLeft", "mouthUpperUpRight", "noseSneerLeft", "noseSneerRight", "tongueOut",
+    "browDownLeft",
+    "browDownRight",
+    "browInnerUp",
+    "browOuterUpLeft",
+    "browOuterUpRight",
+    "cheekPuff",
+    "cheekSquintLeft",
+    "cheekSquintRight",
+    "eyeBlinkLeft",
+    "eyeBlinkRight",
+    "eyeLookDownLeft",
+    "eyeLookDownRight",
+    "eyeLookInLeft",
+    "eyeLookInRight",
+    "eyeLookOutLeft",
+    "eyeLookOutRight",
+    "eyeLookUpLeft",
+    "eyeLookUpRight",
+    "eyeSquintLeft",
+    "eyeSquintRight",
+    "eyeWideLeft",
+    "eyeWideRight",
+    "jawForward",
+    "jawLeft",
+    "jawOpen",
+    "jawRight",
+    "mouthClose",
+    "mouthDimpleLeft",
+    "mouthDimpleRight",
+    "mouthFrownLeft",
+    "mouthFrownRight",
+    "mouthFunnel",
+    "mouthLeft",
+    "mouthLowerDownLeft",
+    "mouthLowerDownRight",
+    "mouthPressLeft",
+    "mouthPressRight",
+    "mouthPucker",
+    "mouthRight",
+    "mouthRollLower",
+    "mouthRollUpper",
+    "mouthShrugLower",
+    "mouthShrugUpper",
+    "mouthSmileLeft",
+    "mouthSmileRight",
+    "mouthStretchLeft",
+    "mouthStretchRight",
+    "mouthUpperUpLeft",
+    "mouthUpperUpRight",
+    "noseSneerLeft",
+    "noseSneerRight",
+    "tongueOut",
 ];
 
 /// How far each channel is pushed, 0 to 1.
@@ -33,7 +74,9 @@ pub struct Expression {
 
 impl Default for Expression {
     fn default() -> Self {
-        Self { values: [0.0; CHANNELS.len()] }
+        Self {
+            values: [0.0; CHANNELS.len()],
+        }
     }
 }
 
@@ -81,14 +124,12 @@ impl Expression {
         ((v("Out") - v("In")) * side * 0.60, (v("Up") - v("Down")) * 0.45)
     }
 
-    /// Points both eyes, in radians.
-    pub fn look(&mut self, yaw: f32, pitch: f32) {
-        for (s, side) in [("Left", 1.0f32), ("Right", -1.0)] {
-            let out = yaw * side / 0.60;
-            self.set(&format!("eyeLookOut{s}"), out.max(0.0));
-            self.set(&format!("eyeLookIn{s}"), (-out).max(0.0));
-            self.set(&format!("eyeLookUp{s}"), (pitch / 0.45).max(0.0));
-            self.set(&format!("eyeLookDown{s}"), (-pitch / 0.45).max(0.0));
+    /// Points one eye, in radians.
+    pub fn look_one(&mut self, name: &str, side: f32, yaw: f32, pitch: f32) {
+        let out = (yaw * side / 0.60).clamp(-1.0, 1.0);
+        let up = (pitch / 0.45).clamp(-1.0, 1.0);
+        for (way, v) in [("Out", out), ("In", -out), ("Up", up), ("Down", -up)] {
+            self.set(&format!("eyeLook{way}{name}"), v.max(0.0));
         }
     }
 }
@@ -165,7 +206,11 @@ impl<'a> FaceRig<'a> {
             brow_inner: e.get("browInnerUp"),
             puff: e.get("cheekPuff"),
             jaw: Quat::from_rotation_x(e.get("jawOpen") * 0.42),
-            jaw_shift: Vec3::new((e.get("jawLeft") - e.get("jawRight")) * 0.7, 0.0, e.get("jawForward") * 0.7),
+            jaw_shift: Vec3::new(
+                (e.get("jawLeft") - e.get("jawRight")) * 0.7,
+                0.0,
+                e.get("jawForward") * 0.7,
+            ),
             close: e.get("mouthClose"),
             funnel: e.get("mouthFunnel"),
             pucker: e.get("mouthPucker"),
@@ -192,9 +237,13 @@ impl<'a> FaceRig<'a> {
         let soft = 0.02 + beyond * 0.95 + back * 0.5;
         let below = smoothstep(soft, -soft * 1.15, p.y - self.head.mouth_y(p.x) - beyond * 0.35);
         // The jaw ends at the neck and in front of the ears.
-        let neck = smoothstep(-s.chin_drop - 5.5, -s.chin_drop - 1.0, p.y + (p.z - 4.0).min(0.0) * 0.35);
+        let neck = smoothstep(
+            -s.chin_drop - 5.5,
+            -s.chin_drop - 1.0,
+            p.y + (p.z - 4.0).min(0.0) * 0.35,
+        );
         // Between the corners the lips part in an arc, so the corners stay joined.
-        let t = (p.x / (s.mouth_width * 1.02)).clamp(-1.0, 1.0);
+        let t = (p.x / (s.mouth_width * 0.96)).clamp(-1.0, 1.0);
         let arc = 0.5 * (1.0 - (1.0 - t * t).sqrt());
         let near = bell((p.y - self.head.mouth_y(p.x)) / 1.9) * bell((p.z - self.head.mouth_depth(p.x)).min(0.0) / 5.0);
         let held = below + near * arc * (1.0 - 2.0 * below);
@@ -230,8 +279,15 @@ impl<'a> FaceRig<'a> {
         let cheek = blob(m, Vec3::new(s.cheek_out + 0.6, -3.7, 7.4), Vec3::new(2.7, 2.1, 4.0));
         let raise = 0.75 * smile + 0.8 * mix(&|c| c.cheek);
         p += out * Vec3::new(0.30, 0.85, 0.42) * cheek * raise;
-        p += out * Vec3::new(0.9, 0.0, 0.55) * blob(m, Vec3::new(4.6, -s.mouth_drop + 0.8, 6.8), Vec3::splat(2.6)) * self.puff;
-        let wing = blob(m, h.nose + Vec3::new(s.nose_width + 0.2, 0.0, 0.3), Vec3::new(1.0, 1.0, 1.6));
+        p += out
+            * Vec3::new(0.9, 0.0, 0.55)
+            * blob(m, Vec3::new(4.6, -s.mouth_drop + 0.8, 6.8), Vec3::splat(2.6))
+            * self.puff;
+        let wing = blob(
+            m,
+            h.nose + Vec3::new(s.nose_width + 0.2, 0.0, 0.3),
+            Vec3::new(1.0, 1.0, 1.6),
+        );
         p += out * Vec3::new(0.12, 0.42, 0.0) * wing * (mix(&|c| c.sneer) + 0.25 * smile);
 
         p = self.lips(rest, p, m, out, &mix);
@@ -270,11 +326,15 @@ impl<'a> FaceRig<'a> {
             let drop = (h.mouth_z - self.hinge().z) * libm_sin(self.jaw);
             p.y += self.close * drop * reach * if upper { -0.45 } else { 0.55 };
         }
-        p.y += sign * open * 0.62 * reach * (1.0 - 0.75 * t * t).max(0.0);
+        p.y += sign * open * 0.62 * reach * (1.0 - t * t).max(0.0);
         p.z += open * 0.10 * reach;
 
         // Corners: smile, frown, stretch and dimple.
-        let rise = if t.abs() < 1.0 { t * t * (1.6 - 0.6 * t * t) } else { bell((m.x - w) / 1.9) };
+        let rise = if t.abs() < 1.0 {
+            t * t * (1.6 - 0.6 * t * t)
+        } else {
+            bell((m.x - w) / 1.9)
+        };
         let corner = rise * bell(y / 1.7) * bell((rest.z - depth).min(0.0) / 2.6);
         let (smile, frown) = (mix(&|c| c.smile), mix(&|c| c.frown));
         let (stretch, dimple) = (mix(&|c| c.stretch), mix(&|c| c.dimple));
@@ -298,6 +358,38 @@ impl<'a> FaceRig<'a> {
         p
     }
 
+    /// How far a lid margin turns about the eyeball, in radians.
+    fn lid_shift(&self, azimuth: f32, upper: bool, c: Side) -> f32 {
+        let (up, low) = self.head.lid_margins(azimuth);
+        let opening = up - low;
+        // The lids meet a little above the lower margin.
+        let meet = low + opening * 0.20;
+        let closed = c.blink.clamp(0.0, 1.0);
+        if upper {
+            let relax = 0.13 + 0.16 * c.squint - 0.12 * c.wide - 0.38 * c.look_up;
+            let resting = up - opening * relax.clamp(-0.06, 0.8);
+            resting + (meet - resting) * closed - up
+        } else {
+            let lift = (0.30 * c.squint + 0.22 * c.cheek + 0.16 * c.smile + 0.12 * c.look_up).clamp(-0.1, 0.7);
+            let resting = low + opening * lift;
+            resting + (meet - resting) * closed - low
+        }
+    }
+
+    /// Moves a point of an eyelash, which swings with the lid margin it grows from.
+    pub fn lash_point(&self, rest: Vec3, root_azimuth: f32, upper: bool) -> Vec3 {
+        let side = if rest.x >= 0.0 { 1.0 } else { -1.0 };
+        let e = self.head.around_eye(rest);
+        let shift = self.lid_shift(root_azimuth, upper, self.sides[usize::from(rest.x < 0.0)]);
+        self.head.from_eye(
+            EyePoint {
+                elevation: e.elevation + shift,
+                ..e
+            },
+            side,
+        )
+    }
+
     /// Slides the lids over the eyeball.
     fn lids(&self, rest: Vec3, mut p: Vec3, side: f32, c: Side) -> Vec3 {
         let h = self.head;
@@ -308,30 +400,29 @@ impl<'a> FaceRig<'a> {
         }
         let near = smoothstep(r + 1.6, r + 0.35, e.radius) * smoothstep(1.5, 1.1, e.azimuth.abs());
         let (up, low) = h.lid_margins(e.azimuth);
-        // Where the lids meet, a third of the way up from the lower margin.
-        let meet = low + (up - low) * 0.20;
-        let closed = c.blink.clamp(0.0, 1.0);
-        let opening = up - low;
-        let relax = 0.13 + 0.16 * c.squint - 0.12 * c.wide - 0.38 * c.look_up;
-        let (from, to) = if e.elevation > (up + low) * 0.5 {
-            let resting = up - opening * relax.clamp(-0.06, 0.8);
-            (up, resting + (meet - resting) * closed)
-        } else {
-            let lift = (0.30 * c.squint + 0.22 * c.cheek + 0.16 * c.smile + 0.12 * c.look_up).clamp(-0.1, 0.7);
-            let resting = low + opening * lift;
-            (low, resting + (meet - resting) * closed)
-        };
+        let upper = e.elevation > (up + low) * 0.5;
+        let from = if upper { up } else { low };
+        let shift = self.lid_shift(e.azimuth, upper, c);
         // The skin beyond the margin is dragged along less and less.
         let past = (e.elevation - from).abs();
-        let inside = if from == up { e.elevation < up } else { e.elevation > low };
+        let inside = if upper { e.elevation < up } else { e.elevation > low };
         let follow = if inside { 1.0 } else { smoothstep(0.75, 0.0, past) };
-        let moved = EyePoint { elevation: e.elevation + (to - from) * follow, ..e };
+        let moved = EyePoint {
+            elevation: e.elevation + shift * follow,
+            ..e
+        };
         p += (h.from_eye(moved, side) - h.from_eye(e, side)) * near;
         // Deformation elsewhere must not push the lid into the ball.
         let now = h.around_eye(p);
         let least = r * 1.012 + 0.02;
         if now.radius < least && e.radius >= r {
-            p = h.from_eye(EyePoint { radius: least.max(e.radius.min(r + 0.25)), ..now }, side);
+            p = h.from_eye(
+                EyePoint {
+                    radius: least.max(e.radius.min(r + 0.25)),
+                    ..now
+                },
+                side,
+            );
         }
         p
     }
@@ -371,7 +462,16 @@ mod tests {
         let gap = |e: &Expression| {
             let rig = FaceRig::new(&head, e);
             let (up, low) = head.lid_margins(0.1);
-            let at = |el: f32| rig.point(head.from_eye(EyePoint { azimuth: 0.1, elevation: el, radius: r }, 1.0));
+            let at = |el: f32| {
+                rig.point(head.from_eye(
+                    EyePoint {
+                        azimuth: 0.1,
+                        elevation: el,
+                        radius: r,
+                    },
+                    1.0,
+                ))
+            };
             (at(up + 0.01) - at(low - 0.01)).length()
         };
         let open = gap(&Expression::default());

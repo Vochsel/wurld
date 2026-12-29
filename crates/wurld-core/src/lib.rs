@@ -23,7 +23,7 @@ pub use field::{Field, HeightField};
 pub use geometry::{FlatInstance, FlatScene, GeoStats, Geometry, GeometryError, Instances, PrimKind};
 pub use hash::StableHasher;
 pub use image::Image;
-pub use material::{Material, Pattern, PatternSample, PatternSpace, Texture};
+pub use material::{Fibre, Material, Pattern, PatternSample, PatternSpace, Texture};
 pub use math::{Aabb, Mat4, Quat, Vec2, Vec3, Vec4};
 pub use mesh::TriMesh;
 pub use noise::{NoiseKind, NoiseSpec};

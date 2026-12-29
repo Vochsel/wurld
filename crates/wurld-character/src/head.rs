@@ -54,15 +54,15 @@ impl Default for FaceShape {
     /// A child of about nine.
     fn default() -> Self {
         Self {
-            skull: Vec3::new(9.5, 9.3, 10.4),
-            jaw: Vec3::new(6.7, 6.6, 7.3),
+            skull: Vec3::new(9.8, 9.3, 10.4),
+            jaw: Vec3::new(7.1, 6.7, 7.4),
             jaw_drop: 4.4,
             cheek: 3.6,
             cheek_out: 4.6,
             chin: 2.0,
             chin_drop: 9.6,
             eye_radius: 2.8,
-            eye_spacing: 3.95,
+            eye_spacing: 3.7,
             eye_height: 0.0,
             upper_lid: 36.0,
             lower_lid: 29.0,
@@ -125,7 +125,11 @@ impl Head {
         let s = head.shape.clone();
         let front = head.surface_z(s.eye_spacing, s.eye_height);
         head.eye = Vec3::new(s.eye_spacing, s.eye_height, front - s.eye_radius * 0.80);
-        head.nose = Vec3::new(0.0, s.eye_height - s.nose_length, head.surface_z(0.0, s.eye_height - s.nose_length));
+        head.nose = Vec3::new(
+            0.0,
+            s.eye_height - s.nose_length,
+            head.surface_z(0.0, s.eye_height - s.nose_length),
+        );
         let y = head.mouth_y(0.0);
         head.mouth_z = head.surface_z(0.0, y);
         let w = s.mouth_width;
@@ -144,6 +148,20 @@ impl Head {
         self.mouth_z - self.mouth_curve * x * x
     }
 
+    /// Distance to the bare head, without features. Hair is kept outside it.
+    pub fn scalp(&self, p: Vec3) -> f32 {
+        self.mass(p)
+    }
+
+    /// The front of the finished face at a height and a distance from the middle.
+    pub fn front(&self, x: f32, y: f32) -> Vec3 {
+        let mut z = 16.0;
+        for _ in 0..90 {
+            z -= self.skin(Vec3::new(x, y, z)) * 0.7;
+        }
+        Vec3::new(x, y, z)
+    }
+
     /// Finds the front of the bare face at a height and a distance from the middle.
     fn surface_z(&self, x: f32, y: f32) -> f32 {
         let mut z = 16.0;
@@ -159,14 +177,26 @@ impl Head {
         let m = Vec3::new((p.x * p.x + 0.02).sqrt(), p.y, p.z);
         let mut d = ellipsoid(p, Vec3::new(0.0, 4.2, -1.3), s.skull);
         d = smin(d, ellipsoid(p, Vec3::new(0.0, -s.jaw_drop, 1.6), s.jaw), 4.0);
-        d = smin(d, sphere(m, Vec3::new(s.cheek_out, -3.9, 4.5), s.cheek), 3.4);
+        d = smin(d, sphere(m, Vec3::new(s.cheek_out, -3.1, 4.75), s.cheek), 3.6);
         // A full brow, so the forehead runs into the nose without a frown.
         d = smin(d, ellipsoid(p, Vec3::new(0.0, 2.0, 5.2), Vec3::new(5.2, 2.6, 3.5)), 3.0);
         // The muzzle carries the lips clear of the cheeks.
-        d = smin(d, ellipsoid(p, Vec3::new(0.0, -s.mouth_drop + 0.3, 5.4), Vec3::new(3.4, 3.0, 3.75)), 3.2);
+        d = smin(
+            d,
+            ellipsoid(p, Vec3::new(0.0, -s.mouth_drop + 0.3, 5.4), Vec3::new(3.4, 3.0, 3.75)),
+            3.2,
+        );
         d = smin(d, sphere(p, self.chin, s.chin), 3.6);
         if s.age > 0.0 {
-            let ridge = chain(m, &[(Vec3::new(0.0, 2.9, 7.4), 0.9), (Vec3::new(4.0, 3.4, 6.5), 1.0), (Vec3::new(6.6, 2.2, 4.2), 0.7)], 1.0);
+            let ridge = chain(
+                m,
+                &[
+                    (Vec3::new(0.0, 2.9, 7.4), 0.9),
+                    (Vec3::new(4.0, 3.4, 6.5), 1.0),
+                    (Vec3::new(6.6, 2.2, 4.2), 0.7),
+                ],
+                1.0,
+            );
             d = smin(d, ridge + 0.5 * (1.0 - s.age), 1.6);
         }
         let n = s.neck;
@@ -188,7 +218,11 @@ impl Head {
         // The eye sockets face a little outwards.
         let q = Quat::from_rotation_y(-0.13) * q;
         let radius = q.length();
-        EyePoint { azimuth: atan2(q.x, q.z), elevation: libm_asin(q.y / radius.max(1e-6)), radius }
+        EyePoint {
+            azimuth: atan2(q.x, q.z),
+            elevation: libm_asin(q.y / radius.max(1e-6)),
+            radius,
+        }
     }
 
     /// Turns a bearing around the eye back into a point on the same side as `side`.
@@ -209,7 +243,10 @@ impl Head {
         // The upper lid peaks towards the nose, the lower one towards the ear.
         let up = pow((1.0 - pow((t + 0.12 * (1.0 - t * t)).abs(), 2.3)).max(0.0), 0.72);
         let low = pow((1.0 - pow((t - 0.14 * (1.0 - t * t)).abs(), 2.5)).max(0.0), 0.75);
-        (tilt + s.upper_lid.to_radians() * up, tilt - s.lower_lid.to_radians() * low)
+        (
+            tilt + s.upper_lid.to_radians() * up,
+            tilt - s.lower_lid.to_radians() * low,
+        )
     }
 
     /// Distance to the opening between the lids, in centimetres; negative inside it.
@@ -233,10 +270,18 @@ impl Head {
         let mut d = mass;
 
         // Eye sockets: a shallow hollow, with the lids wrapped round the ball in it.
-        let hollow = ellipsoid(m, self.eye + Vec3::new(0.5, 0.1, r * 1.05), Vec3::new(r * 1.15, r * 0.95, r * 0.35));
+        let hollow = ellipsoid(
+            m,
+            self.eye + Vec3::new(0.5, 0.1, r * 1.05),
+            Vec3::new(r * 1.15, r * 0.95, r * 0.35),
+        );
         d = smax(d, -hollow, 2.6);
         // The soft pad under the brow, which keeps the lid from standing proud.
-        let pad = ellipsoid(m, self.eye + Vec3::new(-0.5, r * 1.02, r * 0.30), Vec3::new(3.6, 1.7, 1.75));
+        let pad = ellipsoid(
+            m,
+            self.eye + Vec3::new(-0.4, r * 0.98, r * 0.14),
+            Vec3::new(3.5, 1.7, 1.7),
+        );
         d = smin(d, pad, 2.2);
         let (up, low) = self.lid_margins(e.azimuth);
         let mut lid = e.radius - (r + 0.22);
@@ -249,7 +294,13 @@ impl Head {
         // Nose: bridge, tip, wings and the lift between nostrils and lip.
         let n = self.nose;
         let tip = n + Vec3::new(0.0, 0.25, s.nose_tip * 0.62);
-        let bridge = cone(p, Vec3::new(0.0, s.eye_height + 1.4, self.eye.z + 0.9 + s.nose_bridge * 0.4), tip, 0.55, 0.62);
+        let bridge = cone(
+            p,
+            Vec3::new(0.0, s.eye_height + 1.4, self.eye.z + 0.9 + s.nose_bridge * 0.4),
+            tip,
+            0.55,
+            0.62,
+        );
         let mut nose = smin(bridge, sphere(p, tip, s.nose_tip), 1.2);
         let wing = n + Vec3::new(s.nose_width, -0.28, 0.25);
         nose = smin(nose, ellipsoid(m, wing, Vec3::new(0.62, 0.62, 0.85)), 0.55);
@@ -273,7 +324,16 @@ impl Head {
         if e.radius < r + 3.0 && e.azimuth.abs() < 1.5 {
             d = smax(d, -self.eye_opening(e), 0.12);
         }
-        d
+        // The pink corner by the nose.
+        let corner = self.from_eye(
+            EyePoint {
+                azimuth: -EYE_IN + 0.13,
+                elevation: -0.06,
+                radius: r + 0.02,
+            },
+            1.0,
+        );
+        smin(d, ellipsoid(m, corner, Vec3::new(0.26, 0.20, 0.16)), 0.12)
     }
 
     fn mouth(&self, p: Vec3, face: f32) -> f32 {
@@ -299,7 +359,10 @@ impl Head {
             let side = (1.0 - 0.94 * t * t).sqrt();
             let bow = 0.10 * bell((t - 0.22) / 0.20) - 0.02;
             let r = u * (0.25 + 0.75 * side);
-            (point(t * 0.98, r * 0.85 + 0.17 * side + bow * side, -0.26 * t * t + 0.02), r)
+            (
+                point(t * 0.98, r * 0.85 + 0.17 * side + bow * side, -0.26 * t * t + 0.02),
+                r,
+            )
         });
         let lower = lip(&|t| {
             let side = (1.0 - 0.95 * t * t).sqrt();
@@ -336,7 +399,11 @@ impl Head {
         let wide = 1.72 + 0.16 * q.y;
         let mut d = ellipsoid(q, Vec3::ZERO, Vec3::new(0.62, 2.9, wide.max(0.9)));
         // The bowl inside the rim, then the inner fold and the deep hollow by the canal.
-        d = smax(d, -ellipsoid(q, Vec3::new(0.62, 0.30, -0.12), Vec3::new(0.62, 2.12, 1.22)), 0.34);
+        d = smax(
+            d,
+            -ellipsoid(q, Vec3::new(0.62, 0.30, -0.12), Vec3::new(0.62, 2.12, 1.22)),
+            0.34,
+        );
         let fold = chain(
             q,
             &[
@@ -348,8 +415,16 @@ impl Head {
             0.3,
         );
         d = smin(d, fold, 0.3);
-        d = smax(d, -ellipsoid(q, Vec3::new(0.45, -0.30, -0.42), Vec3::new(0.75, 0.85, 0.62)), 0.3);
-        d = smin(d, ellipsoid(q, Vec3::new(0.30, -0.35, -1.12), Vec3::new(0.30, 0.42, 0.34)), 0.3);
+        d = smax(
+            d,
+            -ellipsoid(q, Vec3::new(0.45, -0.30, -0.42), Vec3::new(0.75, 0.85, 0.62)),
+            0.3,
+        );
+        d = smin(
+            d,
+            ellipsoid(q, Vec3::new(0.30, -0.35, -1.12), Vec3::new(0.30, 0.42, 0.34)),
+            0.3,
+        );
         d * s
     }
 
@@ -413,9 +488,9 @@ pub struct Complexion {
 impl Default for Complexion {
     fn default() -> Self {
         Self {
-            base: Vec3::new(0.71, 0.44, 0.31),
+            base: Vec3::new(0.80, 0.49, 0.35),
             flush: Vec3::new(0.74, 0.27, 0.19),
-            lips: Vec3::new(0.60, 0.25, 0.19),
+            lips: Vec3::new(0.66, 0.20, 0.17),
             freckles: 0.8,
             freckle_color: Vec3::new(0.40, 0.17, 0.085),
         }
@@ -434,21 +509,38 @@ impl Complexion {
         let mottle = 0.5 + 0.5 * perlin3(p * 0.55, 21);
         let e = head.around_eye(p);
         let lid = smoothstep(s.eye_radius + 1.1, s.eye_radius + 0.25, e.radius) * front;
-        let flush = (cheek * 0.62 + tip * 0.50 + ear * 0.55 + lid * 0.22 + 0.10 * mottle).min(0.9);
+        let flush = (0.10 + cheek * 0.62 + tip * 0.50 + ear * 0.55 + lid * 0.40 + 0.10 * mottle).min(0.9);
         let mut c = self.base.lerp(self.flush, flush);
         c *= 0.96 + 0.08 * (0.5 + 0.5 * perlin3(p * 3.0, 22));
 
         // Freckles gather over the nose and cheeks.
-        let bridge = bell((p.y + 2.4) / 2.3) * bell(p.x / 6.6) * front;
+        let clear = smoothstep(s.eye_radius + 0.5, s.eye_radius + 2.0, e.radius);
+        let bridge = bell((p.y + 3.0) / 2.0) * bell(p.x / 6.6) * front * clear;
         for (scale, seed, size) in [(1.9f32, 31u32, 0.20f32), (3.1, 32, 0.23)] {
             let d = worley3(p * scale + 0.35 * perlin3(p * 4.0, 34), seed);
             let gate = smoothstep(0.30, 0.55, bridge + 0.45 * perlin3(p * 0.9, 33));
-            c = c.lerp(self.freckle_color, smoothstep(size, size * 0.35, d) * gate * self.freckles * 0.62);
+            c = c.lerp(
+                self.freckle_color,
+                smoothstep(size, size * 0.35, d) * gate * self.freckles * 0.62,
+            );
         }
-        c = c.lerp(self.lips, head.lips(p) * 0.85);
+        c = c.lerp(self.lips, head.lips(p) * 0.95);
+        let corner = head.from_eye(
+            EyePoint {
+                azimuth: -EYE_IN + 0.13,
+                elevation: -0.06,
+                radius: s.eye_radius,
+            },
+            1.0,
+        );
+        c = c.lerp(
+            Vec3::new(0.72, 0.28, 0.24),
+            smoothstep(0.42, 0.22, (m - corner).length()),
+        );
         // The inside of the mouth is dark and red.
         let deep = smoothstep(head.mouth_depth(p.x) - 0.7, head.mouth_depth(p.x) - 1.8, p.z);
-        let bag = bell(((p - Vec3::new(0.0, -s.mouth_drop, head.mouth_z - 3.7)) / Vec3::new(3.6, 2.8, 3.6)).length_squared());
+        let bag =
+            bell(((p - Vec3::new(0.0, -s.mouth_drop, head.mouth_z - 3.7)) / Vec3::new(3.6, 2.8, 3.6)).length_squared());
         if p.y > -s.mouth_drop - 2.4 && p.y < -s.mouth_drop + 2.2 && m.x < 3.3 && p.z > 0.0 {
             c = c.lerp(Vec3::new(0.30, 0.055, 0.045), (deep * bag * 2.2).min(1.0));
         }

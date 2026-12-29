@@ -9,6 +9,9 @@
 //! - A pixel's samples depend only on `(seed, x, y, sample)`, never on thread
 //!   scheduling, so an image is bit-identical on every run and machine.
 
+pub mod fibre;
+pub mod skin;
+
 use wurld_core::{Camera, Image, Scene};
 
 #[derive(Clone, Debug, PartialEq)]

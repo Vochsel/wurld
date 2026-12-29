@@ -128,6 +128,35 @@ pub struct PatternSample {
     pub height: f32,
 }
 
+/// The light-scattering of a single fibre: hair, fur or eyelashes. It applies
+/// to polylines, which renderers draw as round curves of radius `pscale`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fibre {
+    /// Pigment, from 0 (white) to 1 (black).
+    pub melanin: f32,
+    /// Share of the pigment that is red.
+    pub redness: f32,
+    /// Roughness along the fibre, which spreads the highlight.
+    pub roughness: f32,
+    /// Roughness around the fibre: low is glassy, high is matt.
+    pub radial_roughness: f32,
+    /// Tilt of the cuticle scales, in degrees. It parts the two highlights.
+    pub tilt: f32,
+}
+
+impl Default for Fibre {
+    fn default() -> Self {
+        Self {
+            melanin: 0.6,
+            redness: 0.3,
+            roughness: 0.28,
+            radial_roughness: 0.35,
+            tilt: 2.0,
+        }
+    }
+}
+
 /// A principled surface. Colours are linear.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -144,6 +173,21 @@ pub struct Material {
     /// Fraction of diffuse light that passes through a thin surface, as in leaves.
     pub subsurface: f32,
     pub subsurface_color: Vec3,
+    /// How far light travels under the surface of a solid, per colour
+    /// channel, in metres. Skin is about `[0.004, 0.0015, 0.0008]`. Zero is an
+    /// opaque surface. This is separate from `subsurface`, which is for sheets.
+    pub scatter_radius: Vec3,
+    /// A clear layer on top, such as varnish, saliva or tears.
+    pub coat: f32,
+    pub coat_roughness: f32,
+    /// Soft light caught by the fuzz of cloth at grazing angles.
+    pub sheen: f32,
+    pub sheen_roughness: f32,
+    /// A thin clear shell: it reflects, and lets the rest of the light through
+    /// without bending it. For corneas, bubbles and window panes.
+    pub shell: bool,
+    /// Shades polylines as fibres. The colour then comes from the pigment.
+    pub fibre: Option<Fibre>,
     /// Coverage. Below 1 the surface is cut out stochastically.
     pub alpha: f32,
     pub double_sided: bool,
@@ -166,6 +210,13 @@ impl Default for Material {
             emission: Vec3::ZERO,
             subsurface: 0.0,
             subsurface_color: Vec3::ONE,
+            scatter_radius: Vec3::ZERO,
+            coat: 0.0,
+            coat_roughness: 0.05,
+            sheen: 0.0,
+            sheen_roughness: 0.5,
+            shell: false,
+            fibre: None,
             alpha: 1.0,
             double_sided: false,
             pattern: None,

@@ -103,13 +103,22 @@ impl EyeLook {
         let coarse = value3(p * 7.0 + Vec3::Z * t * 3.0, self.seed + 2);
         let mut iris = self.color * (0.45 + 1.0 * fine) * (0.7 + 0.6 * coarse);
         let ring = self.pupil + 0.17 + 0.13 * (coarse - 0.5);
-        iris = iris.lerp(self.inner_color * (0.55 + 0.9 * fine), smoothstep(ring + 0.16, ring - 0.06, t));
+        iris = iris.lerp(
+            self.inner_color * (0.55 + 0.9 * fine),
+            smoothstep(ring + 0.16, ring - 0.06, t),
+        );
         // The dark ring where the iris meets the white.
         iris *= 1.0 - 0.80 * smoothstep(0.76, 0.98, t);
-        let mut c = iris.lerp(Vec3::splat(0.002), smoothstep(self.pupil + 0.025, self.pupil - 0.025, t));
+        let mut c = iris.lerp(
+            Vec3::splat(0.002),
+            smoothstep(self.pupil + 0.025, self.pupil - 0.025, t),
+        );
         let mut sclera = white.lerp(Vec3::new(0.70, 0.36, 0.30), 0.30 * smoothstep(1.6, 2.7, t));
         let vein = pow(1.0 - perlin3(p * 5.0 + Vec3::Z * t * 1.4, self.seed + 3).abs(), 22.0);
-        sclera = sclera.lerp(Vec3::new(0.62, 0.17, 0.13), self.veins * 0.5 * vein * smoothstep(1.3, 2.3, t));
+        sclera = sclera.lerp(
+            Vec3::new(0.62, 0.17, 0.13),
+            self.veins * 0.5 * vein * smoothstep(1.3, 2.3, t),
+        );
         c = c.lerp(sclera, smoothstep(0.96, 1.07, t));
         c
     }

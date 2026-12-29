@@ -27,7 +27,11 @@ pub fn ellipsoid(p: Vec3, centre: Vec3, radii: Vec3) -> f32 {
     let q = p - centre;
     let k0 = (q / radii).length();
     let k1 = (q / (radii * radii)).length();
-    if k1 < 1e-6 { -radii.min_element() } else { k0 * (k0 - 1.0) / k1 }
+    if k1 < 1e-6 {
+        -radii.min_element()
+    } else {
+        k0 * (k0 - 1.0) / k1
+    }
 }
 
 /// A capsule whose radius runs from `ra` at `a` to `rb` at `b`.
@@ -39,7 +43,9 @@ pub fn cone(p: Vec3, a: Vec3, b: Vec3, ra: f32, rb: f32) -> f32 {
 
 /// A tube along a chain of points, each with a radius, with filleted joints.
 pub fn chain(p: Vec3, points: &[(Vec3, f32)], k: f32) -> f32 {
-    points.windows(2).fold(f32::MAX, |d, w| smin(d, cone(p, w[0].0, w[1].0, w[0].1, w[1].1), k))
+    points
+        .windows(2)
+        .fold(f32::MAX, |d, w| smin(d, cone(p, w[0].0, w[1].0, w[0].1, w[1].1), k))
 }
 
 /// A box with rounded edges.
@@ -191,7 +197,14 @@ pub fn mesh(f: &(impl Fn(Vec3) -> f32 + Sync), bounds: Aabb, cell: f32) -> Geome
         }
         positions = par_map(positions.len(), |i| {
             let (s, n) = sum[i];
-            settle(if n > 0.0 { positions[i].lerp(s / n, 0.5) } else { positions[i] }, 1)
+            settle(
+                if n > 0.0 {
+                    positions[i].lerp(s / n, 0.5)
+                } else {
+                    positions[i]
+                },
+                1,
+            )
         });
     }
     let normals = par_map(positions.len(), |i| gradient(f, positions[i], e).normalize_or(Vec3::Y));

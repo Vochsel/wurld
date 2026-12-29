@@ -16,3 +16,6 @@ wurld-graph.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rayon = { workspace = true, optional = true }
+
+[dev-dependencies]
+wurld-render.workspace = true
