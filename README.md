@@ -29,7 +29,7 @@ npm run dev        # needs Rust with the wasm32 target and wasm-bindgen 0.2.131
 | [/studio.html](http://localhost:5173/studio.html) | WURLD Studio: a code editor beside a live view |
 | [/viewer.html?world=fernwater](http://localhost:5173/viewer.html?world=fernwater) | The viewer: walk, fly along routes, change the hour and the weather. Press `?` for the keys. |
 
-`npm run build` writes the whole site to `web/dist` as static files that work from any folder. The [Pages workflow](.github/workflows/pages.yml) puts it on GitHub Pages. Run it by hand after switching Pages on in the repository settings.
+`npm run build` writes the whole site to `web/dist` as static files that work from any folder. [Vercel](vercel.json) deploys it from `main`: `scripts/vercel.sh` installs Rust there and builds the site. The [Pages workflow](.github/workflows/pages.yml) is there for GitHub Pages instead; run it by hand after switching Pages on in the repository settings.
 
 ## Use it on your computer
 
