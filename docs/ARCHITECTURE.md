@@ -772,6 +772,7 @@ Tests (`cargo test -p wurld-gpu`) render on any adapter; with no GPU they use Me
 | `setGraph(json)`, `updateGraph(json)`, `graphJson()` | Open a graph; replace it after an edit, keeping overrides and the cache |
 | `setParam(node, name, json)`, `setOverride(name, json)` | Edit one parameter of a node, or of the graph itself; `null` restores the default |
 | `check(frame, seed)` | Validate without cooking |
+| `groundMap(n, min_x, min_z, size_x, size_z)`, `routes(step)`, `subjects()` | For a viewer, from the last cook: the ground as three `n` by `n` grids (height; cover, positive for trees and negative for structures; water level or NaN) behind an 8-number header, over the whole scene or a window; every route sampled as poses; the bounds of every subject. `ground.rs` |
 | `cookOpen(frame, fps, seed, node)` | Cook the output, or any node: summary, type, per-node times, and what the scene holds (bounds, cameras, routes, counts) |
 | `loadStory(json)`, `storyFrame(time)`, `closeStory()` | A story's shots; cook the shot at a time and get its camera, captions and fade |
 | `toJs(json)`, `graphHash(json)`, `scriptMathNames()`, `scriptMath(op, a, b)` | Free functions for scripts: a graph as the script that makes it, a graph's hash, and the `libm` maths the script host installs |
@@ -809,7 +810,7 @@ cd web
 npm install
 npm run dev        # cargo (wasm32, release) + wasm-bindgen + library index, then Vite on :5173
 npm run build      # the same, then a type check and a static site in web/dist
-npm test           # script parity with native, then the smoke test against web/dist
+npm test           # script parity with native, then the studio, viewer and landing page tests against web/dist
 ```
 
 `scripts/build-wasm.mjs` builds the engine into `src/engine/pkg`; `scripts/build-library.mjs` copies `library/` into `public/library` and writes `index.json`: every asset, place and story with its header and parameters, and every data file with its size. The app fetches the index and the graph files at start and data files (a survey, a character) when a graph names their folder.
@@ -838,9 +839,54 @@ In the graph tab data flows down, inputs on a node's top edge and its output on 
 
 Keys: `Ctrl+Space` complete, `Ctrl+Z` and `Ctrl+Shift+Z` in the editor, `Ctrl+S` and `Ctrl+O` for files, `?` for the list; with the editor not focused, `Space` play, `,` and `.` step, `F` frame, `/` search the library. Below 860 pixels wide the viewport is on top and Code, Graph, Parameters and Library are tabs under it.
 
-URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a story, `?webgl` forces WebGL2, `?inline` runs the engine and scripts on the main thread, `?fresh` ignores the remembered session.
+The studio is `studio.html` (it was `index.html` before the landing page). URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a story, `?webgl` forces WebGL2, `?inline` runs the engine and scripts on the main thread, `?fresh` ignores the remembered session.
 
-`npm test` runs `web/test/parity.mjs` (see "Scripts") and then `web/test/smoke.mjs`, which drives the built app in headless Chromium with software GL: it waits for `pebble-flat` to open as code, cook and draw, checks the script's graph hash against the native one, moves a slider and edits a number in the code and checks the picture changes each time, checks completions for node names and parameters, checks a wrong parameter, a syntax error, an endless loop and a bad expression are each reported on their line while the viewport keeps its picture, looks at the graph tab and checks it refuses edits, renders a still, plays a story frame, opens a JSON asset as a script that makes the same graph, loads the phone layout, and fails on any console error. Screenshots go to `web/test/out/`. Playwright must be installed already; the script does not install it.
+`npm test` runs `web/test/parity.mjs` (see "Scripts"), `web/test/smoke.mjs`, `web/test/viewer.mjs` and `web/test/landing.mjs`. The smoke test drives the built studio in headless Chromium with software GL: it waits for `pebble-flat` to open as code, cook and draw, checks the script's graph hash against the native one, moves a slider and edits a number in the code and checks the picture changes each time, checks completions for node names and parameters, checks a wrong parameter, a syntax error, an endless loop and a bad expression are each reported on their line while the viewport keeps its picture, looks at the graph tab and checks it refuses edits, renders a still, plays a story frame, opens a JSON asset as a script that makes the same graph, loads the phone layout, and fails on any console error. Screenshots go to `web/test/out/`. Playwright must be installed already; the script does not install it.
+
+### The site and the landing page (`web/index.html`)
+
+`web/` builds three pages into `web/dist`: `index.html` (the landing page), `studio.html` (WURLD Studio) and `viewer.html`. Every URL is relative and Vite's `base` is `./`, so the site is plain static files that work from a sub-path such as `/wurld/`. `.github/workflows/pages.yml` builds it with a pinned toolchain and wasm-bindgen and deploys it to GitHub Pages; it runs by hand only (`workflow_dispatch`).
+
+The landing page's picture is the engine running. `web/src/landing/main.ts` opens `library/places/landing-oak/place.json` (one `plant/english-oak` at `lod` 2 in an 84 m `ground_cover` meadow at `lod` 3, both through `wind`) on the same engine worker as the studio, and shows lines of `place.js` with the defaults of its four parameters (`age`, `seed`, `hour`, `wind`) as number fields; a change is a `setOverride` and a cook. The wind is a function of time, so the page cooks once a frame: the cache keeps the grown tree and only the two `wind` nodes run again.
+
+- `public/landing/oak-poster.webp` is a path-traced still of the same script and camera (`public/landing/LICENCE.md` has the command). It shows at once and the canvas fades in over it on the first frame. The stage is wider than the page and runs off its right edge, which puts the tree right of the words; poster and canvas share that box, and the live lens is narrowed when the box is wider than 16 by 9, so the two line up at any size.
+- Drag or the arrow keys orbit; the wheel and vertical swipes are left to the page (`touch-action: pan-y pinch-zoom`). With reduced motion there is no sway and no wind clock: one cook, then one for each change. Off screen or in a hidden tab the page stops cooking.
+- With neither WebGPU nor WebGL 2 (`?nogl` pretends) the poster stays and the status line says why.
+- **Path trace this view** shows only when the engine has `Session.render`; it traces 512 pixels wide at 8 samples on the CPU in the worker, which blocks the live view until it is done. It does not use `createPathTrace` yet, so it is not progressive and never uses the GPU.
+- `window.wurldLanding` holds what the test reads: `live`, `error`, `cooks`, `firstFrameMs`, `cookMs`, `stats`, `values`, `paused`, `traced`, `snapshot()`.
+
+`web/test/landing.mjs` (part of `npm test`) serves `dist` under `/wurld/` to headless Chromium at 1440 by 900 and 390 by 844 and checks the poster, the fade to live, the triangle count, that the wind, `age`, `hour`, a drag and the arrow keys each change the picture, that the wheel scrolls the page, the path trace, the pause off screen, reduced motion, the message without WebGL, that `studio.html` opens, sideways scroll and console errors. `--shots <dir>` chooses where its pictures go.
+
+### The viewer (`web/viewer.html`)
+
+A place full screen, to visit and not to edit: the controls of the previous Three.js viewer (`legacy/`) on the realtime renderer. `viewer.html?world=<place id>`; the studio's **View** button opens the place it has open, and the viewer's Places panel links back (`studio.html?open=<id>`) and to the landing page (`./`). Every URL in the site is relative, so it runs from a sub-path such as `/wurld/`. The code is `web/src/viewer/` (`main.ts` the app, `nav.ts` the camera, `ground.ts` walking and picking, `map.ts`, `ui.ts`, `sound.ts`, `globe.ts`, `viewer.css`), plain TypeScript on the same engine worker as the studio.
+
+How it stays cheap: the place is cooked once. The clock and weather are graph parameters (`hour`, `day`, `weather`; the date is the `sky` node's) set with `setOverride` or `setParam`, and the evaluator's cache then recooks only the `scene_*` nodes: about 13 ms for a new hour in Fernwater. Walking, picking, the map and the water sound read `groundMap` grids (256 cells over the place and 640 over its centre), not the meshes. Glides and flights follow the real clock, so a slow frame rate does not slow them.
+
+Parity with the previous viewer:
+
+| Feature | State |
+| --- | --- |
+| Orbit, zoom, pan, pinch and two-finger pan; `WASD`, `QE`, arrows, `Shift` to go faster | Done |
+| Walk (`T`): eye height 1.68 m over the ground and over water, kept out of the ground | Done |
+| Double-click, or click the map, to go there | Done |
+| Named views (the scene's cameras) with smooth moves and number keys; `R` and `Escape` return | Done; a glide, not a dissolve |
+| Flights along the scene's routes: timeline to scrub, pause (`Space`), take control, rejoin | Done; a place with no route gets a "Look around" orbit |
+| Follow a subject | Partly: places with a `subject` (Tiny Walk); moving subjects are recooked live only where a cook takes under 4 s |
+| Clock, date and weather | Done for the parameters a place promotes; the weather choices are the new sky's (no "passing showers") |
+| Map drawn from the scene, with views, routes and where you are | Done |
+| Place chooser; seed and "New landscape" | Done |
+| Share link (`world, view, hour, day, weather, seed, quality, ratio, fstop, still, fly, at, people`) | Done; `fstop` and `people` are kept in the link but nothing reads them yet (no depth of field in realtime, no place with a `people` parameter) |
+| Tap water to ripple and hear it | Partly: a ring drawn by the page and the splash sound; the water itself ripples once the viewport has `addRipple(x, z)` (looked for at start) |
+| Sound: the previous viewer's loops mixed by where you are (water, trees, rain, hour), footsteps; `M` | Done; `scripts/build-media.mjs` makes MP3s from `legacy/sound` at build time (needs ffmpeg; without it the viewer is silent) |
+| `H` hides the interface, `F` full screen, `?` the keys | Done |
+| Touch layout; reduced motion (cuts, no drift) | Done |
+| Quality smooth, auto, high with adaptive resolution | Done by the canvas's size; the viewport's own render scale is used when it has `setRenderScale` |
+| Loading screen with progress; a clear message without WebGPU or WebGL 2 | Done; the bar creeps during a cook, which reports no progress |
+| The Earth as intro and outro | Partly: a lazily loaded globe for places from a survey (Teven, Warren View), simpler than the old one (no atmosphere scattering or night lights) |
+| Golf: holes and tees, following a ball, stroke sounds | Missing: the new library has no course |
+
+Credits and licences of the sounds and Earth pictures are in `web/public/credits.html`, carried over from `legacy/`. `web/test/viewer.mjs` (part of `npm test`) drives the built viewer from a sub-path in headless Chromium, desktop and phone, with one check or more for each row above, and writes pictures to `web/test/out/viewer-*.png`; `--quick` uses the small places only.
 
 ### Known limits
 
@@ -973,7 +1019,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 cargo build --target wasm32-unknown-unknown -p wurld-web
 node tools/check-wasm.mjs                      # wasm results equal native results
-(cd web && npm install && npm run build && npm test)                                              # the studio, and its smoke test
+(cd web && npm install && npm run build && npm test)      # the site (landing page, studio, viewer) and its browser tests
 
 cargo run -p wurld-cli -- cook library/places/pebble-flat/place.json
 cargo run -p wurld-cli -- cook library/places/pebble-flat/place.json --set stones=100000 --frame 24

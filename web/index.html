@@ -1,14 +1,138 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-GB">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#15171a" />
-    <title>WURLD Studio</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2315171a'/%3E%3Cpath d='M3 5l2.2 7L8 6l2.8 6L13 5' fill='none' stroke='%23e9a23b' stroke-width='1.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#3f6ea8" />
+    <meta name="description" content="WURLD is a Rust and WebAssembly engine that makes 3D places, trees, characters and films from short scripts. The picture at the top of this page is the engine running." />
+    <title>WURLD: places, trees and films from code</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f4f7e4' stroke-width='1.4'%3E%3Crect width='24' height='24' rx='5' fill='%23152721' stroke='none'/%3E%3Cg transform='rotate(-24 12 12)'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Cellipse cx='12' cy='12' rx='3.8' ry='8'/%3E%3Cellipse cx='12' cy='12' rx='8' ry='2.9'/%3E%3C/g%3E%3C/svg%3E" />
+    <link rel="preload" as="image" href="landing/oak-poster.webp" />
+    <link rel="stylesheet" href="/src/landing/landing.css" />
   </head>
   <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
+    <a class="skip" href="#what">Skip the live picture</a>
+    <header class="hero" id="hero">
+      <div class="stage" id="stage">
+        <img class="poster" id="poster" src="landing/oak-poster.webp" width="1600" height="900" alt="An English oak standing alone in a meadow under a clear morning sky." />
+        <canvas id="live" tabindex="0" aria-label="The same oak, drawn live. Drag sideways or use the left and right arrow keys to walk round it."></canvas>
+        <canvas id="traced" hidden aria-hidden="true"></canvas>
+      </div>
+      <nav class="top" aria-label="Site">
+        <a class="word" href="./" aria-current="page">WURLD</a>
+        <ul>
+          <li><a href="studio.html">Studio</a></li>
+          <li><a href="viewer.html">Viewer</a></li>
+          <li><a href="https://github.com/Vochsel/wurld/blob/main/docs/ARCHITECTURE.md">Docs</a></li>
+          <li><a href="https://github.com/Vochsel/wurld">GitHub</a></li>
+        </ul>
+      </nav>
+      <div class="lede">
+        <h1>A world, written as&nbsp;code.</h1>
+        <p>WURLD is a Rust and WebAssembly engine that makes places, trees, characters and whole films from short scripts. This oak is not a video. The engine is running in this page, and the script below is what it runs.</p>
+      </div>
+      <section class="script" aria-labelledby="script-name">
+        <p class="file" id="script-name"><span>library/places/landing-oak/place.js</span> <a href="studio.html?open=landing-oak">Open in the studio</a></p>
+        <pre class="code" id="code" aria-live="off"><code>// The script is loading.</code></pre>
+        <p class="hint">Change a number. The tree is grown again from the first year.</p>
+        <p class="status" id="status" role="status">A path-traced still of the same script. The live view is starting.</p>
+        <p class="actions">
+          <button type="button" id="trace" hidden>Path trace this view</button>
+          <button type="button" id="reset" hidden>Reset</button>
+        </p>
+      </section>
+    </header>
+
+    <main>
+      <section class="band" id="what" aria-labelledby="what-h">
+        <div class="intro">
+          <h2 id="what-h">What it makes</h2>
+          <p>Everything here was made by scripts in the library and drawn by the engine's own renderers.</p>
+        </div>
+        <div class="stills">
+          <figure class="s-a"><a href="viewer.html?world=fernwater"><img loading="lazy" src="landing/fernwater.webp" width="960" height="540" alt="A stony creek running between a grassy bank and rainforest." /></a><figcaption><b>Fernwater.</b> A creek invented from a seed: terrain, water, stones and forest. <a href="viewer.html?world=fernwater">Visit it</a></figcaption></figure>
+          <figure class="s-b"><img loading="lazy" src="landing/oak-crown.webp" width="800" height="800" alt="The crown of an oak against the sky, seen from below." /><figcaption><b>A grown oak.</b> Simulated year by year: light, vigour, shedding and sag.</figcaption></figure>
+          <figure class="s-c"><img loading="lazy" src="landing/teddys.webp" width="960" height="540" alt="A bar interior with brick walls, timber tables and green stools." /><figcaption><b>An interior.</b> Walls, joinery, furniture and lamps, all from parts.</figcaption></figure>
+          <figure class="s-d"><a href="viewer.html?world=the-cast"><img loading="lazy" src="landing/cast.webp" width="1280" height="720" alt="Six stylised characters standing in a row and waving." /></a><figcaption><b>The cast.</b> Characters with hair, fur and knitwear made of strands. <a href="viewer.html?world=the-cast">Meet them</a></figcaption></figure>
+          <figure class="s-e"><a href="viewer.html?world=warrenview"><img loading="lazy" src="landing/warrenview.webp" width="960" height="540" alt="A two-storey corner hotel at dusk with a red car passing." /></a><figcaption><b>Warren View.</b> A real street corner rebuilt from survey and map data. <a href="viewer.html?world=warrenview">Visit it</a></figcaption></figure>
+          <figure class="s-f"><a href="viewer.html?world=redwall"><img loading="lazy" src="landing/redwall.webp" width="960" height="540" alt="A desert canyon with banded red cliffs and a sandy floor." /></a><figcaption><b>Redwall.</b> A canyon of banded rock over a sand floor. <a href="viewer.html?world=redwall">Visit it</a></figcaption></figure>
+        </div>
+      </section>
+
+      <section class="band film" id="film" aria-labelledby="film-h">
+        <div class="intro">
+          <h2 id="film-h">How a film is made</h2>
+          <p>A production is a folder of small text files. One command takes it to a finished film with sound, then checks its own work.</p>
+        </div>
+        <ol class="steps">
+          <li><h3>Brief</h3><p><code>production.json</code> holds the brief, the format, the look and what to deliver.</p></li>
+          <li><h3>Story</h3><p><code>story.json</code> lists beats and shots: place, timing, camera, captions. Templates such as <i>establishing</i>, <i>reveal</i> and <i>follow</i> do the framing.</p></li>
+          <li><h3>Shots</h3><p>Each shot cooks its place at its own hour and weather, with walkers, wind and effects. Departments adjust shots through small override files.</p></li>
+          <li><h3>Render</h3><p>Frames are path traced on the CPU or the GPU, graded and cut. Stages are cached by hash, so an edit renders only what it touches.</p></li>
+          <li><h3>Sound</h3><p>Procedural sound is laid under the cut and mixed to a loudness target.</p></li>
+        </ol>
+        <pre class="shell" tabindex="0"><code>wurld make tiny      <span># every stage of a small film, in about five seconds</span>
+wurld review tiny    <span># framing, feet on the ground, continuity, pacing</span></code></pre>
+      </section>
+
+      <section class="band" id="state" aria-labelledby="state-h">
+        <div class="intro">
+          <h2 id="state-h">Where it is going, and where it is</h2>
+          <p>The aim is a fully automated pipeline for film, animation and visual effects. It is procedural and code first, so every result has a source that can be read and changed. It is deterministic: the same graph, seed and frame give the same bits on every machine. It runs on the CPU or the GPU, natively or in a browser.</p>
+        </div>
+        <div class="ledger">
+          <div>
+            <h3>Works today</h3>
+            <ul>
+              <li>Places and assets as scripts that compile to node graphs, with a cache that recooks only what changed.</li>
+              <li>Trees grown from thirteen species presets, with a rig that bends them limb by limb in the wind.</li>
+              <li>A CPU path tracer as the reference, a GPU path tracer, and a realtime renderer on WebGPU and WebGL&nbsp;2.</li>
+              <li>The studio: a code editor beside a live viewport, in the browser. The viewer: a place to walk round.</li>
+              <li><code>wurld make</code>: story, layout, animation, effects, lighting, render, grade, edit, sound and checks.</li>
+            </ul>
+          </div>
+          <div>
+            <h3>Not yet</h3>
+            <ul>
+              <li>The story is still written by a person or an agent. The pipeline starts from it.</li>
+              <li>The realtime renderer draws no volumes, depth of field, motion blur or image textures, and has no hierarchical level of detail.</li>
+              <li>WebGPU in a browser is untested on real hardware here. The tests cover WebGL&nbsp;2 and the CPU path tracer.</li>
+              <li>No cloth on characters and no fluid surface simulation.</li>
+              <li>GLB export carries no skins, animation or textures.</li>
+              <li>A cook cannot be interrupted, and a browser tab has four gigabytes at most.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="band start" id="start" aria-labelledby="start-h">
+        <div class="intro">
+          <h2 id="start-h">Start</h2>
+          <p>It needs Rust. The film pipeline also needs ffmpeg, and the studio needs Node.</p>
+        </div>
+        <pre class="shell" tabindex="0"><code>git clone https://github.com/Vochsel/wurld &amp;&amp; cd wurld
+cargo build --release -p wurld-cli            <span># target/release/wurld</span>
+
+wurld new place quarry                        <span># library/places/quarry/place.js</span>
+wurld check  library/places/quarry/place.js   <span># errors with their line</span>
+wurld render library/places/quarry/place.js -o quarry.png --size 320x180 --samples 8
+wurld make tiny &amp;&amp; wurld review tiny          <span># a whole film</span>
+
+cd web &amp;&amp; npm install &amp;&amp; npm run dev          <span># the site, on :5173</span></code></pre>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <a class="word" href="./">WURLD</a>
+      <ul>
+        <li><a href="studio.html">Studio</a></li>
+        <li><a href="viewer.html">Viewer</a></li>
+        <li><a href="https://github.com/Vochsel/wurld">Repository</a></li>
+        <li><a href="https://github.com/Vochsel/wurld/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
+        <li><a href="credits.html">Credits</a></li>
+      </ul>
+      <p>The oak, its meadow and the pictures on this page are made with WURLD and released under CC0&nbsp;1.0.</p>
+    </footer>
+    <script type="module" src="/src/landing/main.ts"></script>
   </body>
 </html>

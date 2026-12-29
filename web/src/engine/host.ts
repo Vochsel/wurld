@@ -28,9 +28,21 @@ export type Request =
   | { op: 'exportGlb' }
   | { op: 'toJs'; json: string }
   | { op: 'graphHash'; json: string }
+  | { op: 'param'; node: string; name: string; value: string }
+  | { op: 'ground'; n: number; window?: [number, number, number, number] }
+  | { op: 'routes'; step: number }
+  | { op: 'subjects' }
+  | { op: 'ripple'; x: number; z: number; strength: number }
+  | { op: 'renderScale'; scale: number }
   | { op: 'pathTrace'; width: number; height: number; samples: number; camera: Camera; time: number }
 
 export type HostEvent = { event: 'stats'; stats: string; ms: number } | { event: 'renderError'; message: string }
+
+/** Calls a renderer may or may not have yet; each is looked for before use. */
+interface Optional {
+  addRipple?: (x: number, z: number, strength?: number) => void
+  setRenderScale?: (scale: number) => void
+}
 
 const now = () => performance.now()
 
@@ -76,6 +88,9 @@ export class EngineHost {
           // When wurld-web gains its path tracing API, test for it here and
           // call it in the `pathTrace` case below; nothing else needs to change.
           pathTrace: typeof (Session.prototype as { render?: unknown }).render === 'function',
+          // Optional calls of the renderer, used by the viewer where they exist.
+          ripple: typeof (viewport as unknown as Optional).addRipple === 'function',
+          renderScale: typeof (viewport as unknown as Optional).setRenderScale === 'function',
         }
       }
       case 'assets':
@@ -151,6 +166,30 @@ export class EngineHost {
         this.viewport?.setShadows(request.on)
         this.touch()
         return null
+      case 'param':
+        this.need().setParam(request.node, request.name, request.value)
+        return null
+      case 'ground':
+        return this.need().groundMap(request.n, ...(request.window ?? [0, 0, 0, 0]))
+      case 'routes':
+        return JSON.parse(this.need().routes(request.step))
+      case 'subjects':
+        return JSON.parse(this.need().subjects())
+      case 'ripple': {
+        const viewport = this.viewport as unknown as Optional | null
+        if (!viewport?.addRipple) return false
+        // The renderer may take a strength; a call with two numbers is the least it takes.
+        viewport.addRipple(request.x, request.z, request.strength)
+        this.touch()
+        return true
+      }
+      case 'renderScale': {
+        const viewport = this.viewport as unknown as Optional | null
+        if (!viewport?.setRenderScale) return false
+        viewport.setRenderScale(request.scale)
+        this.touch()
+        return true
+      }
       case 'exportObj':
         return this.need().exportObj()
       case 'exportGlb':

@@ -103,6 +103,14 @@ const tabs = h('nav.tabs', { 'aria-label': 'Panels' }, Object.entries(TABS).map(
   h('button', { dataset: { tab }, title: hint, onclick: () => setTab(tab) }, label),
 ))
 
+/** The viewer shows library places full screen: the one that is open, if it is one. */
+function openViewer() {
+  const id = store.doc.meta?.id
+  const place = store.library.places.find((p) => p.id === id)
+  if (!place) return toast('The viewer shows places from the library. Open one, or save this as a place there.')
+  location.href = `viewer.html?world=${encodeURIComponent(place.id)}`
+}
+
 // RENDER HOOK. The button is hidden until the engine says it can path trace
 // (`engine.info.pathTrace`, set in engine/host.ts). `renderStill` below is
 // what it runs; point it at the new path tracing API when wurld-web has it.
@@ -124,6 +132,7 @@ app.append(
       action('Save', 'Save the script', () => save(), 'Ctrl+S'),
       exportButton,
       renderButton,
+      action('View', 'Open this place full screen in the viewer (the library\'s copy of it)', () => openViewer()),
     ]),
     h('span.spacer'),
     cookStatus,
