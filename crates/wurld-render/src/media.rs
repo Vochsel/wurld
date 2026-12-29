@@ -219,6 +219,8 @@ pub struct CloudSeen {
     pub sun: f32,
     /// The layer's light, as a multiple of the sky's mean radiance.
     pub ambient: f32,
+    /// More of the layer's light, as a multiple of the radiance of the sky overhead.
+    pub above: f32,
     /// The mean distance of that light, in metres.
     pub distance: f32,
 }
@@ -280,9 +282,10 @@ impl CloudLayer {
                     * fbm(Vec3::new(p.x, 0.0, p.z) / spread, 4, 2.1, 0.5, |q, o| {
                         perlin3(q, seed + o)
                     });
-            // Clouds thin out before the grid ends, so its edge never shows.
-            let edge = (1.0 - (flat - middle).length() / CLOUD_REACH).clamp(0.0, 0.12) / 0.12;
-            let amount = ((shape - threshold) / 0.05).clamp(0.0, 1.0) * edge;
+            // Clouds grow fewer and smaller before the grid ends, so its edge never shows.
+            // (Making them thinner instead would leave a ring of flat veil: a line in the sky.)
+            let edge = (1.0 - (flat - middle).length() / CLOUD_REACH).clamp(0.0, 0.25) / 0.25;
+            let amount = ((shape - threshold - 0.5 * (1.0 - edge)) / 0.05).clamp(0.0, 1.0);
             if amount <= 0.0 {
                 return;
             }
@@ -450,12 +453,14 @@ impl CloudLayer {
     }
 
     /// Light leaving a point in a cloud towards the eye, as multiples of the sun's irradiance
-    /// and of the sky's mean radiance. `cos_sun` is between the view ray and the sun.
+    /// and of the sky's mean radiance, and the share of that sky light that comes from
+    /// straight above (the tops of clouds are lit by the blue overhead, their sides and bases
+    /// by the whole sky and the ground). `cos_sun` is between the view ray and the sun.
     ///
     /// Sunlight scatters hundreds of times in a cloud. Rather than follow it, this sums a few
     /// "octaves" of single scattering, each standing for a higher order: dimmer, less shadowed
     /// and less directional than the one before (Wrenninge, Kulla and Fajardo 2013).
-    pub fn glow(&self, p: Vec3, cos_sun: f32) -> (f32, f32) {
+    pub fn glow(&self, p: Vec3, cos_sun: f32) -> (f32, f32, f32) {
         let depth = self.sun_depth(p);
         let (mut energy, mut shadow, mut spread) = (1.0f32, 1.0f32, 1.0f32);
         let mut sun = 0.0;
@@ -463,15 +468,15 @@ impl CloudLayer {
             // Droplets throw most light forwards (the silver lining) and a little straight back.
             let phase = 0.82 * phase_hg(cos_sun, 0.8 * spread) + 0.18 * phase_hg(cos_sun, -0.3 * spread);
             sun += energy * exp(-depth * shadow) * phase;
-            energy *= 0.72;
-            shadow *= 0.4;
+            energy *= 0.64;
+            shadow *= 0.42;
             spread *= 0.5;
         }
         // Sky light soaks in from the top and sides; the base sees the darker ground, and the
         // heart of a thick cloud sees little of either.
         let h = ((p.y - self.base) / (self.top - self.base)).clamp(0.0, 1.0);
         let buried = exp(-depth * 0.06);
-        (sun, (0.3 + 0.7 * h) * (0.45 + 0.55 * buried))
+        (sun, (0.3 + 0.7 * h) * (0.45 + 0.55 * buried), h * h)
     }
 
     /// Whether a point is under the layer, where the shadow map answers for the sun.
@@ -562,6 +567,7 @@ impl CloudLayer {
             through: 1.0,
             sun: 0.0,
             ambient: 0.0,
+            above: 0.0,
             distance: 0.0,
         };
         let Some((t0, t1)) = self.span(o, d, t_max) else {
@@ -582,10 +588,11 @@ impl CloudLayer {
                 continue;
             }
             let stays = exp(-density * self.sigma * step);
-            let (sun, ambient) = self.glow(p, cos_sun);
+            let (sun, ambient, above) = self.glow(p, cos_sun);
             let share = seen.through * (1.0 - stays);
             seen.sun += share * sun;
-            seen.ambient += share * ambient;
+            seen.ambient += share * ambient * (1.0 - 0.6 * above);
+            seen.above += share * ambient * 0.6 * above;
             seen.distance += share * t;
             weight += share;
             seen.through *= stays;

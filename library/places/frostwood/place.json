@@ -51,6 +51,22 @@
       "inputs": {"in": "flat"},
       "params": {"kind": "fbm", "amplitude": 70, "frequency": 0.0019, "octaves": 5, "seed": "=ch(\"../seed\")"}
     },
+    "load": {
+      "type": "copy_to_points",
+      "inputs": {"geometry": "load_blob", "points": "load_kept"},
+      "params": {"random_yaw": true},
+      "note": "Snow lying along the top of every bough."
+    },
+    "load_ball": {"type": "sphere", "params": {"radius": 0.5}},
+    "load_blob": {"type": "material_assign", "inputs": {"in": "load_shape", "material": "snow"}},
+    "load_kept": {"type": "scatter_thin", "inputs": {"points": "load_sizes"}, "params": {"keep": 1, "attribute": "w", "seed": 2}},
+    "load_shape": {"type": "transform", "inputs": {"in": "load_ball"}, "params": {"scale": [1.0, 0.26, 0.8], "translate": [0, 0.06, 0]}},
+    "load_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "load_spots"},
+      "params": {"code": "@w = smoothstep(0.1, 0.6, @N.y) * smoothstep(1.2, 2.5, @P.y); r = rand(@id, 3); @pscale = 0.45 + 0.9 * r * r; @P.y += 0.02;"}
+    },
+    "load_spots": {"type": "scatter", "inputs": {"surface": "pine"}, "params": {"count": 2600, "seed": "=$ITER + 7"}},
     "near": {"type": "curve", "params": {"points": "-160 -120, 160 -120, 160 260, -160 260", "closed": true}},
     "out": {"type": "null", "inputs": {"in": "view_high"}},
     "patches": {
@@ -58,21 +74,22 @@
       "inputs": {"in": "hills"},
       "params": {"layer": "patch", "kind": "fbm", "amplitude": 1, "frequency": 0.012, "octaves": 3, "mode": "set", "seed": "=ch(\"../seed\")"}
     },
-    "pine": {"type": "asset:plant/pine", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "pine": {"type": "asset:plant/spruce", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
     "pine_sizes": {
       "type": "wrangle",
       "inputs": {"in": "pine_spots"},
       "params": {
-        "code": "i@variant = floor(rand(@id) * 5); r = rand(@id, 1); @pscale = 0.45 + 0.85 * r * (0.5 + @patch); f = rand(@id, 2); @Cd = lerp(vec3(0.95, 1.05, 1.05), vec3(1.9, 2.1, 2.3), f * f);"
+        "code": "i@variant = floor(rand(@id) * 5); r = rand(@id, 1); @pscale = 0.45 + 0.85 * r * (0.5 + @patch); f = rand(@id, 2); @Cd = lerp(vec3(0.95, 1.05, 1.05), vec3(1.25, 1.3, 1.35), f * f);"
       },
       "note": "Pines of every age. The tint frosts some of them: rime on the needles."
     },
+    "pine_snowy": {"type": "merge", "inputs": {"in": ["pine", "load"]}},
     "pine_spots": {
       "type": "scatter_poisson",
       "inputs": {"terrain": "zones", "region": "site"},
       "params": {"spacing": 6.2, "density": "forest", "layers": "patch", "seed": "=ch(\"../seed\")"}
     },
-    "pines": {"type": "foreach", "inputs": {"body": "pine"}, "params": {"count": 5, "mode": "pack"}},
+    "pines": {"type": "foreach", "inputs": {"body": "pine_snowy"}, "params": {"count": 5, "mode": "pack"}},
     "site": {"type": "curve", "params": {"points": "-700 -700, 700 -700, 700 700, -700 700", "closed": true}},
     "sky": {
       "type": "scene_environment",

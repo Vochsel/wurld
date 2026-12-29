@@ -95,6 +95,25 @@ pub fn meter(image: &Image) -> f32 {
     // About 20 000 samples on a grid are plenty and make the cost independent of size.
     let step = (((width * height) as f32 / 20_000.0).sqrt().floor() as usize).max(1);
     let mut values: Vec<f32> = Vec::new();
+    for y in (step / 2..height).step_by(step) {
+        for x in (step / 2..width).step_by(step) {
+            let l = luminance(rgb(image.pixels[y * width + x]));
+            if !l.is_finite() {
+                continue;
+            }
+            values.push(l.max(1e-6));
+        }
+    }
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(f32::total_cmp);
+    let at = |fraction: f32| values[((values.len() - 1) as f32 * fraction) as usize];
+    let (bright, upper) = (at(0.97), at(0.8));
+    // Deep shadow must not drag the average down, or a room with a dark floor and ceiling
+    // is exposed for them and its walls wash out: nothing counts as darker than six stops
+    // under the highlights.
+    let floor = bright / 64.0;
     let (mut sum, mut total) = (0.0f64, 0.0f64);
     for y in (step / 2..height).step_by(step) {
         for x in (step / 2..width).step_by(step) {
@@ -102,30 +121,26 @@ pub fn meter(image: &Image) -> f32 {
             if !l.is_finite() {
                 continue;
             }
-            let l = l.max(1e-6);
             let (dx, dy) = (
                 (x as f32 + 0.5) / width as f32 - 0.5,
                 (y as f32 + 0.5) / height as f32 - 0.5,
             );
             let weight = 1.0 / (1.0 + 6.0 * (dx * dx + dy * dy));
-            sum += (ln(l) * weight) as f64;
+            sum += (ln(l.max(floor).max(1e-6)) * weight) as f64;
             total += weight as f64;
-            values.push(l);
         }
     }
-    if values.is_empty() {
-        return 0.0;
-    }
     let average = wurld_core::math::exp((sum / total) as f32);
-    values.sort_by(f32::total_cmp);
-    let bright = values[((values.len() - 1) as f32 * 0.97) as usize];
-    // Middle grey for the average, but nothing short of the brightest few percent above
-    // three and a third stops over it, where the tone map starts to lose colour.
-    let mut gain = (METER_GREY / average).min(METER_GREY * 10.0 / bright);
-    // Below the brightness of a heavily overcast day, follow only part of the way down.
-    let daylight = METER_GREY / 0.012;
+    // Middle grey for the average, held back so that the brightest few percent stay under
+    // 2.8 stops over it and the upper fifth under 1.8, where surfaces still have colour and shape.
+    let mut gain = (METER_GREY / average)
+        .min(METER_GREY * 7.0 / bright)
+        .min(METER_GREY * 3.5 / upper.max(1e-6));
+    // Scenes dimmer than a sunny day are followed only half of the way down, so an
+    // overcast day is a little darker, dusk is dusk and night is night.
+    let daylight = METER_GREY / 0.042;
     if gain > daylight {
-        gain = daylight * pow(gain / daylight, 0.4);
+        gain = daylight * pow(gain / daylight, 0.5);
     }
     (ln(gain.clamp(0.05, 4096.0) / KEY) / std::f32::consts::LN_2).clamp(-6.0, 12.0)
 }
@@ -209,8 +224,8 @@ impl Grade {
     /// contrast and colour of a photograph, and meters the exposure like a camera.
     pub fn still() -> Self {
         Self {
-            contrast: 1.22,
-            saturation: 1.28,
+            contrast: 1.12,
+            saturation: 1.06,
             auto_exposure: true,
             ..Default::default()
         }
@@ -219,8 +234,8 @@ impl Grade {
     /// The house look for films: the still look with a little glow, vignette and grain.
     pub fn film() -> Self {
         Self {
-            contrast: 1.2,
-            saturation: 1.25,
+            contrast: 1.12,
+            saturation: 1.06,
             auto_exposure: true,
             bloom: 0.12,
             vignette: 0.22,
@@ -663,6 +678,31 @@ pub fn paste(sheet: &mut Image, tile: &Image, x: u32, y: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_meter_exposes_for_what_is_lit_and_keeps_dusk_dim() {
+        let picture = |f: &dyn Fn(u32, u32) -> f32| Image {
+            width: 64,
+            height: 36,
+            pixels: (0..64 * 36)
+                .map(|i| [f(i % 64, i / 64); 3])
+                .map(|[r, g, b]| [r, g, b, 1.0])
+                .collect(),
+        };
+        let shown = |image: &Image, value: f32| value * pow(2.0, meter(image)) * KEY;
+        // A sunny day: mid-tones land near middle grey.
+        let day = picture(&|x, _| if x % 3 == 0 { 0.2 } else { 0.04 });
+        assert!((shown(&day, 0.06) - 0.17).abs() < 0.08, "{}", shown(&day, 0.06));
+        // A lamp-lit room: pale walls, and a floor and ceiling in near darkness. The walls
+        // must keep their shape, however much darkness there is around them.
+        let room = picture(&|_, y| if (12..24).contains(&y) { 0.02 } else { 0.00002 });
+        let walls = shown(&room, 0.02);
+        assert!(walls > 0.1 && walls < 0.65, "{walls}");
+        // Dusk is a thirtieth as bright as day and is shown darker than day, not the same.
+        let dusk = picture(&|x, _| if x % 3 == 0 { 0.2 / 30.0 } else { 0.04 / 30.0 });
+        let ratio = shown(&dusk, 0.06 / 30.0) / shown(&day, 0.06);
+        assert!(ratio < 0.6 && ratio > 0.1, "{ratio}");
+    }
 
     fn flat(width: u32, height: u32, c: [f32; 3]) -> Image {
         Image {

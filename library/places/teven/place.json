@@ -27,7 +27,7 @@
     "assembled": {
       "type": "scene_output",
       "inputs": {
-        "geometry": ["course", "country", "trees", "reeds", "flags", "sand", "putting", "teeing", "tarmac", "tarmac_far", "cartpath", "lips", "stones", "tussocks", "hand_trees", "fence_n", "fence_s", "power", "bridges", "apron", "clubhouse", "retaining", "people", "carts", "car_park_top", "cars", "markers", "balls", "horizon", "far_trees"],
+        "geometry": ["course", "country", "trees", "reeds", "flags", "sand", "putting", "teeing", "tarmac", "tarmac_far", "cartpath", "lips", "stones", "tussocks", "hand_trees", "fence_n", "fence_s", "power", "bridges", "apron", "clubhouse", "retaining", "people", "carts", "car_park_top", "cars", "markers", "balls", "horizon", "far_trees", "cover_turf", "cover_rough", "cover_tee"],
         "water": ["creek_water", "burn_water", "pond_water"]
       }
     },
@@ -45,7 +45,7 @@
         "abutment": 1.7,
         "springing": 0.25,
         "deck": 0.28,
-        "parapet": 0.32,
+        "parapet": 0.24,
         "color": [0.21, 0.19, 0.165],
         "road_color": [0.3, 0.29, 0.28],
         "seed": 3,
@@ -54,9 +54,28 @@
     },
     "bridge_at": {"type": "points", "params": {"points": "-9.87 139.1 111.54, 68.06 142.35 135", "columns": "x z yaw"}},
     "bridge_feet": {"type": "hf_project", "inputs": {"points": "bridge_at", "terrain": "ground"}, "params": {"offset": -0.15}},
+    "bridge_stone": {
+      "type": "surface",
+      "inputs": {"in": "bridge"},
+      "params": {
+        "name": "teven/bridge-stone",
+        "base_color": [0.2, 0.165, 0.12],
+        "roughness": 0.95,
+        "pattern": "tiles",
+        "pattern_plane": "xy",
+        "pattern_scale": 0.17,
+        "pattern_aspect": 1.9,
+        "pattern_gap": 0.022,
+        "pattern_bond": 0.37,
+        "pattern_variation": 0.75,
+        "pattern_color": [0.06, 0.055, 0.045],
+        "pattern_bump": 0.012
+      },
+      "note": "Weathered sandstone rubble in rough courses, dark in the joints: the whole bridge is one stone, road and all."
+    },
     "bridges": {
       "type": "copy_to_points",
-      "inputs": {"geometry": "bridge", "points": "bridge_feet"},
+      "inputs": {"geometry": "bridge_stone", "points": "bridge_feet"},
       "note": "The stone arches on the second and third holes, where legacy/worlds/teven/crossing.js found them: snapped to the burn and square to its banks."
     },
     "buildings": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "building", "shape": "outlines"}},
@@ -172,6 +191,37 @@
     "clubhouse_model": {"type": "asset:building/clubhouse"},
     "country": {"type": "material_assign", "inputs": {"in": "wide_paint", "material": "turf"}},
     "course": {"type": "material_assign", "inputs": {"in": "ground_paint", "material": "turf"}},
+    "cover_masks": {
+      "type": "wrangle",
+      "inputs": {"in": "cover_patch"},
+      "params": {
+        "code": "wet = max(@mud, @pond); hard = max(max(@road, @path), max(@bunker, max(@green, @tee))); @m_turf = max(@fairway, @semi) * (1 - wet) * (1 - hard); @m_rough = (1 - max(@fairway, @semi)) * (1 - wet) * (1 - hard); tb = smoothstep(8, 6, length(vec3(@P.x + 88.2, 0, @P.z - 78.66))); @m_turf = max(@m_turf, tb); @m_rough = @m_rough * (1 - tb);"
+      }
+    },
+    "cover_patch": {
+      "type": "blast",
+      "inputs": {"in": "ground_paint"},
+      "params": {
+        "where": "@blast = length(vec3(@P.x - -90, 0, @P.z - 78)) < 24 || length(vec3(@P.x - -58, 0, @P.z - 52)) < 27 || length(vec3(@P.x - 70, 0, @P.z - 146)) < 22 || length(vec3(@P.x - 46, 0, @P.z - 157)) < 22 || length(vec3(@P.x - 42, 0, @P.z - 18)) < 20 || length(vec3(@P.x - -37, 0, @P.z - 55)) < 14 || length(vec3(@P.x - -29, 0, @P.z - -123)) < 10;",
+        "invert": true
+      },
+      "note": "The ground within a few paces of the views that stand on it, to be covered in blades."
+    },
+    "cover_rough": {
+      "type": "ground_cover",
+      "inputs": {"surface": "cover_masks"},
+      "params": {"kind": "rough", "mask": "m_rough", "lod": 1, "limit": 200000, "materials": "teven/rough", "seed": 4, "patchiness": 0.25}
+    },
+    "cover_tee": {
+      "type": "ground_cover",
+      "inputs": {"surface": "teeing_lay"},
+      "params": {"kind": "turf", "lod": 1, "limit": 200000, "height": 0.02, "materials": "teven/tee-turf", "seed": 5}
+    },
+    "cover_turf": {
+      "type": "ground_cover",
+      "inputs": {"surface": "cover_masks"},
+      "params": {"kind": "turf", "mask": "m_turf", "lod": 1, "limit": 520000, "materials": "teven/turf", "seed": 3, "patch_size": 4}
+    },
     "creek": {
       "type": "survey_features",
       "params": {"path": "places/teven/survey", "where": "id=916172411", "shape": "lines", "clip": 392},
@@ -856,7 +906,7 @@
     "view_clubhouse": {
       "type": "scene_camera",
       "inputs": {"scene": "view_poinciana", "terrain": "ground"},
-      "params": {"name": "clubhouse", "position": [-41, 8, 76], "target": [-72, 2, 60], "above_ground": true, "fov": 40},
+      "params": {"name": "clubhouse", "position": [-59.5, 23.5, 51.5], "target": [-79, 24.0, 58.9], "above_ground": false, "fov": 56},
       "note": "Clubhouse."
     },
     "view_creek": {

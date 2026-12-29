@@ -40,7 +40,7 @@
     "bed": {
       "type": "hf_carve",
       "inputs": {"in": "eroded", "curves": "stream"},
-      "params": {"half_width": 6.5, "falloff": 4.5, "elevation": "downhill", "offset": -0.5, "depth": 0.9, "spacing": 4, "smooth": 10, "mask": "wet"}
+      "params": {"half_width": 9.0, "falloff": 4.5, "elevation": "downhill", "offset": -0.5, "depth": 0.9, "spacing": 4, "smooth": 10, "mask": "wet"}
     },
     "camphor": {"type": "asset:plant/camphor", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")", "age": 22}},
     "camphors": {"type": "foreach", "inputs": {"body": "camphor"}, "params": {"count": 3, "mode": "pack"}},
@@ -191,7 +191,7 @@
       "type": "water_river",
       "inputs": {"curve": "stream", "terrain": "bed"},
       "params": {
-        "width": 15,
+        "width": 20,
         "depth": 0.72,
         "margin": 2.0,
         "spacing": 4,
@@ -207,7 +207,7 @@
       "type": "hf_wrangle",
       "inputs": {"in": "steep"},
       "params": {
-        "code": "@rim = smoothstep(7.2, 8.2, @d) * smoothstep(11, 9.6, @d); @edge = smoothstep(9.6, 11, @d) * smoothstep(11 + 6, 11 + 1, @d); @mud = smoothstep(11 + 3.5, 9.6, @d); @shade = smoothstep(4, 60, @d) * smoothstep(150, 40, @d) * smoothstep(1, 6, @canopy); @open = smoothstep(11, 11 + 3, @d) * smoothstep(5, 1.5, @canopy) * (1 - @steep); @lawn = @open * smoothstep(175, 110, distance(@P, vec3(0, @P.y, 40))) * (0.45 + 0.55 * smoothstep(0.35, 0.6, fbm(@P * 0.09 + vec3(9, 0, 3), 2) * 0.5 + 0.5));"
+        "code": "@rim = smoothstep(9.7, 10.7, @d) * smoothstep(13.5, 12.1, @d); @edge = smoothstep(12.1, 13.5, @d) * smoothstep(13.5 + 6, 13.5 + 1, @d); @mud = smoothstep(13.5 + 3.5, 12.1, @d); @shade = smoothstep(4, 60, @d) * smoothstep(150, 40, @d) * smoothstep(1, 6, @canopy); @open = smoothstep(13.5, 16.5, @d) * smoothstep(5, 1.5, @canopy) * (1 - @steep); @lawn = @open * smoothstep(175, 110, distance(@P, vec3(0, @P.y, 40))) * (0.45 + 0.55 * smoothstep(0.35, 0.6, fbm(@P * 0.09 + vec3(9, 0, 3), 2) * 0.5 + 0.5));"
       },
       "note": "Where things grow: `rim` is the waterline where stones sit half-sunk, `edge` the damp strip above it, `mud` the wet ground, `shade` the forest floor near the stream, `open` the grass, `lawn` the grass near the views."
     },
@@ -354,10 +354,10 @@
       "inputs": {"scene": "sky", "terrain": "bed"},
       "params": {
         "name": "main",
-        "position": ["=26 * sin(100 * 0.022 + rand(ch(\"../seed\")) * 6.2832) + 52 * sin(100 * 0.008) - 26 * sin(rand(ch(\"../seed\")) * 6.2832) + -2", 10, 100],
-        "target": ["=26 * sin(-30 * 0.022 + rand(ch(\"../seed\")) * 6.2832) + 52 * sin(-30 * 0.008) - 26 * sin(rand(ch(\"../seed\")) * 6.2832)", 4, -30],
+        "position": ["=26 * sin(100 * 0.022 + rand(ch(\"../seed\")) * 6.2832) + 52 * sin(100 * 0.008) - 26 * sin(rand(ch(\"../seed\")) * 6.2832) + 3", 8.5, 100],
+        "target": ["=26 * sin(66 * 0.022 + rand(ch(\"../seed\")) * 6.2832) + 52 * sin(66 * 0.008) - 26 * sin(rand(ch(\"../seed\")) * 6.2832)", 0.5, 66],
         "above_ground": true,
-        "fov": 50
+        "fov": 54
       },
       "note": "River valley: the legacy overview, lower and wider so the sky has room."
     },

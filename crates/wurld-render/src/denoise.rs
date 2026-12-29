@@ -83,12 +83,20 @@ fn filter(
     let source = light.clone();
     for y in 0..h as i32 {
         for x in 0..w as i32 {
-            let mut peak = 0.0f32;
-            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
-                peak = peak.max(luminance(source[at(x + dx, y + dy)]));
+            // Against the second brightest neighbour: a pair of specks side by side goes too, and a
+            // thin bright line (which has two bright neighbours) stays.
+            let mut around = [0.0f32; 8];
+            for (slot, (dx, dy)) in
+                around
+                    .iter_mut()
+                    .zip([(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)])
+            {
+                *slot = luminance(source[at(x + dx, y + dy)]);
             }
+            around.sort_by(f32::total_cmp);
+            let peak = around[6];
             let own = luminance(source[at(x, y)]);
-            let cap = peak * 1.5 + 0.02;
+            let cap = peak * 1.6 + 0.02;
             if own > cap {
                 light[at(x, y)] = source[at(x, y)] * (cap / own);
             }
@@ -212,7 +220,59 @@ fn filter(
         let c = *c * *a;
         *p = [c.x, c.y, c.z, p[3]];
     }
+    restore_edges(&mut out, &albedos, &normals);
     out
+}
+
+/// Puts back the antialiasing of edges. A pixel that an edge crosses holds part of each
+/// side, and its albedo and normal images say how much: they are averages over the pixel.
+/// The filter cannot keep that mix (it pulls the pixel towards one side, which leaves
+/// stair-steps), so such a pixel is rebuilt here from the filtered pixels on either side
+/// of it, in the proportion its own albedo and normal show.
+fn restore_edges(out: &mut Image, albedos: &[Vec3], normals: &[Vec3]) {
+    let (w, h) = (out.width as usize, out.height as usize);
+    if w < 3 || h < 3 {
+        return;
+    }
+    const PAIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
+    let apart = |i: usize, j: usize| {
+        (albedos[i] - albedos[j]).length_squared() + 0.35 * (normals[i] - normals[j]).length_squared()
+    };
+    let source = out.pixels.clone();
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let i = y * w + x;
+            // The pair of opposite neighbours this pixel lies most exactly between.
+            let mut best: Option<(f32, f32, usize, usize)> = None;
+            for (dx, dy) in PAIRS {
+                let a = (y as i32 + dy) as usize * w + (x as i32 + dx) as usize;
+                let b = (y as i32 - dy) as usize * w + (x as i32 - dx) as usize;
+                let across = apart(a, b);
+                if across < 0.03 {
+                    continue;
+                }
+                let along = |u: Vec3, v: Vec3, p: Vec3| (p - v).dot(u - v);
+                let share = ((along(albedos[a], albedos[b], albedos[i])
+                    + 0.35 * along(normals[a], normals[b], normals[i]))
+                    / across)
+                    .clamp(0.0, 1.0);
+                let miss = (albedos[i] - albedos[b].lerp(albedos[a], share)).length_squared()
+                    + 0.35 * (normals[i] - normals[b].lerp(normals[a], share)).length_squared();
+                let score = miss / across;
+                if best.is_none_or(|(s, ..)| score < s) {
+                    best = Some((score, share, a, b));
+                }
+            }
+            if let Some((score, share, a, b)) = best
+                && score < 0.03
+                && share > 0.06
+                && share < 0.94
+            {
+                let c = rgb(source[b]).lerp(rgb(source[a]), share);
+                out.pixels[i] = [c.x, c.y, c.z, out.pixels[i][3]];
+            }
+        }
+    }
 }
 
 /// The finished picture of the frame before, for steadying the next one.
@@ -434,5 +494,39 @@ mod tests {
             0.6,
         );
         assert_eq!(now, kept);
+    }
+
+    #[test]
+    fn edges_keep_their_antialiasing() {
+        // A dark surface on the left and a bright one on the right; the middle column is
+        // crossed by the edge and holds 30% of the right side, in colour and in albedo.
+        let (w, h) = (9u32, 5u32);
+        let image = |left: f32, right: f32| Image {
+            width: w,
+            height: h,
+            pixels: (0..w * h)
+                .map(|i| {
+                    let v = match i % w {
+                        0..4 => left,
+                        4 => left + (right - left) * 0.3,
+                        _ => right,
+                    };
+                    [v, v, v, 1.0]
+                })
+                .collect(),
+        };
+        let albedo = image(0.2, 0.8);
+        let albedos: Vec<Vec3> = albedo.pixels.iter().map(|&p| rgb(p)).collect();
+        let normals = vec![Vec3::Z; (w * h) as usize];
+        // The filter has pulled the edge column to the left side: a stair-step.
+        let mut out = image(0.1, 2.0);
+        for y in 0..h {
+            out.pixels[(y * w + 4) as usize] = [0.1, 0.1, 0.1, 1.0];
+        }
+        restore_edges(&mut out, &albedos, &normals);
+        let mixed = out.pixels[(2 * w + 4) as usize][0];
+        assert!((mixed - (0.1 + 1.9 * 0.3)).abs() < 0.02, "{mixed}");
+        assert_eq!(out.pixels[(2 * w + 2) as usize][0], 0.1, "flat areas are untouched");
+        assert_eq!(out.pixels[(2 * w + 6) as usize][0], 2.0);
     }
 }

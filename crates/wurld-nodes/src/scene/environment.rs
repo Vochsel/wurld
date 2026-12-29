@@ -124,7 +124,9 @@ fn preset(name: &str, latitude: f32, longitude: f32, day: f32, hour: f32, utc_of
         Sun {
             azimuth,
             elevation,
-            color: sunlight(elevation, haze),
+            // White: the renderer's atmosphere reddens the sun as it sinks, and the sky with
+            // it. Tinting it here as well would do it twice and turn the whole sky amber.
+            color: Vec3::ONE,
             intensity: (1.0 - w.deck) * above,
             // Thin cloud spreads the disc: softer shadows.
             size: lerp(0.53, 12.0, w.deck.min(w.cloud)),
@@ -138,7 +140,10 @@ fn preset(name: &str, latitude: f32, longitude: f32, day: f32, hour: f32, utc_of
     // Fog takes the colour of the light it scatters.
     let daylight = if night { 0.0 } else { above };
     let fog_color = Vec3::new(0.012, 0.016, 0.028).lerp(
-        Vec3::new(0.80, 0.84, 0.88).lerp(sun.color, 0.35 * (1.0 - w.deck)) * lerp(0.55, 1.0, 1.0 - w.deck),
+        Vec3::new(0.80, 0.84, 0.88).lerp(
+            if night { sun.color } else { sunlight(elevation, haze) },
+            0.35 * (1.0 - w.deck),
+        ) * lerp(0.55, 1.0, 1.0 - w.deck),
         daylight,
     );
     Environment {
@@ -254,7 +259,7 @@ pub(super) fn register(registry: &mut Registry) {
             .output(ValueType::Scene),
         )
         .param(ParamDef::float("intensity", 1.0).range(0.0, 4.0).doc("1 is direct sun on a clear day. It fades out as the sun sets."))
-        .param(ParamDef::bool("tint", true).doc("Redden the light as the sun nears the horizon. Off keeps the scene's sun colour."))
+        .param(ParamDef::bool("tint", true).doc("Let the atmosphere colour the light: white overhead, amber near the horizon. Off keeps the scene's sun colour."))
         .param(ParamDef::float("size", 0.53).range(0.1, 30.0).doc("Angular diameter in degrees: larger gives softer shadows."))
         .cook(|c| {
             let mut scene = base_scene(c)?;
@@ -264,7 +269,8 @@ pub(super) fn register(registry: &mut Registry) {
             (sun.azimuth, sun.elevation, sun.size) = (azimuth, elevation, c.f32("size"));
             sun.intensity = c.f32("intensity") * smoothstep(-3.0, 3.0, elevation);
             if c.bool("tint") {
-                sun.color = sunlight(elevation, 1.0);
+                // The renderer's atmosphere reddens a white sun by its elevation.
+                sun.color = Vec3::ONE;
             }
             Ok(scene.into())
         }),
@@ -440,7 +446,7 @@ mod tests {
             "evening, in the west: {}",
             golden.sun.azimuth
         );
-        assert!(golden.sun.color.z < 0.6 * golden.sun.color.x && golden.sun.intensity > 0.9);
+        assert!(golden.sun.color == Vec3::ONE && golden.sun.intensity > 0.9);
         let night = sky(r#""weather": "night", "hour": 12"#);
         assert!(night.sun.intensity < 0.05 && night.sun.elevation > 0.0 && night.sun.color.z > night.sun.color.x);
         assert!(matches!(night.sky, Sky::Gradient { .. }));
@@ -468,7 +474,7 @@ mod tests {
             sun.elevation > 5.0 && sun.elevation < 20.0 && (sun.azimuth - 290.0).abs() < 8.0,
             "{sun:?}"
         );
-        assert!(sun.color.x > sun.color.z * 1.3);
+        assert_eq!(sun.color, Vec3::ONE, "the renderer reddens it");
         assert_eq!(
             (environment.fog.density, environment.fog.base, environment.fog.falloff),
             (0.01, 30.0, 50.0)

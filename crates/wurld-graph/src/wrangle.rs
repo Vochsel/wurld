@@ -39,6 +39,7 @@ impl Output {
         Ok(())
     }
 
+    #[cfg(feature = "parallel")]
     fn ty(&self) -> AttribType {
         match self {
             Output::F32(_) => AttribType::F32,

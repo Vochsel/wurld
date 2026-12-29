@@ -183,6 +183,8 @@ struct Sim<'a> {
     rng: Rng,
     alive: usize,
     canopy: f32,
+    /// Size of the pockets of poor light that break up the crown, in metres.
+    pocket: f32,
     lean: Vec3,
 }
 
@@ -201,11 +203,22 @@ impl Sim<'_> {
         let open = (1.0 + self.fine.amount + self.coarse.amount - self.shade_at(p)).clamp(0.0, 1.0);
         // Near the ground there is grass, browsing and half a sky.
         let clear = self.sp.clear * self.canopy;
-        open * if clear > 0.0 {
+        let bole = if clear > 0.0 {
             (1.6 * p.y / clear - 0.6).clamp(0.0, 1.0)
         } else {
             1.0
-        }
+        };
+        // Crowns are not even shells: wind, neighbours and lost boughs leave
+        // pockets where nothing thrives, and foliage gathers in masses
+        // between them. The trunk's own line is spared.
+        let pocket = if self.sp.clump > 0.0 {
+            let n = wurld_core::noise::perlin3(p / self.pocket + Vec3::splat(17.3), self.p.seed ^ 0x51ab);
+            let away = wurld_core::math::smoothstep(0.4, 1.3, Vec3::new(p.x, 0.0, p.z).length() / self.pocket);
+            1.0 - self.sp.clump * away * wurld_core::math::smoothstep(-0.05, 0.3, n)
+        } else {
+            1.0
+        };
+        open * bole * pocket
     }
 
     /// The direction in which shade falls off fastest.
@@ -631,6 +644,7 @@ pub fn grow(sp: &Species, p: &GrowParams) -> Skeleton {
         rng,
         alive: 0,
         canopy: 0.0,
+        pocket: (0.1 * sp.max_height * p.vigor).max(0.6),
         lean: Vec3::new(cos(lean_turn), 0.0, sin(lean_turn)) * p.lean,
     };
     let stems = sp.stems.max(1);

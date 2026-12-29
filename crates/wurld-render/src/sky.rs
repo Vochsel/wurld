@@ -19,7 +19,7 @@ const OZONE: Vec3 = Vec3::new(0.65e-6, 1.88e-6, 0.085e-6);
 /// this the sky lights level ground with about a sixth of what the sun does when it stands
 /// high, and the zenith is about a tenth as bright as a white card in the sun, as measured
 /// skies are (CIE clear sky, 100 klx of sun and 15 to 20 klx of sky).
-const MULTIPLE_SCATTERING: Vec3 = Vec3::new(2.5, 2.15, 1.85);
+const MULTIPLE_SCATTERING: Vec3 = Vec3::new(2.0, 2.2, 2.5);
 
 /// Mie scattering per metre at sea level for a turbidity.
 fn mie_coefficient(turbidity: f32) -> f32 {
@@ -130,6 +130,8 @@ pub struct SkyDome {
     pub haze: Vec3,
     /// Mean radiance of the upper half of the sky, without the sun's disc.
     pub mean: Vec3,
+    /// Mean radiance of the sky within about 35 degrees of straight up.
+    pub overhead: Vec3,
 }
 
 fn luminance(c: Vec3) -> f32 {
@@ -207,16 +209,26 @@ impl SkyDome {
             Sky::Uniform { color } => table.fill(color * environment.sky_intensity),
         }
 
-        let mut mean = Vec3::ZERO;
-        let mut solid_total = 0.0;
+        let (mut mean, mut overhead) = (Vec3::ZERO, Vec3::ZERO);
+        let (mut solid_total, mut overhead_total) = (0.0, 0.0);
         for y in HEIGHT / 2..HEIGHT {
             let solid = Self::texel_solid_angle(y);
+            let high = direction(0.5, y as f32 + 0.5).y > 0.82;
             for x in 0..WIDTH {
                 mean += table[y * WIDTH + x] * solid;
                 solid_total += solid;
+                if high {
+                    overhead += table[y * WIDTH + x] * solid;
+                    overhead_total += solid;
+                }
             }
         }
         mean /= solid_total;
+        let overhead = if overhead_total > 0.0 {
+            overhead / overhead_total
+        } else {
+            mean
+        };
 
         let (cdf, weights, total) = Self::distribution(&table);
         Self {
@@ -235,6 +247,7 @@ impl SkyDome {
             sun_solid_angle,
             haze,
             mean,
+            overhead,
         }
     }
 
@@ -275,7 +288,7 @@ impl SkyDome {
                 let dir = Vec3::new(flat * cos(azimuth), up, flat * sin(azimuth));
                 let seen = clouds.march(eye, dir, f32::MAX, 0.5, false, dir.dot(self.sun_direction));
                 let texel = &mut lit[y * WIDTH + x];
-                *texel = *texel * seen.through + sun * seen.sun + self.mean * seen.ambient;
+                *texel = *texel * seen.through + sun * seen.sun + self.mean * seen.ambient + self.overhead * seen.above;
             }
         }
         (self.cdf, self.weights, self.total) = Self::distribution(&lit);

@@ -134,6 +134,9 @@ pub struct Species {
     /// A small branch is shed when the light it earns per node of wood falls
     /// below this: higher keeps the crown clean of bare sticks.
     pub upkeep: f32,
+    /// How strongly the crown breaks into separate masses with sky between:
+    /// 0 is an even shell, 1 leaves deep pockets.
+    pub clump: f32,
     /// How much leaf the crown carries before it shades itself out: below 1
     /// is an open, airy crown, above 1 a dense one.
     pub leafiness: f32,
@@ -203,6 +206,7 @@ impl Species {
             tip_loss: 0.14,
             shed: 0.7,
             upkeep: 0.2,
+            clump: 0.75,
             leafiness: 1.0,
             clear: 0.45,
             stubs: 0.5,
@@ -215,27 +219,27 @@ impl Species {
             stiffness: 1.0,
             leaf: LeafSpec {
                 kind: LeafKind::Lobed,
-                length: 0.115,
-                width: 0.064,
+                length: 0.09,
+                width: 0.05,
                 petiole: 0.07,
-                per_node: 10,
+                per_node: 14,
                 angle: 52.0,
                 droop: 0.12,
                 curl: 0.5,
                 years: 1,
                 spurs: 0.8,
-                color: rgb(0.045, 0.105, 0.022),
-                color_sun: rgb(0.1, 0.17, 0.035),
+                color: rgb(0.028, 0.075, 0.02),
+                color_sun: rgb(0.07, 0.14, 0.035),
                 gloss: 0.35,
             },
             bark: BarkSpec {
                 kind: BarkKind::Fissured,
-                color: rgb(0.2, 0.175, 0.145),
+                color: rgb(0.16, 0.135, 0.108),
                 color2: rgb(0.045, 0.038, 0.03),
-                twig: rgb(0.13, 0.11, 0.08),
+                twig: rgb(0.085, 0.07, 0.052),
                 depth: 0.024,
                 scale: 0.05,
-                mature: 0.1,
+                mature: 0.05,
             },
         };
         match name {
@@ -346,6 +350,7 @@ impl Species {
             },
             "scots-pine" => Species {
                 name: "scots-pine",
+                clump: 0.5,
                 leafiness: 0.8,
                 upkeep: 0.1,
                 clear: 0.35,
@@ -401,6 +406,7 @@ impl Species {
             },
             "spruce" => Species {
                 name: "spruce",
+                clump: 0.15,
                 leafiness: 0.45,
                 upkeep: 0.15,
                 clear: 0.02,
@@ -409,8 +415,8 @@ impl Species {
                 rate: 0.035,
                 shape: 1.25,
                 internode: 0.23,
-                apical: 0.7,
-                apical_branch: 0.64,
+                apical: 0.76,
+                apical_branch: 0.58,
                 decline: 0.0,
                 angle: 82.0,
                 whorl: 5,
@@ -513,7 +519,7 @@ impl Species {
                 name: "camphor",
                 upkeep: 0.22,
                 leafiness: 0.7,
-                clear: 0.1,
+                clear: 0.3,
                 even: 0.42,
                 max_height: 24.0,
                 rate: 0.04,
@@ -558,7 +564,7 @@ impl Species {
             "fig" => Species {
                 name: "fig",
                 leafiness: 0.7,
-                clear: 0.1,
+                clear: 0.25,
                 even: 0.42,
                 max_height: 26.0,
                 rate: 0.04,
@@ -607,6 +613,7 @@ impl Species {
             },
             "poinciana" => Species {
                 name: "poinciana",
+                clump: 0.25,
                 clear: 0.16,
                 even: 0.4,
                 max_height: 13.0,
@@ -660,6 +667,7 @@ impl Species {
             },
             "willow" => Species {
                 name: "willow",
+                clump: 0.4,
                 upkeep: 0.25,
                 leafiness: 0.5,
                 clear: 0.25,
@@ -765,6 +773,7 @@ impl Species {
             },
             "shrub" => Species {
                 name: "shrub",
+                clump: 0.3,
                 clear: 0.0,
                 even: 0.4,
                 max_height: 2.6,
@@ -816,6 +825,7 @@ impl Species {
             },
             "sapling" => Species {
                 name: "sapling",
+                clump: 0.0,
                 max_height: 9.0,
                 rate: 0.1,
                 decline: 20.0,

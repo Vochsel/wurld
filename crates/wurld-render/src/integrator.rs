@@ -26,7 +26,8 @@ pub(crate) struct Water {
 /// Most fibres one path scatters from.
 const MAX_STRANDS: u32 = 24;
 const WATER_IOR: f32 = 1.333;
-/// Fog that catches less than this fraction of a ray's light is thin: see `trace`.
+/// Fog that catches less than this fraction of a ray's light is thin, and fog that catches
+/// twice as much is thick: see `trace`.
 const FOG_THIN: f32 = 0.3;
 /// Fog and mist scatter mostly forwards.
 const FOG_G: f32 = 0.55;
@@ -639,7 +640,10 @@ impl World {
                     // fog catches.
                     let mut thin = true;
                     if let Some((t, caught)) = fog.sample_within(o, d, reach, u_within) {
-                        thin = caught < FOG_THIN;
+                        // Between thin and thick the two ways are mixed by chance, so that no
+                        // line shows in the sky where one takes over from the other.
+                        let thick = ((caught - FOG_THIN) / FOG_THIN).clamp(0.0, 1.0);
+                        thin = thick <= 0.0 || rng.f32() >= thick;
                         let p = o + d * t;
                         let vertex = Vertex::Medium {
                             direction: d,
@@ -653,6 +657,11 @@ impl World {
                         let weight = throughput * caught;
                         let direct = self.direct(p, &vertex, time, water, weight, sampler, &mut rng);
                         add(&mut seen, &mut gathered, weight * direct * again);
+                        if thin {
+                            // No collision will be drawn on this stretch, so what the fog takes
+                            // from the light behind it is taken here.
+                            throughput *= 1.0 - caught;
+                        }
                     }
                     // In thick fog chance decides whether the path carries on from inside it, for
                     // light scattered more than once; that happens often enough there to be smooth.
@@ -670,7 +679,9 @@ impl World {
                     let sky = &self.sky;
                     let cloud = clouds.march(o, d, reach, rng.f32(), true, d.dot(sky.sun_direction));
                     if cloud.through < 1.0 {
-                        let mut light = sky.sun_radiance * (sky.sun_solid_angle * cloud.sun) + sky.mean * cloud.ambient;
+                        let mut light = sky.sun_radiance * (sky.sun_solid_angle * cloud.sun)
+                            + sky.mean * cloud.ambient
+                            + sky.overhead * cloud.above;
                         // The air between here and the cloud hazes it like anything else far away.
                         let mut clear = Vec3::ONE;
                         let mut haze = Vec3::ZERO;

@@ -171,7 +171,7 @@ fn grass(rng: &mut Rng, p: &CoverParams, height: f32, radius: f32, count: usize,
             let d = rng.in_disc() * (radius * 0.8);
             let turn = rng.f32() * TAU;
             let tilt = Vec3::new(cos(turn), 0.0, sin(turn)) * rng.range(0.03, 0.22);
-            let straw = p.color2 * rng.range(0.85, 1.2);
+            let straw = p.color2.lerp(Vec3::new(0.3, 0.26, 0.13), 0.6) * rng.range(0.85, 1.2);
             let base = Vec3::new(d.x, 0.0, d.y);
             let top = base + (Vec3::Y + tilt).normalize() * (height * rng.range(1.0, 1.35));
             let side = Vec3::Y.cross(tilt).normalize_or(Vec3::X) * (height * 0.006 * fat);
@@ -505,7 +505,7 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
             ..Default::default()
         },
     );
-    let green = (Vec3::new(0.05, 0.12, 0.022), Vec3::new(0.16, 0.2, 0.05));
+    let green = (Vec3::new(0.035, 0.095, 0.022), Vec3::new(0.09, 0.15, 0.045));
     let with = |color: Vec3, color2: Vec3| CoverParams {
         color: color * p.tint,
         color2: color2 * p.tint,
@@ -528,7 +528,7 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
             );
         }
         "meadow" => {
-            let grass = with(Vec3::new(0.06, 0.13, 0.025), Vec3::new(0.3, 0.27, 0.11));
+            let grass = with(Vec3::new(0.04, 0.105, 0.025), Vec3::new(0.13, 0.17, 0.06));
             clumps(
                 &grass,
                 "meadow",
@@ -547,14 +547,14 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
             }
         }
         "turf" => clumps(
-            &with(Vec3::new(0.045, 0.13, 0.02), Vec3::new(0.11, 0.19, 0.04)),
+            &with(Vec3::new(0.03, 0.1, 0.022), Vec3::new(0.07, 0.15, 0.04)),
             "turf",
             &blade_material,
             &mut prototypes,
             1.0,
         ),
         "rough" => clumps(
-            &with(Vec3::new(0.06, 0.12, 0.025), Vec3::new(0.24, 0.23, 0.09)),
+            &with(Vec3::new(0.04, 0.1, 0.025), Vec3::new(0.14, 0.16, 0.06)),
             "rough",
             &blade_material,
             &mut prototypes,
@@ -575,7 +575,7 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
             1.0,
         ),
         "reeds" => clumps(
-            &with(Vec3::new(0.08, 0.15, 0.03), Vec3::new(0.3, 0.27, 0.12)),
+            &with(Vec3::new(0.06, 0.12, 0.03), Vec3::new(0.2, 0.2, 0.09)),
             "reeds",
             &blade_material,
             &mut prototypes,

@@ -321,7 +321,8 @@ pub fn cluster(leaf: &LeafSpec, length: f32, lod: usize, seed: u64) -> Soup {
         let turn = spin + i as f32 * 2.399_963 + rng.range(-0.4, 0.4);
         let out_dir = Vec3::new(cos(turn), 0.0, sin(turn));
         let angle = (leaf.angle + rng.range(-14.0, 14.0)).to_radians();
-        let mut dir = Vec3::Y * cos(angle) + out_dir * sin(angle);
+        // Leaves lie in layered sprays rather than a star about the shoot.
+        let mut dir = Vec3::Y * cos(angle) + Vec3::new(out_dir.x, 0.0, out_dir.z * 0.4) * sin(angle);
         // Leaves turn to the light or hang, by species.
         dir = (dir + Vec3::Z * (0.25 - 1.5 * leaf.droop)).normalize();
         let up = (Vec3::Z - dir * dir.z).normalize_or(out_dir);

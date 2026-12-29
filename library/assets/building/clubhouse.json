@@ -19,7 +19,7 @@
     "all": {
       "type": "merge",
       "inputs": {
-        "in": ["slab", "roof", "walls", "timber", "stock_paint", "joinery", "glass", "frames", "plinth_front", "plinth_r", "plinth_l", "steps_l", "steps_r", "setting_1", "setting_2", "barrel_1", "pot_1", "pot_2"]
+        "in": ["slab", "roof", "soffit", "lamps", "walls", "timber", "stock_paint", "joinery", "glass", "frames", "plinth_front", "plinth_r", "plinth_l", "steps_l", "steps_r", "setting_1", "setting_2", "barrel_1", "pot_1", "pot_2"]
       }
     },
     "back_box": {"type": "box", "params": {"size": [24.8, 3.06, 0.25], "centre": [0, 1.53, -5.4799999999999995]}},
@@ -77,6 +77,14 @@
       }
     },
     "joinery_parts": {"type": "merge", "inputs": {"in": ["shelves_row", "bar", "counter", "partition"]}},
+    "lamp": {"type": "box", "params": {"size": [0.5, 0.03, 0.5], "centre": [-10.8, 3.01, -1.2]}},
+    "lamp_row": {"type": "array", "inputs": {"in": "lamp"}, "params": {"count": 9, "translate": [2.7, 0, 0]}},
+    "lamp_rows": {"type": "array", "inputs": {"in": "lamp_row"}, "params": {"count": 2, "translate": [0, 0, 3.4]}},
+    "lamps": {
+      "type": "surface",
+      "inputs": {"in": "lamp_rows"},
+      "params": {"name": "building/clubhouse/lamp", "base_color": [1, 0.9, 0.75], "emission": [1.0, 0.72, 0.42], "emission_strength": 14}
+    },
     "mullion": {"type": "box", "params": {"size": [0.07, 3.02, 0.11], "centre": [-4.5, 1.51, 5.25]}},
     "mullion_r": {"type": "box", "params": {"size": [0.07, 3.02, 0.11], "centre": [-12.1, 1.51, 0.4]}},
     "mullions_front": {"type": "array", "inputs": {"in": "mullion"}, "params": {"count": 12, "translate": [1.5272727272727271, 0, 0]}},
@@ -90,11 +98,11 @@
         "length": 25.6,
         "height": 2.9,
         "thickness": 0.5,
-        "course": 0.32,
-        "stone_length": 0.6,
-        "roughness": 0.85,
+        "course": 0.22,
+        "stone_length": 0.42,
+        "roughness": 0.9,
         "coping": false,
-        "color": [0.5, 0.46, 0.4],
+        "color": [0.25, 0.22, 0.185],
         "seed": 4,
         "materials": "building/clubhouse/stone"
       }
@@ -107,11 +115,11 @@
         "length": 11.2,
         "height": 2.9,
         "thickness": 0.5,
-        "course": 0.32,
-        "stone_length": 0.6,
-        "roughness": 0.85,
+        "course": 0.22,
+        "stone_length": 0.42,
+        "roughness": 0.9,
         "coping": false,
-        "color": [0.5, 0.46, 0.4],
+        "color": [0.25, 0.22, 0.185],
         "seed": 5,
         "materials": "building/clubhouse/stone"
       }
@@ -157,6 +165,20 @@
       }
     },
     "slab_box": {"type": "box", "params": {"size": [25.6, 0.16, 11.6], "centre": [0, -0.08, 0]}},
+    "soffit": {
+      "type": "surface",
+      "inputs": {"in": "soffit_box"},
+      "params": {
+        "name": "building/clubhouse/soffit",
+        "base_color": [0.42, 0.25, 0.12],
+        "roughness": 0.55,
+        "pattern": "boards",
+        "pattern_scale": 0.16,
+        "pattern_color": [0.3, 0.17, 0.08],
+        "pattern_direction": [0, 0, 1]
+      }
+    },
+    "soffit_box": {"type": "box", "params": {"size": [28.3, 0.03, 13.7], "centre": [0, 3.045, 0.5]}},
     "steps_l": {"type": "transform", "inputs": {"in": "flight"}, "params": {"rotate": [0, -90, 0], "translate": [-15.200000000000001, -1.36, 4.1]}},
     "steps_r": {"type": "transform", "inputs": {"in": "flight"}, "params": {"rotate": [0, 90, 0], "translate": [15.200000000000001, -1.36, 4.1]}},
     "stock": {"type": "box", "params": {"size": [0.5, 0.22, 0.2], "centre": [-11.4, 1.13, -5.119999999999999]}},
@@ -187,7 +209,7 @@
         "pattern_color": [0.33, 0.16, 0.06],
         "pattern_direction": [0, 1, 0],
         "emission": [0.5, 0.27, 0.11],
-        "emission_strength": 0.25
+        "emission_strength": 0.9
       }
     },
     "wall_parts": {"type": "merge", "inputs": {"in": ["back_box", "end_r", "end_l"]}},
