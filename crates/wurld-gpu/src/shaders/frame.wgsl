@@ -34,7 +34,7 @@ struct Frame {
     jitter: vec4<f32>,      // this frame's offset in clip space (x, y), frame number for noise (0: none), frames averaged
     proj: vec4<f32>,        // near plane, pixels per radian, quality (0 smooth, 1 auto, 2 high), internal height
     wind: vec4<f32>,        // unit direction the wind blows towards (x, z), speed in m/s, gustiness
-    wind_time: vec4<f32>,   // turbulence, time of the last frame, distance over height beyond which a tree is an impostor, unused
+    wind_time: vec4<f32>,   // turbulence, time of the last frame, distance over height beyond which a tree is an impostor, pixels per radian for thinning small things
     effects: vec4<f32>,     // ambient occlusion, mist and sun shafts, rain, wetness of open ground
     lens: vec4<f32>,        // focus distance, pixels of blur per unit of |1 - focus / depth|, largest blur, bloom
     cloud_field: vec4<f32>, // min x, min z, 1 / extent of the baked cloud grid, 1 if there is one

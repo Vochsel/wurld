@@ -1,0 +1,323 @@
+//! What a view draws: which instances are in it, with how much detail, packed into one buffer.
+//!
+//! The scene keeps the instances of each mesh as a tree of chunks (see [`crate::scene::Chunk`]).
+//! A view walks the trees, and copies what it wants into a buffer of its own, sorted by mesh and
+//! level of detail, so a wood is a few hundred draw calls however its trees stand.
+
+use crate::lod::Level;
+use crate::scene::{FADE, InstanceRaw, MeshDraw, keep};
+use wurld_core::{Mat4, Vec3, Vec4};
+
+/// Instances of one mesh, all with the same detail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Run {
+    pub draw: u32,
+    /// 0 for the mesh itself, 1 and up for its simpler copies.
+    pub level: u32,
+    /// Where in the view's instances.
+    pub first: u32,
+    pub count: u32,
+}
+
+/// How large an instance looks, for leaving out what is too small to see.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Lens {
+    /// From the camera.
+    Perspective,
+    /// A parallel projection of so many pixels per metre, for shadows: nothing needs more
+    /// detail there than it has in the picture.
+    Parallel(f32),
+}
+
+/// What a view is culled for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Culling {
+    /// The clip volume.
+    pub matrix: Mat4,
+    pub lens: Lens,
+    /// Where the camera is, and how many pixels a radian has there. Small things thin out by
+    /// this in every view, so that a leaf that is not drawn has no shadow either.
+    pub eye: Vec3,
+    pub pixels: f32,
+    /// Triangles to aim for by using less detail, and never to pass. 0 is no such number.
+    pub budget: usize,
+    pub limit: usize,
+    /// The detail to start from, where 1 draws the copy of a mesh made for its size on screen,
+    /// and the least to go down to for the budget.
+    pub finest: f32,
+    pub coarsest: f32,
+    /// How far outside the clip volume to look, in metres and per metre from the camera, for
+    /// a view that is kept while the camera moves a little.
+    pub margin: [f32; 2],
+}
+
+/// Below this many pixels an instance is left out, and its shadow.
+const GONE: f32 = 0.6;
+const GONE_SHADOW: f32 = 2.5;
+/// Two levels of a mesh are drawn as one, the finer, if that costs at most this many triangles
+/// in all: about what a draw call costs.
+const JOIN: usize = 3000;
+
+/// The planes of a clip volume, pointing inwards. Planes at infinity are left out.
+fn frustum_planes(m: &Mat4) -> Vec<Vec4> {
+    let (r0, r1, r2, r3) = (m.row(0), m.row(1), m.row(2), m.row(3));
+    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
+        .into_iter()
+        .filter_map(|p| {
+            let length = p.truncate().length();
+            (length > 1e-12).then(|| p / length)
+        })
+        .collect()
+}
+
+/// A mesh as culling sees it: its instances, and the triangles of each level of detail.
+#[derive(Clone, Copy)]
+pub(crate) struct Stock<'a> {
+    pub draw: &'a MeshDraw,
+    pub levels: &'a [Level],
+}
+
+impl Stock<'_> {
+    fn weight(&self, level: usize) -> usize {
+        match level {
+            0 => self.draw.triangles as usize,
+            level => self.levels[level - 1].triangles() as usize,
+        }
+    }
+
+    fn level(&self, pixels: f32) -> usize {
+        self.levels.iter().take_while(|l| l.pixels >= pixels).count()
+    }
+}
+
+/// A chunk in view.
+struct Seen {
+    draw: u32,
+    chunk: u32,
+    /// Distance from the camera to its middle and to its nearest side.
+    from: f32,
+    near: f32,
+    /// Whether all of it is in the clip volume.
+    whole: bool,
+}
+
+/// One instance to draw.
+#[derive(Clone, Copy)]
+struct Pick {
+    instance: u32,
+    pixels: f32,
+}
+
+/// What was chosen.
+#[derive(Default)]
+pub(crate) struct Selection {
+    pub runs: Vec<Run>,
+    pub instances: Vec<InstanceRaw>,
+    pub triangles: usize,
+    /// The detail the budget allowed, between `coarsest` and `finest`.
+    pub detail: f32,
+}
+
+/// Chooses what to draw of a scene's meshes, in the buffers of `out`.
+pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
+    let planes = frustum_planes(&culling.matrix);
+    let mut seen: Vec<Seen> = Vec::new();
+    let mut stack: Vec<u32> = Vec::new();
+    for (d, stock) in stocks.iter().enumerate() {
+        stack.extend(stock.draw.roots.iter().rev());
+        while let Some(c) = stack.pop() {
+            let chunk = &stock.draw.chunks[c as usize];
+            let (centre, radius) = (chunk.sphere.truncate(), chunk.sphere.w);
+            let from = culling.eye.distance(centre);
+            // What thins also grows.
+            let grown = if chunk.thin != 0.0 { chunk.instance_radius } else { 0.0 };
+            let margin = culling.margin[0] + culling.margin[1] * from;
+            let inside = planes
+                .iter()
+                .map(|p| p.dot(centre.extend(1.0)))
+                .fold(f32::INFINITY, f32::min);
+            if inside < -(radius + grown + margin) {
+                continue;
+            }
+            // A chunk that is wide for its distance is partly out of view or partly near.
+            if !chunk.children.is_empty() && radius > 0.4 * from {
+                stack.extend(chunk.children.clone().rev());
+                continue;
+            }
+            seen.push(Seen {
+                draw: d as u32,
+                chunk: c,
+                from,
+                near: (from - radius).max(1e-3),
+                whole: chunk.count == 1 || inside > radius,
+            });
+        }
+    }
+
+    let gone = match culling.lens {
+        Lens::Perspective => GONE,
+        Lens::Parallel(_) => GONE_SHADOW,
+    };
+    // Pixels across at a distance, for something of a radius.
+    let size = |radius: f32, distance: f32| match culling.lens {
+        Lens::Perspective => 2.0 * radius / distance * culling.pixels,
+        Lens::Parallel(scale) => 2.0 * radius * scale.min(culling.pixels / distance),
+    };
+    // About how many triangles the view has at some detail.
+    let weigh = |detail: f32| -> f64 {
+        seen.iter()
+            .map(|s| {
+                let stock = &stocks[s.draw as usize];
+                let chunk = &stock.draw.chunks[s.chunk as usize];
+                let distance = s.from.max(0.5 * chunk.sphere.w).max(1e-3);
+                let mut pixels = size(chunk.instance_radius, distance);
+                let mut count = chunk.count as f32;
+                if chunk.thin != 0.0 {
+                    let share = keep(chunk.thin, culling.pixels * detail / distance);
+                    pixels /= share.sqrt();
+                    let [low, high] = chunk.ranks;
+                    count *= ((share * FADE - low) / (high - low)).clamp(0.0, 1.0);
+                }
+                if pixels < gone {
+                    return 0.0;
+                }
+                count as f64 * stock.weight(stock.level(pixels * detail)) as f64
+            })
+            .sum()
+    };
+    let aim = match (culling.budget, culling.limit) {
+        (0, limit) => limit,
+        (budget, 0) => budget,
+        (budget, limit) => budget.min(limit),
+    } as f64;
+    let mut detail = culling.finest;
+    if aim > 0.0 && weigh(detail) > aim {
+        let (mut low, mut high) = (culling.coarsest, culling.finest);
+        for _ in 0..6 {
+            let middle = (low * high).sqrt();
+            if weigh(middle) > aim {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        detail = low;
+    }
+
+    out.detail = detail;
+    out.triangles = 0;
+    out.runs.clear();
+    out.instances.clear();
+    let mut lists: Vec<Vec<Pick>> = Vec::new();
+    let mut picked: Vec<(Run, Vec<Pick>)> = Vec::new();
+    for group in seen.chunk_by(|a, b| a.draw == b.draw) {
+        let d = group[0].draw;
+        let stock = &stocks[d as usize];
+        lists.resize_with(lists.len().max(stock.levels.len() + 1), Vec::new);
+        for s in group {
+            let chunk = &stock.draw.chunks[s.chunk as usize];
+            let radius = chunk.instance_radius;
+            let places = &stock.draw.places[chunk.first as usize..][..chunk.count as usize];
+            let margin = 2.0 * chunk.instance_reach + culling.margin[0] + culling.margin[1] * s.from;
+            let numbered = (chunk.first..).zip(places).filter(|(_, place)| {
+                s.whole
+                    || planes
+                        .iter()
+                        .all(|p| p.x * place[0] + p.y * place[1] + p.z * place[2] + p.w > -margin)
+            });
+            let share_at = |distance: f32| match chunk.thin {
+                0.0 => 1.0,
+                thin => keep(thin, culling.pixels * detail / distance),
+            };
+            if chunk.count > 1 && chunk.sphere.w > 0.12 * s.from {
+                // Each by its own distance, as the shader will see it.
+                for (instance, &[x, y, z, turn]) in numbered {
+                    let distance = Vec3::new(x, y, z).distance(culling.eye).max(1e-3);
+                    if culling.pixels * detail < turn * distance {
+                        continue;
+                    }
+                    let share = share_at(distance);
+                    let pixels = size(radius, (distance - radius).max(1e-3)) / share.sqrt();
+                    if pixels >= gone {
+                        lists[stock.level(pixels * detail)].push(Pick { instance, pixels });
+                    }
+                }
+            } else {
+                let share = share_at(s.near);
+                let pixels = size(radius, s.near) / share.sqrt();
+                if chunk.ranks[0] >= share * FADE || pixels < gone {
+                    continue;
+                }
+                let list = &mut lists[stock.level(pixels * detail)];
+                let per_metre = culling.pixels * detail / s.near;
+                let kept = numbered.filter(|(_, place)| place[3] <= per_metre);
+                list.extend(kept.map(|(instance, _)| Pick { instance, pixels }));
+            }
+        }
+        // A few at one level go with the next finer one.
+        for level in (1..=stock.levels.len()).rev() {
+            let finer = (0..level).rev().find(|&l| !lists[l].is_empty());
+            if let Some(finer) = finer
+                && lists[level].len() * stock.weight(finer) <= JOIN
+            {
+                let moved = std::mem::take(&mut lists[level]);
+                lists[finer].extend(moved);
+            }
+        }
+        for (level, list) in lists.iter_mut().enumerate().filter(|(_, l)| !l.is_empty()) {
+            let run = Run {
+                draw: d,
+                level: level as u32,
+                first: 0,
+                count: list.len() as u32,
+            };
+            out.triangles += list.len() * stock.weight(level);
+            picked.push((run, std::mem::take(list)));
+        }
+    }
+    if culling.limit > 0 && out.triangles > culling.limit {
+        out.triangles = bound(stocks, &mut picked, culling.limit);
+    }
+    for (mut run, list) in picked {
+        let from = &stocks[run.draw as usize].draw.instances;
+        run.first = out.instances.len() as u32;
+        run.count = list.len() as u32;
+        if run.count > 0 {
+            out.instances.extend(list.iter().map(|p| from[p.instance as usize]));
+            out.runs.push(run);
+        }
+    }
+}
+
+/// Leaves instances out until there are at most `limit` triangles, and returns how many. Every
+/// kind of thing is thinned, the small on screen the most: a wood keeps its near trees and
+/// loses some of the far ones. The largest thing in view is drawn whatever it weighs.
+fn bound(stocks: &[Stock], picked: &mut [(Run, Vec<Pick>)], limit: usize) -> usize {
+    // (when it goes, run, place in the run)
+    let mut order: Vec<(f32, u32, u32)> = Vec::new();
+    for (r, (run, list)) in picked.iter().enumerate() {
+        let from = &stocks[run.draw as usize].draw.instances;
+        order.extend(list.iter().enumerate().map(|(i, pick)| {
+            let rank = from[pick.instance as usize].detail[0];
+            // The first in the order counts for a little, or one of each kind would always stay.
+            ((rank + 1e-3) / pick.pixels.max(1e-3), r as u32, i as u32)
+        }));
+    }
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    let mut left = limit;
+    let mut total = 0;
+    for (n, &(_, r, i)) in order.iter().enumerate() {
+        let (run, list) = &mut picked[r as usize];
+        let each = stocks[run.draw as usize].weight(run.level as usize);
+        if each <= left || n == 0 {
+            left = left.saturating_sub(each);
+            total += each;
+        } else {
+            list[i as usize].pixels = -1.0;
+        }
+    }
+    for (_, list) in picked {
+        list.retain(|p| p.pixels >= 0.0);
+    }
+    total
+}

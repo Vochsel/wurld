@@ -29,6 +29,9 @@ pub(crate) struct InstanceRaw {
     pub tint: [f32; 4],
     /// The plant this is part of: where it stands and how tall it is. See `shaders/wind.wgsl`.
     pub anchor: [f32; 4],
+    /// Where the instance comes in the random order of its chunk, 0 to 1, and the size below
+    /// which it may be left out: see `Thinning`.
+    pub detail: [f32; 2],
 }
 
 #[repr(C)]
@@ -169,6 +172,8 @@ pub(crate) struct GpuMesh {
     pub centre: Vec3,
     pub radius: f32,
     pub triangles: u32,
+    /// Simpler copies for when it is small on screen, each for a smaller size than the last.
+    pub levels: Vec<crate::lod::Level>,
     sprites: Vec<LocalSprite>,
     /// Ribbon vertices the geometry's curves make: two for each point of each polyline.
     /// The ribbons are made from the geometry at each `set_scene`, straight into buffers:
@@ -185,29 +190,88 @@ pub(crate) struct DrawPart {
     pub double_sided: bool,
 }
 
-/// A run of neighbouring instances in a draw's buffer, culled as one. Inside
-/// a chunk the instances are in random order, so drawing the first few is a
-/// fair thinning of the whole chunk.
-#[derive(Clone, Copy)]
+/// A run of neighbouring instances in a draw's buffer, culled as one. Chunks are a tree: four
+/// neighbours are the children of a larger one, so what is far away is a few large chunks and
+/// what is near is small ones, each with the detail its own distance asks for.
+#[derive(Clone)]
 pub(crate) struct Chunk {
     pub first: u32,
     pub count: u32,
     /// Bounding sphere of the chunk's instances: centre and radius.
     pub sphere: Vec4,
-    /// Radius of the largest instance in the chunk.
+    /// Radius of the largest instance in the chunk, and of the largest sphere about an
+    /// instance's origin that holds it.
     pub instance_radius: f32,
+    pub instance_reach: f32,
+    /// The largest [`InstanceRaw::detail`] size in the chunk, with its sign. 0: never thinned.
+    pub thin: f32,
+    /// The part of the random order, 0 to 1, that the chunk's instances have places in: while
+    /// the share that is kept is less, none of them is drawn.
+    pub ranks: [f32; 2],
+    /// The chunks this one is made of. Empty for the smallest.
+    pub children: Range<u32>,
 }
 
-/// All instances of one mesh, in a buffer of their own that is kept between
-/// scenes for as long as the instances stay the same.
+/// How things that a place has by the ten thousand (leaves, blades, pebbles) are thinned as
+/// they get small on screen: a share of them is left out and the rest grow to cover the same
+/// area. `size` is an instance's diameter over the pixels below which this starts; negative
+/// for what stands on the ground, which may only double or it would show. The same rule is in
+/// `shaders/wind.wgsl`, where each instance is tested by its own distance.
+pub(crate) fn keep(size: f32, pixels_per_metre: f32) -> f32 {
+    let q = size.abs() * pixels_per_metre;
+    let least = if size < 0.0 { GROUND } else { CROWN };
+    (q * q).clamp(least, 1.0)
+}
+
+/// An instance starts to shrink away when the share that is kept is this much over its place in
+/// the order. `detail_scale` in `shaders/wind.wgsl` has the same number.
+pub(crate) const FADE: f32 = 1.12;
+
+/// The pixels per metre from which an instance is drawn: [`keep`] solved for its place in the
+/// random order.
+fn turn([rank, size]: [f32; 2]) -> f32 {
+    let share = rank / FADE;
+    if size == 0.0 || share < if size < 0.0 { GROUND } else { CROWN } {
+        0.0
+    } else {
+        share.sqrt() / size.abs()
+    }
+}
+
+/// The least share that is kept: of what stands on the ground, and of the leaves of a crown.
+const GROUND: f32 = 0.25;
+const CROWN: f32 = 0.04;
+
+/// The size at which the instances of a draw begin to thin, as in [`keep`], before scale.
+fn thinning(mesh: &GpuMesh, placed: usize, anchor: &[f32; 4], scale: f32) -> f32 {
+    // Growing happens about the instance's origin: that has to be at the thing itself.
+    if placed < 3000 || mesh.centre.length() > 1.6 * mesh.radius {
+        return 0.0;
+    }
+    let diameter = 2.0 * mesh.radius * scale;
+    if diameter < 0.4 * anchor[3].abs() {
+        // Part of a crown: the more there are, the sooner.
+        let pixels = (3.0 + 4.0 * ln(placed as f32 / 3000.0) / ln(10.0)).min(10.0);
+        diameter / pixels
+    } else {
+        -diameter / 3.5
+    }
+}
+
+/// All instances of one mesh.
 pub(crate) struct MeshDraw {
     pub mesh: usize,
     pub parts: Vec<DrawPart>,
     pub triangles: u32,
-    pub buffer: wgpu::Buffer,
+    /// Kept here, not on the GPU: a view copies what it draws into a buffer of its own.
+    pub instances: Vec<InstanceRaw>,
+    /// Of each instance, what culling looks at: where it is, and how many pixels a metre has
+    /// to have there for its turn to come (see [`turn`]).
+    pub places: Vec<[f32; 4]>,
     pub chunks: Vec<Chunk>,
-    pub count: u32,
-    /// Hash of the instances the buffer was built from.
+    /// The chunks that are not part of a larger one.
+    pub roots: Vec<u32>,
+    /// Hash of the instances.
     hash: u64,
 }
 
@@ -366,12 +430,16 @@ impl GpuScene {
             #[cfg(not(target_arch = "wasm32"))]
             let _ = device.poll(wgpu::PollType::Poll);
         }
-        for geometry in &flat.meshes {
+        let mut placed = vec![0u32; flat.meshes.len()];
+        for instance in &flat.instances {
+            placed[instance.mesh as usize] += 1;
+        }
+        for (geometry, placed) in flat.meshes.iter().zip(placed) {
             let key = Arc::as_ptr(geometry) as usize;
             let generation = self.generation;
             let mesh = self.meshes.entry(key).or_insert_with(|| {
                 stats.meshes_uploaded += 1;
-                upload_mesh(device, geometry)
+                upload_mesh(device, geometry, placed > 2)
             });
             mesh.last_used = generation;
             keys.push(key);
@@ -446,8 +514,8 @@ impl GpuScene {
             if mesh.buffers.is_none() {
                 continue;
             }
-            let (raw, chunks) = build_chunks(mesh, run, &flat.instances, &flat.anchors, limit);
-            for chunk in &chunks {
+            let (raw, chunks, roots) = build_chunks(mesh, run, &flat.instances, &flat.anchors, limit);
+            for chunk in roots.iter().map(|&r| &chunks[r as usize]) {
                 let (c, r) = (chunk.sphere.truncate(), chunk.sphere.w);
                 bounds.add(c - Vec3::splat(r));
                 bounds.add(c + Vec3::splat(r));
@@ -457,18 +525,10 @@ impl GpuScene {
             let mut hasher = wurld_core::StableHasher::new();
             hasher.bytes(bytes);
             let hash = hasher.finish();
-            let buffer = match old.remove(&key) {
-                Some(previous) if previous.hash == hash && previous.count as usize == raw.len() => previous.buffer,
-                _ => {
-                    changed = true;
-                    stats.instance_buffers_uploaded += 1;
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("instances"),
-                        contents: bytes,
-                        usage: wgpu::BufferUsages::VERTEX,
-                    })
-                }
-            };
+            if old.remove(&key).is_none_or(|previous| previous.hash != hash) {
+                changed = true;
+                stats.instance_buffers_uploaded += 1;
+            }
             let parts = mesh
                 .parts
                 .iter()
@@ -486,9 +546,13 @@ impl GpuScene {
                 mesh: key,
                 parts,
                 triangles: mesh.triangles,
-                buffer,
+                places: raw
+                    .iter()
+                    .map(|i| [i.rows[0][3], i.rows[1][3], i.rows[2][3], turn(i.detail)])
+                    .collect(),
+                instances: raw,
                 chunks,
-                count: raw.len() as u32,
+                roots,
                 hash,
             });
         }
@@ -584,21 +648,32 @@ fn spread_bits(v: u32) -> u32 {
     (x | (x << 1)) & 0x5555_5555
 }
 
-/// Packs the instances of one mesh for the GPU: sorted along a space-filling
-/// curve over the ground and cut into chunks of neighbours, each in random
-/// order inside. At most `limit` instances are kept, thinned evenly.
+/// The bits of `n` in reverse, as a fraction: 0, 1/2, 1/4, 3/4, ... Any run of 2^k numbers
+/// has one in each 2^k-th of 0 to 1.
+fn reversed(n: u32) -> f32 {
+    n.reverse_bits() as f32 / 4_294_967_296.0
+}
+
+/// Packs the instances of one mesh for the GPU: sorted along a space-filling curve over the
+/// ground and cut into a tree of chunks. At most `limit` instances are kept, thinned evenly.
+///
+/// Every instance has a place in a random order (`detail.x`) that is even over any
+/// neighbourhood, and what thins with distance is kept in three groups by it, each with a tree
+/// of its own: the first sixteenth, which is all that is drawn far away, the rest of the first
+/// quarter, and the rest.
 fn build_chunks(
     mesh: &GpuMesh,
     run: &[u32],
     instances: &[wurld_core::FlatInstance],
     anchors: &[[f32; 4]],
     limit: usize,
-) -> (Vec<InstanceRaw>, Vec<Chunk>) {
+) -> (Vec<InstanceRaw>, Vec<Chunk>, Vec<u32>) {
     struct Item {
         key: u64,
         index: u32,
         centre: Vec3,
         radius: f32,
+        rank: f32,
     }
     let mut items: Vec<Item> = run
         .iter()
@@ -609,16 +684,12 @@ fn build_chunks(
                 index,
                 centre: m.transform_point3(mesh.centre),
                 radius: mesh.radius * max_scale(m),
+                rank: 0.0,
             }
         })
         .collect();
     let extent = Aabb::from_points(items.iter().map(|i| &i.centre));
     let size = extent.size().max(Vec3::splat(1e-3));
-    // About 128 chunks a draw, so a few hundred tests cull millions of instances.
-    // A heavy mesh, such as a whole tree, is a chunk of its own: each is culled and sized
-    // by itself, so a ceiling on triangles keeps the near ones.
-    let least = if mesh.triangles >= 2000 { 1 } else { 8 };
-    let chunk_size = (items.len() / 128).next_power_of_two().clamp(least, 4096);
     for (n, item) in items.iter_mut().enumerate() {
         let u = ((item.centre.x - extent.min.x) / size.x * 65535.0) as u32;
         let v = ((item.centre.z - extent.min.z) / size.z * 65535.0) as u32;
@@ -626,38 +697,109 @@ fn build_chunks(
         item.key = (morton << 32) | n as u64;
     }
     items.sort_unstable_by_key(|i| i.key);
-    let keep = (limit as f64 / items.len().max(1) as f64).min(1.0);
-    let mut raw = Vec::with_capacity(((items.len() as f64 * keep) as usize).min(items.len()) + 1);
-    let mut chunks = Vec::with_capacity(items.len() / chunk_size + 1);
-    for (c, chunk) in items.chunks_mut(chunk_size).enumerate() {
-        // A random order inside the chunk, the same on every cook.
-        chunk.sort_unstable_by_key(|i| wurld_core::hash::mix32(i.index ^ (c as u32).wrapping_mul(0x9E37_79B9)));
-        let kept = &chunk[..((chunk.len() as f64 * keep).ceil() as usize).clamp(1, chunk.len())];
-        let centre = kept.iter().map(|i| i.centre).sum::<Vec3>() / kept.len() as f32;
-        let (mut radius, mut largest) = (0.0f32, 0.0f32);
-        let first = raw.len() as u32;
-        for item in kept {
-            radius = radius.max(item.centre.distance(centre) + item.radius);
-            largest = largest.max(item.radius);
-            let instance = &instances[item.index as usize];
-            let t = instance.transform.transpose();
-            raw.push(InstanceRaw {
-                rows: [t.x_axis.to_array(), t.y_axis.to_array(), t.z_axis.to_array()],
-                tint: [instance.tint.x, instance.tint.y, instance.tint.z, instance.id as f32],
-                anchor: anchors[item.index as usize],
+    for (n, item) in items.iter_mut().enumerate() {
+        item.rank = reversed(n as u32);
+    }
+    if items.len() > limit {
+        let keep = limit as f32 / items.len() as f32;
+        items.retain(|i| i.rank < keep);
+        items.truncate(limit);
+        for item in &mut items {
+            item.rank /= keep;
+        }
+    }
+    let thin = |item: &Item| {
+        let scale = item.radius / mesh.radius.max(1e-9);
+        thinning(mesh, run.len(), &anchors[item.index as usize], scale)
+    };
+    let groups: &[(f32, f32)] = if items.first().is_some_and(|i| thin(i) != 0.0) {
+        &[(0.0, 1.0 / 16.0), (1.0 / 16.0, 0.25), (0.25, 1.0)]
+    } else {
+        &[(0.0, 1.0)]
+    };
+    // A heavy mesh, such as a whole tree, is a chunk of its own.
+    let smallest = match mesh.triangles {
+        2000.. => 1,
+        500.. => 8,
+        _ => 64,
+    };
+    let mut raw = Vec::with_capacity(items.len());
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let mut roots = Vec::new();
+    for &(low, high) in groups {
+        let group: Vec<&Item> = items
+            .iter()
+            .filter(|i| i.rank >= low && (i.rank < high || high == 1.0))
+            .collect();
+        let mut level = chunks.len()..chunks.len();
+        for chunk in group.chunks(smallest) {
+            let centre = chunk.iter().map(|i| i.centre).sum::<Vec3>() / chunk.len() as f32;
+            let (mut radius, mut largest, mut reach, mut size) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            let first = raw.len() as u32;
+            for item in chunk {
+                radius = radius.max(item.centre.distance(centre) + item.radius);
+                largest = largest.max(item.radius);
+                let instance = &instances[item.index as usize];
+                reach = reach.max(item.radius + item.centre.distance(instance.transform.w_axis.truncate()));
+                let t = instance.transform.transpose();
+                let thin = thin(item);
+                if thin.abs() > size.abs() {
+                    size = thin;
+                }
+                raw.push(InstanceRaw {
+                    rows: [t.x_axis.to_array(), t.y_axis.to_array(), t.z_axis.to_array()],
+                    tint: [instance.tint.x, instance.tint.y, instance.tint.z, instance.id as f32],
+                    anchor: anchors[item.index as usize],
+                    detail: [item.rank, thin],
+                });
+            }
+            chunks.push(Chunk {
+                first,
+                count: chunk.len() as u32,
+                sphere: centre.extend(radius),
+                instance_radius: largest,
+                instance_reach: reach,
+                thin: size,
+                ranks: [low, high],
+                children: 0..0,
             });
         }
-        chunks.push(Chunk {
-            first,
-            count: kept.len() as u32,
-            sphere: centre.extend(radius),
-            instance_radius: largest,
-        });
+        level.end = chunks.len();
+        // Four neighbours at a time become one, up to a few thousand instances.
+        while level.len() > 1 && chunks[level.start].count <= 2048 {
+            let next = chunks.len();
+            for start in level.clone().step_by(4) {
+                let children = start..(start + 4).min(level.end);
+                let of = &chunks[children.clone()];
+                let count: u32 = of.iter().map(|c| c.count).sum();
+                let centre = of.iter().map(|c| c.sphere.truncate() * c.count as f32).sum::<Vec3>() / count as f32;
+                let radius = of
+                    .iter()
+                    .map(|c| c.sphere.truncate().distance(centre) + c.sphere.w)
+                    .fold(0.0, f32::max);
+                chunks.push(Chunk {
+                    first: of[0].first,
+                    count,
+                    sphere: centre.extend(radius),
+                    instance_radius: of.iter().map(|c| c.instance_radius).fold(0.0, f32::max),
+                    instance_reach: of.iter().map(|c| c.instance_reach).fold(0.0, f32::max),
+                    thin: of
+                        .iter()
+                        .map(|c| c.thin)
+                        .fold(0.0, |a: f32, b| if b.abs() > a.abs() { b } else { a }),
+                    ranks: [low, high],
+                    children: children.start as u32..children.end as u32,
+                });
+            }
+            level = next..chunks.len();
+        }
+        roots.extend(level.start as u32..level.end as u32);
     }
-    (raw, chunks)
+    (raw, chunks, roots)
 }
 
-fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
+/// `many` makes simpler copies too, for a mesh placed often enough to be worth them.
+fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, many: bool) -> GpuMesh {
     let mesh = geometry.tri_mesh();
     // Sort triangles by material so each material is one draw.
     let mut order: Vec<u32> = (0..mesh.indices.len() as u32).collect();
@@ -677,7 +819,7 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
         indices.extend_from_slice(&mesh.indices[t as usize]);
         parts.last_mut().expect("a part was just pushed").indices.end = indices.len() as u32;
     }
-    let vertices: Vec<Vertex> = (0..mesh.positions.len())
+    let mut vertices: Vec<Vertex> = (0..mesh.positions.len())
         .map(|i| Vertex {
             position: mesh.positions[i].to_array(),
             normal: mesh.normals[i].to_array(),
@@ -692,6 +834,13 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
         .map(|p| p.distance_squared(centre))
         .fold(0.0, f32::max)
         .sqrt();
+    let triangles = indices.len() as u32 / 3;
+    let levels = if many {
+        let ranges: Vec<Range<u32>> = parts.iter().map(|p| p.indices.clone()).collect();
+        crate::lod::levels(&mut vertices, &mut indices, &ranges, radius)
+    } else {
+        Vec::new()
+    };
     let buffers = (!indices.is_empty()).then(|| {
         (
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -714,7 +863,8 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
         parts,
         centre,
         radius,
-        triangles: indices.len() as u32 / 3,
+        triangles,
+        levels,
         sprites,
         curve_vertices,
         last_used: 0,

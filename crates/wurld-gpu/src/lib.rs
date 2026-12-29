@@ -17,9 +17,11 @@
 //! Buffers are keyed by the `Arc` of the geometry they were built from, so
 //! setting a scene that shares geometry with the last one uploads only what is new.
 
+mod cull;
 mod field;
 pub mod flat;
 mod fx;
+mod lod;
 pub mod pt;
 mod renderer;
 mod scene;
@@ -115,14 +117,14 @@ pub struct GpuSettings {
     pub shadow_distance: f32,
     /// Stops of exposure added to the scene's own.
     pub exposure: f32,
-    /// Most triangles to draw in a frame. Beyond it, instances that are small
-    /// on screen are thinned. 0 is no limit.
+    /// How many triangles a frame aims for. Beyond it everything small on screen is drawn
+    /// with less detail (simpler copies, fewer and larger leaves), down to a quarter. At
+    /// `smooth` it counts as at most 2.5 million, at `auto` as at most 5. 0 is no aim.
     pub triangle_budget: usize,
-    /// A ceiling the budget does not have: the budget only thins what is small on screen,
-    /// so a forest of heavy trees still draws hundreds of millions of triangles. Beyond
-    /// this many, the instances smallest on screen are left out altogether: the distance
-    /// of a heavy place thins and then empties. 0 is the ceiling of the quality: 4 million
-    /// at `smooth`, 6 at `auto`, 16 at `high`.
+    /// A ceiling the budget does not have. Where less detail is not enough, instances are
+    /// thinned, the smallest on screen the most, and then left out: the distance of a heavy
+    /// place empties. 0 is the ceiling of the quality: 5 million at `smooth`, 8 at `auto`,
+    /// 20 at `high`.
     pub triangle_limit: usize,
     /// Most mesh placements to keep on the GPU. A scene with more (a forest
     /// of trees with leaves) is thinned as [`flat::flatten`] describes.
@@ -145,7 +147,7 @@ impl Default for GpuSettings {
             shadow_resolution: 0,
             shadow_distance: 0.0,
             exposure: 0.0,
-            triangle_budget: 3_000_000,
+            triangle_budget: 12_000_000,
             triangle_limit: 0,
             // A browser tab has far less memory to spend than a workstation.
             instance_budget: if cfg!(target_arch = "wasm32") {

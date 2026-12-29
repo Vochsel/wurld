@@ -1,5 +1,6 @@
 //! Device set-up, pipelines and the frame.
 
+use crate::cull::{Culling, Lens, Selection, Stock, select};
 use crate::field::{CloudField, WaterLevels};
 use crate::fx::{self, Targets, Timer};
 use crate::scene::{
@@ -112,24 +113,73 @@ pub(crate) enum CanvasTarget {
     Offscreen(web_sys::OffscreenCanvas),
 }
 
-/// What to draw for one view: runs of instances in each draw's buffer.
+/// What to draw for one view, and what it was chosen for.
 #[derive(Default)]
 struct View {
-    /// For each draw of the scene, runs of (first instance, count).
-    runs: Vec<Vec<(u32, u32)>>,
-    instances: usize,
-    triangles: usize,
-    /// What this was culled for.
-    key: Option<(Mat4, Detail, u64)>,
+    chosen: Selection,
+    /// The instances on the GPU, in a buffer that only grows.
+    buffer: Option<wgpu::Buffer>,
+    key: Option<(Culling, u64)>,
 }
 
-/// How large an instance looks, for leaving out what is too small to see.
-#[derive(Clone, Copy, PartialEq)]
-enum Detail {
-    /// From an eye point: `scale` is pixels per radian.
-    Perspective { eye: Vec3, scale: f32 },
-    /// A parallel projection of `scale` pixels per metre.
-    Parallel { scale: f32 },
+impl View {
+    /// How far the camera has moved since this was chosen, as a share of the margin it was
+    /// chosen with. From 1 on, something in view may be missing.
+    fn age(&self, culling: &Culling, version: u64) -> f32 {
+        let Some((was, of)) = &self.key else {
+            return f32::INFINITY;
+        };
+        let turned = match (was.lens, culling.lens) {
+            (Lens::Perspective, Lens::Perspective) => {
+                let forward = |c: &Culling| c.matrix.row(3).truncate().normalize_or_zero();
+                forward(was).distance(forward(culling))
+            }
+            // A cascade follows the camera: its place in the world, in half its width.
+            (Lens::Parallel(a), Lens::Parallel(b)) if (a / b - 1.0).abs() < 0.02 => (was.matrix.w_axis
+                - culling.matrix.w_axis)
+                .truncate()
+                .abs()
+                .max_element(),
+            _ => f32::INFINITY,
+        };
+        let same = *of == version
+            && (was.pixels / culling.pixels - 1.0).abs() < 0.15
+            && (was.budget, was.limit, was.finest) == (culling.budget, culling.limit, culling.finest);
+        if same {
+            (was.eye.distance(culling.eye) / was.margin[0]).max(turned / was.margin[1])
+        } else {
+            f32::INFINITY
+        }
+    }
+
+    fn cull(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, culling: Culling) {
+        self.key = Some((culling, scene.instance_version));
+        let stocks: Vec<Stock> = scene
+            .draws
+            .iter()
+            .map(|draw| Stock {
+                draw,
+                levels: &scene.mesh(draw.mesh).levels,
+            })
+            .collect();
+        select(&stocks, &culling, &mut self.chosen);
+        let bytes: &[u8] = bytemuck::cast_slice(&self.chosen.instances);
+        if bytes.is_empty() {
+            return;
+        }
+        let size = bytes.len() as u64;
+        let buffer = match self.buffer.take() {
+            Some(buffer) if buffer.size() >= size => buffer,
+            _ => device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("instances in view"),
+                size: (size + size / 2).min(device.limits().max_buffer_size).max(size),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
+        queue.write_buffer(&buffer, 0, bytes);
+        self.buffer = Some(buffer);
+    }
 }
 
 struct Pipelines {
@@ -216,6 +266,8 @@ pub(crate) struct Inner {
     targets: Targets,
     scene: GpuScene,
     views: [View; VIEWS],
+    /// The camera of the last frame: where it was, where it looked, and its clip volume.
+    last_camera: (Vec3, Vec3, Mat4),
     sky: SkyDome,
     sky_texture: wgpu::Texture,
     sh: [Vec3; 9],
@@ -388,131 +440,6 @@ fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f3
         Vec4::new(0.0, 0.0, -1.0 / d, 0.0),
         Vec4::new(-(right + left) / w, -(top + bottom) / h, -near / d, 1.0),
     )
-}
-
-/// The planes of a clip volume, pointing inwards. Planes at infinity are left out.
-fn frustum_planes(m: &Mat4) -> Vec<Vec4> {
-    let (r0, r1, r2, r3) = (m.row(0), m.row(1), m.row(2), m.row(3));
-    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
-        .into_iter()
-        .filter_map(|p| {
-            let length = p.truncate().length();
-            (length > 1e-12).then(|| p / length)
-        })
-        .collect()
-}
-
-impl View {
-    /// Chooses what to draw: chunks of instances inside the clip volume of
-    /// `matrix`, thinned where instances are only a few pixels across, and
-    /// thinned further if that still is more than `budget` triangles.
-    fn cull(&mut self, scene: &GpuScene, matrix: &Mat4, detail: Detail, budget: usize, limit: usize) {
-        let key = (*matrix, detail, scene.instance_version);
-        if self.key == Some(key) {
-            return;
-        }
-        self.key = Some(key);
-        let planes = frustum_planes(matrix);
-        // Below `GONE` pixels an instance is left out; below `FULL` only some are drawn.
-        const GONE: f32 = 0.6;
-        const FULL: f32 = 4.0;
-        // (draw, chunk, instances wanted, pixels)
-        let mut picks: Vec<(u32, u32, u32, f32)> = Vec::new();
-        let mut triangles = 0usize;
-        for (d, draw) in scene.draws.iter().enumerate() {
-            for (c, chunk) in draw.chunks.iter().enumerate() {
-                let centre = chunk.sphere.truncate();
-                let point = centre.extend(1.0);
-                if planes.iter().any(|p| p.dot(point) < -chunk.sphere.w) {
-                    continue;
-                }
-                let pixels = match detail {
-                    Detail::Perspective { eye, scale } => {
-                        let distance = (eye.distance(centre) - chunk.sphere.w).max(1e-3);
-                        2.0 * chunk.instance_radius / distance * scale
-                    }
-                    Detail::Parallel { scale } => 2.0 * chunk.instance_radius * scale,
-                };
-                if pixels < GONE {
-                    continue;
-                }
-                let keep = ((pixels - GONE) / (FULL - GONE)).clamp(0.0, 1.0);
-                let count = ((chunk.count as f32 * keep).ceil() as u32).clamp(1, chunk.count);
-                triangles += count as usize * draw.triangles as usize;
-                picks.push((d as u32, c as u32, count, pixels));
-            }
-        }
-        if budget > 0 && triangles > budget {
-            // Over budget: take from the instances that are small on screen.
-            let small = |pixels: f32| pixels < 160.0;
-            let fixed: usize = picks
-                .iter()
-                .filter(|p| !small(p.3))
-                .map(|p| p.2 as usize * scene.draws[p.0 as usize].triangles as usize)
-                .sum();
-            let factor = (budget.saturating_sub(fixed) as f32 / (triangles - fixed).max(1) as f32).clamp(0.02, 1.0);
-            for pick in picks.iter_mut().filter(|p| small(p.3)) {
-                pick.2 = ((pick.2 as f32 * factor).ceil() as u32).max(1);
-            }
-        }
-        if limit > 0 {
-            // A ceiling. First every chunk is thinned, the small on screen the most: a wood
-            // keeps its near trees and loses some of the far ones, not whole kinds of thing.
-            let weigh = |picks: &[(u32, u32, u32, f32)], k: f32| -> usize {
-                picks
-                    .iter()
-                    .map(|p| {
-                        let keep = (k * p.3).min(1.0);
-                        ((p.2 as f32 * keep).ceil() as usize).max(1) * scene.draws[p.0 as usize].triangles as usize
-                    })
-                    .sum()
-            };
-            // Where even one of each chunk is too much, thinning cannot do it: see below.
-            if weigh(&picks, f32::MAX) > limit && weigh(&picks, 0.0) <= limit {
-                // The share kept is `k` times the size in pixels, at most all: find `k`.
-                let (mut low, mut high) = (0.0f32, 1.0f32);
-                for _ in 0..24 {
-                    let k = (low + high) * 0.5;
-                    if weigh(&picks, k) > limit {
-                        high = k;
-                    } else {
-                        low = k;
-                    }
-                }
-                for pick in &mut picks {
-                    pick.2 = ((pick.2 as f32 * (low * pick.3).min(1.0)).ceil() as u32).max(1);
-                }
-            }
-            // Otherwise the largest on screen come first, and nothing once it is reached.
-            let mut order: Vec<usize> = (0..picks.len()).collect();
-            order.sort_by(|&a, &b| picks[b].3.total_cmp(&picks[a].3).then(a.cmp(&b)));
-            let mut left = limit;
-            for (rank, i) in order.into_iter().enumerate() {
-                let each = (scene.draws[picks[i].0 as usize].triangles as usize).max(1);
-                // The largest thing in view is drawn whatever it weighs.
-                let fit = (left / each).max((rank == 0) as usize);
-                picks[i].2 = picks[i].2.min(fit as u32);
-                left = left.saturating_sub(picks[i].2 as usize * each);
-            }
-            picks.retain(|pick| pick.2 > 0);
-        }
-        self.runs.clear();
-        self.runs.resize(scene.draws.len(), Vec::new());
-        self.instances = 0;
-        self.triangles = 0;
-        for (d, c, count, _) in picks {
-            let draw = &scene.draws[d as usize];
-            let chunk = &draw.chunks[c as usize];
-            self.instances += count as usize;
-            self.triangles += count as usize * draw.triangles as usize;
-            let runs = &mut self.runs[d as usize];
-            // Whole neighbouring chunks join into one run.
-            match runs.last_mut() {
-                Some((first, length)) if *first + *length == chunk.first && count == chunk.count => *length += count,
-                _ => runs.push((chunk.first, count)),
-            }
-        }
-    }
 }
 
 struct Cascades {
@@ -855,6 +782,7 @@ impl Inner {
             targets,
             scene,
             views: Default::default(),
+            last_camera: (Vec3::ZERO, Vec3::ZERO, Mat4::ZERO),
             sh: sky.irradiance_sh(),
             sky,
             sky_texture,
@@ -1129,7 +1057,7 @@ impl Inner {
             wgpu::VertexBufferLayout {
                 array_stride: size_of::<InstanceRaw>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4],
+                attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x2],
             },
         ];
         let premultiplied = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
@@ -2085,39 +2013,93 @@ impl Inner {
         let view_proj = jittered * camera.view_matrix();
         self.update_clouds(camera, time);
         let cascades = self.cascades(camera, aspect);
-        let uniform = self.frame_uniform(camera, time, view_proj, plain, jitter, near, &cascades);
+        let mut uniform = self.frame_uniform(camera, time, view_proj, plain, jitter, near, &cascades);
+
+        // What a frame may weigh by quality: `auto` has to hold on a laptop.
+        let (budget, limit, finest) = match self.settings.quality {
+            Quality::Smooth => (self.settings.triangle_budget.min(2_500_000), 5_000_000, 0.8),
+            Quality::Auto => (self.settings.triangle_budget.min(5_000_000), 8_000_000, 1.0),
+            // No machine draws the thousand million triangles a wood asks for.
+            Quality::High => (self.settings.triangle_budget, 20_000_000, 2.0),
+        };
+        let limit = match self.settings.triangle_limit {
+            0 => limit,
+            limit => limit,
+        };
+        // Culled without the jitter, a little wider than the view, and kept while the camera
+        // moves by less than that. The faster it moves the wider, so that a flight has a few
+        // frames between one time and the next. Once it rests, every view is chosen anew, so
+        // that a still depends only on where it was taken from.
+        let (was_eye, was_forward, was_plain) = self.last_camera;
+        let forward = plain.row(3).truncate().normalize_or_zero();
+        self.last_camera = (camera.position, forward, plain);
+        let resting = was_plain == plain;
+        let first = was_plain == Mat4::ZERO;
+        let speed = if first { 0.0 } else { was_eye.distance(camera.position) };
+        let spin = if first { 0.0 } else { was_forward.distance(forward) };
+        let culling = Culling {
+            matrix: plain,
+            lens: Lens::Perspective,
+            eye: camera.position,
+            pixels: height as f32 / (2.0 * tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5)),
+            budget,
+            limit,
+            finest,
+            coarsest: finest * 0.25,
+            margin: if resting || first {
+                [1.0, 0.1]
+            } else {
+                [(speed * 10.0).clamp(1.0, 15.0), (spin * 10.0).clamp(0.1, 0.4)]
+            },
+        };
+        let version = self.scene.instance_version;
+        // One view a frame is renewed before it has to be.
+        let mut spare = true;
+        let mut renew = |view: &View, culling: &Culling| {
+            let age = view.age(culling, version);
+            let exact = view.key.is_some_and(|(was, of)| {
+                of == version
+                    && was.matrix == culling.matrix
+                    && was.margin == culling.margin
+                    && was.pixels == culling.pixels
+            });
+            if age >= 0.9 || (resting && !exact) {
+                return true;
+            }
+            age >= 0.4 && std::mem::replace(&mut spare, false)
+        };
+        if renew(&self.views[0], &culling) {
+            self.views[0].cull(&self.device, &self.queue, &self.scene, culling);
+        }
+        // Leaves thin out in the shaders by the detail the view settled for.
+        let small = culling.pixels * self.views[0].chosen.detail;
+        uniform.wind_time[3] = small;
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
-
-        // What a frame may weigh by quality: `auto` has to hold on a laptop, so it also has a
-        // ceiling (the distance of a heavy place empties) unless the host set its own.
-        let budget = match self.settings.quality {
-            Quality::High => self.settings.triangle_budget,
-            _ => self.settings.triangle_budget.min(2_500_000),
-        };
-        let limit = match (self.settings.triangle_limit, self.settings.quality) {
-            (0, Quality::Auto) => 6_000_000,
-            (0, Quality::Smooth) => 4_000_000,
-            // No machine draws the thousand million triangles a wood asks for.
-            (0, Quality::High) => 16_000_000,
-            (limit, _) => limit,
-        };
-        let scale = height as f32 / (2.0 * tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5));
-        let eye = Detail::Perspective {
-            eye: camera.position,
-            scale,
-        };
-        // Culled without the jitter, so a still view is culled once.
-        self.views[0].cull(&self.scene, &plain, eye, budget, limit);
         for i in 0..cascades.count {
-            let detail = Detail::Parallel {
-                scale: 1.0 / cascades.texel[i],
+            let culling = Culling {
+                matrix: cascades.matrices[i],
+                lens: Lens::Parallel(1.0 / cascades.texel[i]),
+                pixels: small,
+                budget: budget / 4,
+                limit: limit / 2,
+                finest: 1.0,
+                coarsest: 0.1,
+                ..culling
             };
-            self.views[1 + i].cull(&self.scene, &cascades.matrices[i], detail, budget / 2, limit / 2);
+            let view = &mut self.views[1 + i];
+            if renew(view, &culling) {
+                view.cull(&self.device, &self.queue, &self.scene, culling);
+            }
             let shadow = ShadowUniform {
                 view_proj: cascades.matrices[i].to_cols_array_2d(),
                 wind: uniform.wind,
-                more: [uniform.wind_time[0], time, uniform.wind_time[2], 0.0],
+                more: [
+                    uniform.wind_time[0],
+                    time,
+                    uniform.wind_time[2],
+                    small * self.views[1 + i].chosen.detail,
+                ],
                 camera: uniform.camera,
             };
             self.queue.write_buffer(
@@ -2148,7 +2130,7 @@ impl Inner {
         };
 
         let mut stats = RenderStats {
-            visible_instances: self.views[0].instances,
+            visible_instances: self.views[0].chosen.instances.len(),
             accumulated: self.averaged,
             render_size: self.targets.size,
             ..self.stats
@@ -2208,25 +2190,29 @@ impl Inner {
                 pass.set_viewport((i % 2) as f32 * size, (i / 2) as f32 * size, size, size, 0.0, 1.0);
                 pass.set_bind_group(0, &self.shadow_bind_group, &[i as u32 * self.shadow_stride]);
                 let view = &self.views[1 + i];
+                let Some(instances) = &view.buffer else {
+                    continue;
+                };
                 let stride = size_of::<InstanceRaw>() as u64;
-                for (draw, runs) in self.scene.draws.iter().zip(&view.runs) {
-                    let Some((vertex, index)) = &self.scene.mesh(draw.mesh).buffers else {
+                let mut bound = u32::MAX;
+                for run in &view.chosen.runs {
+                    let draw = &self.scene.draws[run.draw as usize];
+                    let mesh = self.scene.mesh(draw.mesh);
+                    let Some((vertex, index)) = &mesh.buffers else {
                         continue;
                     };
-                    if runs.is_empty() {
-                        continue;
+                    if std::mem::replace(&mut bound, run.draw) != run.draw {
+                        pass.set_vertex_buffer(0, vertex.slice(..));
+                        pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
                     }
-                    pass.set_vertex_buffer(0, vertex.slice(..));
-                    pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
-                    for &(first, count) in runs {
-                        pass.set_vertex_buffer(
-                            1,
-                            draw.buffer
-                                .slice(first as u64 * stride..(first + count) as u64 * stride),
-                        );
-                        pass.draw_indexed(0..draw.triangles * 3, 0, 0..count);
-                        stats.draw_calls += 1;
-                    }
+                    let first = run.first as u64 * stride;
+                    pass.set_vertex_buffer(1, instances.slice(first..first + run.count as u64 * stride));
+                    let indices = match run.level {
+                        0 => 0..draw.triangles * 3,
+                        level => mesh.levels[level as usize - 1].indices.clone(),
+                    };
+                    pass.draw_indexed(indices, 0, 0..run.count);
+                    stats.draw_calls += 1;
                 }
             }
         }
@@ -2277,34 +2263,40 @@ impl Inner {
             let view = &self.views[0];
             let stride = size_of::<InstanceRaw>() as u64;
             let mut double = None;
-            for (draw, runs) in self.scene.draws.iter().zip(&view.runs) {
-                let Some((vertex, index)) = &self.scene.mesh(draw.mesh).buffers else {
+            let mut bound = u32::MAX;
+            for (run, instances) in view.chosen.runs.iter().zip(view.buffer.iter().cycle()) {
+                let draw = &self.scene.draws[run.draw as usize];
+                let mesh = self.scene.mesh(draw.mesh);
+                let Some((vertex, index)) = &mesh.buffers else {
                     continue;
                 };
-                if runs.is_empty() {
-                    continue;
+                if std::mem::replace(&mut bound, run.draw) != run.draw {
+                    pass.set_vertex_buffer(0, vertex.slice(..));
+                    pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
                 }
-                pass.set_vertex_buffer(0, vertex.slice(..));
-                pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
-                for &(first, count) in runs {
-                    pass.set_vertex_buffer(
-                        1,
-                        draw.buffer
-                            .slice(first as u64 * stride..(first + count) as u64 * stride),
-                    );
-                    for part in &draw.parts {
-                        if double != Some(part.double_sided) {
-                            double = Some(part.double_sided);
-                            pass.set_pipeline(if part.double_sided {
-                                &self.pipelines.mesh_double
-                            } else {
-                                &self.pipelines.mesh
-                            });
-                        }
-                        pass.set_bind_group(1, &self.scene.material_bind_group, &[part.material_offset]);
-                        pass.draw_indexed(part.indices.clone(), 0, 0..count);
-                        stats.draw_calls += 1;
+                let first = run.first as u64 * stride;
+                pass.set_vertex_buffer(1, instances.slice(first..first + run.count as u64 * stride));
+                for (i, part) in draw.parts.iter().enumerate() {
+                    let indices = match run.level {
+                        0 => part.indices.clone(),
+                        level => mesh.levels[level as usize - 1].parts[i].clone(),
+                    };
+                    if indices.is_empty() {
+                        continue;
                     }
+                    // A twig that has become a card is seen from both sides.
+                    let both = part.double_sided || run.level > 0;
+                    if double != Some(both) {
+                        double = Some(both);
+                        pass.set_pipeline(if both {
+                            &self.pipelines.mesh_double
+                        } else {
+                            &self.pipelines.mesh
+                        });
+                    }
+                    pass.set_bind_group(1, &self.scene.material_bind_group, &[part.material_offset]);
+                    pass.draw_indexed(indices, 0, 0..run.count);
+                    stats.draw_calls += 1;
                 }
             }
             for (vertex, index, count) in &self.scene.ribbons {
@@ -2314,7 +2306,7 @@ impl Inner {
                 pass.draw_indexed(0..*count, 0, 0..1);
                 stats.draw_calls += 1;
             }
-            stats.triangles = view.triangles;
+            stats.triangles = view.chosen.triangles;
             pass.set_pipeline(&self.pipelines.sky);
             pass.draw(0..3, 0..1);
             stats.draw_calls += 1;

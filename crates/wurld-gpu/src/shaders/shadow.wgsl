@@ -1,7 +1,7 @@
 struct ShadowPass {
     view_proj: mat4x4<f32>,
     wind: vec4<f32>,
-    more: vec4<f32>,   // turbulence, time, impostor distance over height, unused
+    more: vec4<f32>,   // turbulence, time, impostor distance over height, pixels per radian for thinning small things
     camera: vec4<f32>,
 }
 
@@ -13,11 +13,13 @@ struct VertexIn {
     @location(4) m1: vec4<f32>,
     @location(5) m2: vec4<f32>,
     @location(7) anchor: vec4<f32>,
+    @location(8) detail: vec2<f32>,
 }
 
 @vertex
 fn vs_main(in: VertexIn) -> @builtin(position) vec4<f32> {
-    let p = vec4<f32>(in.position, 1.0);
+    let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
+    let p = vec4<f32>(in.position * detail_scale(in.detail, origin, pass_data.camera.xyz, pass_data.more.w), 1.0);
     let rest = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
     let world = rest + wind_offset(rest, in.anchor, pass_data.wind, pass_data.more.x, pass_data.more.y);
     if in.anchor.w < 0.0 && distance(pass_data.camera.xyz, in.anchor.xyz) > -in.anchor.w * pass_data.more.z {

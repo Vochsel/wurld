@@ -22,6 +22,7 @@ struct VertexIn {
     @location(5) m2: vec4<f32>,
     @location(6) tint: vec4<f32>,
     @location(7) anchor: vec4<f32>,
+    @location(8) detail: vec2<f32>,
 }
 
 struct VertexOut {
@@ -43,7 +44,8 @@ struct Lit {
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
-    let p = vec4<f32>(in.position, 1.0);
+    let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
+    let p = vec4<f32>(in.position * detail_scale(in.detail, origin, frame.camera.xyz, frame.wind_time.w), 1.0);
     let rest = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
     let world = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.camera.w);
     let was = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.wind_time.y);

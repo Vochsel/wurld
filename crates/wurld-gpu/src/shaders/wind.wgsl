@@ -33,3 +33,20 @@ fn wind_offset(world: vec3<f32>, anchor: vec4<f32>, wind: vec4<f32>, turbulence:
     offset += vec3<f32>(sin(leaf + time * 11.0), 0.6 * sin(leaf * 1.3 + time * 13.0), sin(leaf * 0.7 + time * 9.0)) * (0.0016 * gusty);
     return offset;
 }
+
+// Leaves, blades and pebbles thin out as they get small on screen, and the ones that stay grow
+// to cover the same area. `detail` is an instance's place in a random order, 0 to 1, and its
+// diameter over the pixels below which this starts, negative for what may only double. The
+// same rule as `scene::keep`, which leaves out whole runs before they get here. An instance
+// shrinks away as its turn comes, so nothing pops.
+fn detail_scale(detail: vec2<f32>, origin: vec3<f32>, eye: vec3<f32>, pixels: f32) -> f32 {
+    if detail.y == 0.0 || pixels <= 0.0 {
+        return 1.0;
+    }
+    let q = abs(detail.y) * pixels / max(distance(origin, eye), 1e-3);
+    if q >= 1.0 {
+        return 1.0;
+    }
+    let share = max(q * q, select(0.04, 0.25, detail.y < 0.0));
+    return clamp((share * 1.12 - detail.x) / (share * 0.12), 0.0, 1.0) / sqrt(share);
+}
