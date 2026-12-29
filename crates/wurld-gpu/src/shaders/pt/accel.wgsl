@@ -60,9 +60,9 @@ fn material_alpha(material: u32, shadow: bool) -> f32 {
 
 // Where a ray crosses a triangle: (t, u, v), with t negative for a miss.
 fn tri_cross(tri: vec4<u32>, velocities: u32, vertex_base: u32, o: vec3<f32>, d: vec3<f32>, t_max: f32, time: f32) -> vec3<f32> {
-    var p0 = F(BASE0.w + 2u * tri.x).xyz;
-    var p1 = F(BASE0.w + 2u * tri.y).xyz;
-    var p2 = F(BASE0.w + 2u * tri.z).xyz;
+    var p0 = F(BASE0.w + tri.x).xyz;
+    var p1 = F(BASE0.w + tri.y).xyz;
+    var p2 = F(BASE0.w + tri.z).xyz;
     if velocities != NONE {
         let b = BASE1.x + velocities - vertex_base;
         p0 += F(b + tri.x).xyz * time;
@@ -142,6 +142,21 @@ fn round_cone(ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, ra: f3
         }
     }
     return best;
+}
+
+// Three floats of a column, by the index of the first word.
+fn W3(i: u32) -> vec3<f32> {
+    return vec3<f32>(Wf(i), Wf(i + 1u), Wf(i + 2u));
+}
+
+// A vertex normal, from the 32 bits `pack::octahedral` makes of it.
+fn octahedral(bits: u32) -> vec3<f32> {
+    let p = (vec2<f32>(f32(bits & 0xffffu), f32(bits >> 16u)) - 32767.0) / 32767.0;
+    var n = vec3<f32>(p, 1.0 - abs(p.x) - abs(p.y));
+    let t = max(-n.z, 0.0);
+    n.x += select(t, -t, n.x >= 0.0);
+    n.y += select(t, -t, n.y >= 0.0);
+    return normalize(n);
 }
 
 fn rows_point(q: u32, p: vec3<f32>) -> vec3<f32> {
@@ -580,15 +595,15 @@ fn surface(root: u32, hit: Hit, o: vec3<f32>, d: vec3<f32>, time: f32) -> Surfac
     if hit.kind == KIND_TRIANGLE {
         let tri = Q(BASE0.z + o1.x + hit.prim);
         let w = 1.0 - hit.u - hit.v;
-        let a0 = F(BASE0.w + 2u * tri.x);
-        let a1 = F(BASE0.w + 2u * tri.y);
-        let a2 = F(BASE0.w + 2u * tri.z);
+        let a0 = F(BASE0.w + tri.x);
+        let a1 = F(BASE0.w + tri.y);
+        let a2 = F(BASE0.w + tri.z);
         var p0 = a0.xyz;
         var p1 = a1.xyz;
         var p2 = a2.xyz;
-        let n0 = vec3<f32>(a0.w, F(BASE0.w + 2u * tri.x + 1u).xy);
-        let n1 = vec3<f32>(a1.w, F(BASE0.w + 2u * tri.y + 1u).xy);
-        let n2 = vec3<f32>(a2.w, F(BASE0.w + 2u * tri.z + 1u).xy);
+        let n0 = octahedral(Q(BASE0.w + tri.x).w);
+        let n1 = octahedral(Q(BASE0.w + tri.y).w);
+        let n2 = octahedral(Q(BASE0.w + tri.z).w);
         let local = tri.xyz - vec3<u32>(o1.y);
         if o3.y != NONE {
             let b = BASE1.x + o3.y;
@@ -610,8 +625,8 @@ fn surface(root: u32, hit: Hit, o: vec3<f32>, d: vec3<f32>, time: f32) -> Surfac
         let lifted = (d0 - n0 * min(dot(d0, n0), 0.0)) * w + (d1 - n1 * min(dot(d1, n1), 0.0)) * hit.u + (d2 - n2 * min(dot(d2, n2), 0.0)) * hit.v;
         s.smooth_position = position + lin * lifted;
         if o3.z != NONE {
-            let b = BASE1.x + o3.z;
-            s.object_position = F(b + local.x).xyz * w + F(b + local.y).xyz * hit.u + F(b + local.z).xyz * hit.v;
+            let b = BASE1.y + o3.z;
+            s.object_position = W3(b + 3u * local.x) * w + W3(b + 3u * local.y) * hit.u + W3(b + 3u * local.z) * hit.v;
         } else {
             s.object_position = a0.xyz * w + a1.xyz * hit.u + a2.xyz * hit.v;
         }
@@ -620,8 +635,8 @@ fn surface(root: u32, hit: Hit, o: vec3<f32>, d: vec3<f32>, time: f32) -> Surfac
         s.normal = select(geometric, shading, dot(shading, geometric) > 0.0);
         s.color = tint;
         if o3.x != NONE {
-            let b = BASE1.x + o3.x;
-            s.color = tint * (F(b + local.x).xyz * w + F(b + local.y).xyz * hit.u + F(b + local.z).xyz * hit.v);
+            let b = BASE1.y + o3.x;
+            s.color = tint * (W3(b + 3u * local.x) * w + W3(b + 3u * local.y) * hit.u + W3(b + 3u * local.z) * hit.v);
         }
         s.material = tri.w;
         s.id = id;

@@ -70,7 +70,7 @@ slots! {
     CAMERA,
     /// nodes (quad), order (word), triangles (quad), vertices (quad)
     BASE0,
-    /// extra (quad), integer words (word), segments (quad), spheres (quad)
+    /// velocities (quad), integer words and columns (word), segments (quad), spheres (quad)
     BASE1,
     /// children (quad), motions (quad), objects (quad), materials (quad)
     BASE2,
@@ -106,7 +106,7 @@ slots! {
 
 /// Quads per record of each section.
 pub const NODE_QUADS: u32 = 2;
-pub const VERTEX_QUADS: u32 = 2;
+pub const VERTEX_QUADS: u32 = 1;
 pub const SEGMENT_QUADS: u32 = 3;
 pub const SPHERE_QUADS: u32 = 3;
 pub const CHILD_QUADS: u32 = 8;
@@ -140,6 +140,19 @@ fn f(v: f32) -> u32 {
 
 fn v3(v: Vec3, w: u32) -> [u32; 4] {
     [f(v.x), f(v.y), f(v.z), w]
+}
+
+/// A unit vector in 32 bits (Meyer et al. 2010): exact to about a thousandth of a degree.
+/// A vertex is then one quad, which halves the largest section of a big scene.
+fn octahedral(n: Vec3) -> u32 {
+    let n = n.normalize_or(Vec3::Y);
+    let sum = n.x.abs() + n.y.abs() + n.z.abs();
+    let (mut x, mut y) = (n.x / sum, n.y / sum);
+    if n.z < 0.0 {
+        (x, y) = ((1.0 - y.abs()).copysign(x), (1.0 - x.abs()).copysign(y));
+    }
+    let pack = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0 + 32767.5).floor() as u32;
+    pack(x) | pack(y) << 16
 }
 
 fn rows(a: &Affine3A) -> [[u32; 4]; 3] {
@@ -184,14 +197,13 @@ impl Sections {
         first_node
     }
 
+    /// A column of three floats per vertex, among the integer words.
     fn column(&mut self, values: Option<&Vec<Vec3>>) -> u32 {
         match values {
             None => NONE,
             Some(values) => {
-                let base = self.extra.len() as u32 / 4;
-                for &v in values {
-                    self.extra.extend_from_slice(&v3(v, 0));
-                }
+                let base = self.iwords.len() as u32;
+                self.iwords.extend(values.iter().flat_map(|v| [f(v.x), f(v.y), f(v.z)]));
                 base
             }
         }
@@ -211,13 +223,18 @@ impl Sections {
                     .extend_from_slice(&[t[0] + vertex_base, t[1] + vertex_base, t[2] + vertex_base, m]);
             }
             for (&p, &n) in mesh.positions.iter().zip(&mesh.normals) {
-                self.verts.extend_from_slice(&v3(p, f(n.x)));
-                self.verts.extend_from_slice(&[f(n.y), f(n.z), 0, 0]);
+                self.verts.extend_from_slice(&v3(p, octahedral(n)));
             }
             o[2][1] |= mesh.cutout as u32;
             o[2][3] = self.bvh(&mesh.solid_bvh, KIND_SOLID);
             o[3][0] = self.column(mesh.colors.as_ref());
-            o[3][1] = self.column(mesh.velocities.as_ref());
+            if let Some(velocities) = &mesh.velocities {
+                // Read for every triangle a ray tests, so kept as whole quads.
+                o[3][1] = self.extra.len() as u32 / 4;
+                for &v in velocities {
+                    self.extra.extend_from_slice(&v3(v, 0));
+                }
+            }
             o[3][2] = self.column(mesh.rest.as_ref());
             if let Some(ids) = &mesh.ids {
                 o[3][3] = self.iwords.len() as u32;

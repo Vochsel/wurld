@@ -32,9 +32,9 @@ use wurld_render::{Frame, RenderSettings, SceneStats};
 
 /// Quads of one material in the heap; `shaders/pt/shade.wgsl` reads them.
 pub(crate) const MATERIAL_QUADS: u32 = 11;
-/// Storage buffers the scene may be split over. With the accumulation buffer this stays
-/// within the eight a WebGPU shader stage may bind.
-const MOST_PAGES: u64 = 6;
+/// Storage buffers the scene may be split over. With the accumulation buffer this makes
+/// the eight a WebGPU shader stage may bind.
+const MOST_PAGES: u64 = 7;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PtOptions {
