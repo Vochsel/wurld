@@ -484,7 +484,8 @@ impl State {
                 // in just a handful of cards creates huge kites and triangular shadows.
                 // Limit the footprint in this copy only, keeping the original weights for
                 // selecting the next one.
-                let (length, area) = if card.kind == CardKind::Spray {
+                let spray = card.kind == CardKind::Spray;
+                let (length, area) = if spray {
                     let area = card.area.min(7.5 * pixel * pixel);
                     let aspect = (card.length * card.length / card.area).clamp(1.35, 3.5);
                     ((area * aspect).sqrt(), area)
@@ -495,15 +496,26 @@ impl State {
                 let side = across * (area / length.max(1e-9));
                 let half = card.along * (length * 0.5);
                 let waist = card.along * (card.waist * length);
-                // A tapered blade keeps its tip and basal colour. Slightly rolled normals
-                // break up the flat glint without adding a single triangle to the canopy.
-                let roll = across * 0.24;
+                // Roll a spray's shading around both axes while keeping its
+                // two-triangle silhouette. Blades retain their own tip gradient.
+                let roll = across * if spray { 0.34 } else { 0.24 };
+                let curl = if spray { card.along * 0.32 } else { Vec3::ZERO };
+                // Leave room for the original tip gradient on dark leaves.
+                let tint = (card.color - card.gradient.abs()) * Vec3::new(0.18, 0.14, 0.08);
                 for (at, normal, color) in [
-                    (-half, card.normal, card.color - card.gradient),
+                    (-half, card.normal - curl, card.color - card.gradient),
                     (waist + side, card.normal + roll, card.color),
-                    (half, card.normal, card.color + card.gradient),
+                    (half, card.normal + curl, card.color + card.gradient),
                     (waist - side, card.normal - roll, card.color),
                 ] {
+                    let (normal, color) = if spray {
+                        // Lower leaves receive less warm light. Centre the tint
+                        // at the kite's centroid to preserve mean crown colour.
+                        let rise = (at.y - waist.y / 3.0) / length.max(1e-9);
+                        (normal.normalize_or(card.normal), color + tint * rise)
+                    } else {
+                        (normal, color)
+                    };
                     vertices.push(Vertex {
                         position: (card.centre + at).to_array(),
                         // Short normals are rough: see `rougher` in `shaders/mesh.wgsl`.
@@ -535,7 +547,7 @@ pub(crate) fn levels(
     sizes: &[f32],
 ) -> Vec<Level> {
     let last = indices.len() / 3;
-    if last < 24 || radius <= 0.0 {
+    if sizes.is_empty() || last < 24 || radius <= 0.0 {
         return Vec::new();
     }
     let original = vertices.len();
@@ -754,6 +766,49 @@ mod tests {
         assert!(vertices[0].position[1].abs() < 1e-6);
         assert!((vertices[2].position[1] - 0.1).abs() < 1e-6);
         assert!(vertices[0].color[0] < vertices[2].color[0]);
+    }
+
+    #[test]
+    fn a_spray_rolls_both_normals_without_losing_coverage_or_mean_colour() {
+        let spray = Card {
+            part: 0,
+            centre: Vec3::ZERO,
+            along: Vec3::Y,
+            normal: Vec3::Z,
+            length: 1.0,
+            area: 0.5,
+            color: Vec3::new(0.7, 0.8, 0.5),
+            waist: 0.18,
+            gradient: Vec3::new(0.7, 0.0, -0.3),
+            kind: CardKind::Spray,
+        };
+        let state = State {
+            cards: vec![spray],
+            ..State::default()
+        };
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        let level = state.write(&mut vertices, &mut indices, 1, 32.0, 1.0);
+        assert_eq!(level.triangles(), 2);
+        assert_eq!(vertices.len(), 4);
+        let normal = |i: usize| v(vertices[i].normal);
+        assert!(normal(0).y < -0.1 && normal(2).y > 0.1);
+        assert!(normal(1).x < -0.1 && normal(3).x > 0.1);
+        for i in 0..4 {
+            assert!((normal(i).length() - 0.45).abs() < 1e-6 && normal(i).z > 0.4);
+        }
+        assert!(vertices[0].color[1] < vertices[2].color[1]);
+        assert_eq!(vertices[0].color[0], 0.0);
+        let mut area = 0.0;
+        let mut colour = Vec3::ZERO;
+        for triangle in indices.as_chunks::<3>().0 {
+            let a = cross(&vertices, triangle).length() * 0.5;
+            area += a;
+            for &i in triangle {
+                colour += v(vertices[i as usize].color) * (a / 3.0);
+            }
+        }
+        assert!((area - spray.area).abs() < 1e-6);
+        assert!((colour / area - spray.color).length() < 1e-6);
     }
 
     #[test]

@@ -4,8 +4,30 @@
 // with time: sway about the pose the plant was cooked in, a gust front that travels
 // downwind, and the flutter of small parts. `wind` is the direction blown towards (x, z),
 // the speed in m/s and the gustiness; `turbulence` scales the flutter.
-fn wind_offset(world: vec3<f32>, anchor: vec4<f32>, wind: vec4<f32>, turbulence: f32, time: f32) -> vec3<f32> {
+
+// Project peak displacement of sway, boughs and flutter. Use the same plant
+// centre and camera for both LODs, shadows, reflections and the previous pose.
+// A changing gust or adaptive triangle budget must never switch a band on or off.
+fn wind_bands(anchor: vec4<f32>, wind: vec4<f32>, turbulence: f32, eye: vec3<f32>, pixels: f32) -> vec3<f32> {
     if anchor.w == 0.0 || wind.z <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    if pixels <= 0.0 {
+        return vec3<f32>(1.0);
+    }
+    let height = abs(anchor.w);
+    let centre = anchor.xyz + vec3<f32>(0.0, 0.5 * height, 0.0);
+    let near = max(distance(eye, centre) - 0.6 * height, 0.1);
+    let peak = wind.z * wind.z * (1.0 + wind.w);
+    let reach = min(0.0022 * peak * sqrt(height), 0.3 * height);
+    let gusty = sqrt(peak) * turbulence;
+    // Upper bounds on the lengths of the three offsets in wind_offset.
+    let span = vec3<f32>(1.25 * reach, 0.00235 * gusty * min(height, 6.0), 0.00246 * gusty);
+    return smoothstep(vec3<f32>(0.04), vec3<f32>(0.18), span * (pixels / near));
+}
+
+fn wind_offset(world: vec3<f32>, anchor: vec4<f32>, wind: vec4<f32>, turbulence: f32, time: f32, bands: vec3<f32>) -> vec3<f32> {
+    if world.y <= anchor.y || all(bands == vec3<f32>(0.0)) {
         return vec3<f32>(0.0);
     }
     let height = abs(anchor.w);
@@ -21,16 +43,20 @@ fn wind_offset(world: vec3<f32>, anchor: vec4<f32>, wind: vec4<f32>, turbulence:
     let reach = min(0.0022 * load * sqrt(height), 0.3 * height);
     let phase = fract(sin(dot(anchor.xz, vec2<f32>(12.9898, 78.233))) * 43758.547) * 6.2831853;
     let rate = 6.2831853 * clamp(2.4 / sqrt(max(height, 0.2)), 0.22, 3.0);
-    let bend = h * h * reach;
+    let bend = h * h * reach * bands.x;
     var offset = along * (bend * (0.75 * sin(rate * time + phase) + 0.9 * (gust - 0.5)));
     offset += across * (bend * 0.35 * sin(rate * 0.71 * time + phase * 1.9));
     // Boughs, a metre or two across, each in their own time; then leaves and blades.
     let gusty = sqrt(load) * turbulence * h;
-    let bough = dot(world, vec3<f32>(0.83, 0.55, 0.69));
-    offset += (along * sin(bough * 1.9 + rate * 1.9 * time + phase) + vec3<f32>(0.0, 0.5, 0.0) * sin(bough * 2.7 + rate * 2.3 * time))
-        * (0.007 * gusty * min(height, 6.0) * 0.3);
-    let leaf = dot(world, vec3<f32>(7.1, 9.3, 8.2));
-    offset += vec3<f32>(sin(leaf + time * 11.0), 0.6 * sin(leaf * 1.3 + time * 13.0), sin(leaf * 0.7 + time * 9.0)) * (0.0016 * gusty);
+    if bands.y > 0.0 {
+        let bough = dot(world, vec3<f32>(0.83, 0.55, 0.69));
+        offset += (along * sin(bough * 1.9 + rate * 1.9 * time + phase) + vec3<f32>(0.0, 0.5, 0.0) * sin(bough * 2.7 + rate * 2.3 * time))
+            * (0.007 * gusty * min(height, 6.0) * 0.3 * bands.y);
+    }
+    if bands.z > 0.0 {
+        let leaf = dot(world, vec3<f32>(7.1, 9.3, 8.2));
+        offset += vec3<f32>(sin(leaf + time * 11.0), 0.6 * sin(leaf * 1.3 + time * 13.0), sin(leaf * 0.7 + time * 9.0)) * (0.0016 * gusty * bands.z);
+    }
     return offset;
 }
 

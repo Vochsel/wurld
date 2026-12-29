@@ -41,23 +41,45 @@ fn puff(p: vec3<f32>) -> f32 {
     return textureSampleLevel(cloud_puffs, tile_sampler, p, 0.0).r;
 }
 
+// A closed stratus deck keeps the shape from the bake. Small fair-weather
+// clouds mix with drier air along the sides and below the condensation level.
+fn broken_cloud() -> f32 {
+    return 1.0 - smoothstep(0.12, 0.58, frame.clouds.x);
+}
+
 fn cloud_density(p: vec3<f32>) -> f32 {
     let coarse = cloud_coarse(p);
     if coarse <= 0.0 {
         return 0.0;
     }
     let h = (p.y - frame.clouds.y) / (frame.clouds.z - frame.clouds.y);
-    if coarse >= 0.999 && h >= 0.20 {
-        return 1.0;
+    let broken = broken_cloud();
+    // In dry air a turret thins before it can reach the top of the baked
+    // grid. Otherwise even a small detached wisp can end in a flat cap.
+    let crown = 1.0 - broken * smoothstep(0.42, 0.89, h);
+    if coarse >= 0.999 && h >= 0.20 + 0.26 * broken {
+        return crown;
     }
-    // Carve the soft edge of the broad shape into small round puffs.
+    // The same two samples serve for billows, evaporation and the ragged
+    // base. Shear just the fine structure downwind with height. The larger
+    // volume stays registered with the path tracer's baked ground shadows.
     let q = p - cloud_shift() + frame.cloud_more.yzw;
-    let detail = 0.65 * puff(q / DETAIL_PERIOD) + 0.35 * puff(q / (DETAIL_PERIOD * 0.31) + vec3<f32>(0.37));
-    let density = clamp((coarse - (1.0 - coarse) * (0.92 - 1.55 * detail)) * 3.5, 0.0, 1.0);
-    // A single coarse step can cross the whole condensation layer. Feather
-    // its underside with the same drifting puffs that shape its silhouette.
-    let base = smoothstep(0.0, 0.13, h + 0.14 * (detail - 0.5));
-    return density * base;
+    let drift = frame.clouds_wind.xy * (broken * (h - 0.2) * 16.0);
+    let billow = puff(q / DETAIL_PERIOD);
+    let fine = puff((q - vec3<f32>(drift.x, 0.0, drift.y)) / (DETAIL_PERIOD * 0.31) + vec3<f32>(0.37));
+    // Invert the broad cells underneath so scallops at the top break up
+    // into wisps at the base. The baked puff noise has a mean near 0.45.
+    let fringe = broken * (1.0 - smoothstep(0.08, 0.38, h));
+    let detail = mix(0.65 * billow + 0.35 * fine, 0.54 * (0.9 - billow) + 0.46 * fine, fringe);
+    // Exposed edges evaporate first. Bound the erosion so the dense core
+    // still reaches full density where the fast path above takes over.
+    let erosion = broken * smoothstep(0.14, 0.66, h) * clamp(0.68 - 0.94 * detail, 0.0, 0.36);
+    let body = coarse - (1.0 - coarse) * (0.92 + 0.16 * broken - 1.55 * detail) - erosion;
+    let density = clamp(body * (3.5 - 1.85 * broken), 0.0, 1.0);
+    let moisture = clamp(0.46 * (0.45 - billow) + 0.26 * (fine - 0.45), -0.16, 0.12);
+    let lift = mix(0.14 * (detail - 0.5), moisture - 0.04, broken);
+    let base = smoothstep(0.0, 0.13 + 0.13 * broken, h + lift);
+    return density * base * crown;
 }
 
 // Optical depth from a point in the layer towards the sun.
@@ -118,10 +140,12 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
     let b = (top - o.y) / slope;
     let t0 = max(min(a, b), 0.0);
     var t1 = max(a, b);
-    // Stop where the grid ends.
-    let flat = length(d.xz);
-    let centre = frame.cloud_field.xy + 0.5 / frame.cloud_field.z + cloud_shift().xz;
-    t1 = min(t1, (0.525 / frame.cloud_field.z + distance(o.xz, centre)) / max(flat, 1e-5));
+    // The field thins before its edge. Blend each sample into the underlying
+    // sky and skip the invisible part of long, grazing rays altogether.
+    let broken = broken_cloud();
+    let across = length(d.xz) * frame.cloud_field.z;
+    let fade = mix(vec2<f32>(0.22, 0.46), vec2<f32>(0.10, 0.326), broken);
+    t1 = min(t1, fade.y / max(across, 1e-10));
     if t0 >= t1 {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
@@ -136,6 +160,7 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
     var late = vec4<f32>(0.0);
     var ambient = 0.0;
     var above = 0.0;
+    var below = 0.0;
     var far = 0.0;
     var weight = 0.0;
     for (var i = 0; i < steps; i++) {
@@ -145,7 +170,10 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
         if density <= 0.0 {
             continue;
         }
-        let stays = exp(-density * sigma * step);
+        let next = through * exp(-density * sigma * step);
+        // Fold the very last fraction into this sample. Even a few parts
+        // per thousand of the bright solar disc show through a solid deck.
+        let remains = select(next, 0.0, next < 0.005);
         // Accumulate optical transmission for eight orders. The phase and
         // energy of each order are constant over this ray, so apply them once.
         let depth = cloud_sun_depth(p, high);
@@ -153,20 +181,20 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
         // The exposed base receives light bounced up from below. Thin
         // pockets admit more of the sky than the dense core does.
         let sky = (0.43 + 0.57 * h) * (0.52 + 0.48 * exp(-depth * 0.06)) * (1.2 - 0.2 * density);
-        let share = through * (1.0 - stays);
+        let share = (through - remains) * (1.0 - smoothstep(fade.x, fade.y, t * across));
         early += share * exp(-depth * shadow);
         late += share * exp(-depth * shadow_late);
         ambient += share * sky * (1.0 - 0.6 * h * h);
         above += share * sky * 0.6 * h * h;
+        below += share * (1.0 - smoothstep(0.06, 0.48, h));
         far += share * t;
         weight += share;
-        through *= stays;
-        if through < 0.005 {
-            through = 0.0;
+        through = remains;
+        if through == 0.0 {
             break;
         }
     }
-    if weight <= 0.0 {
+    if weight < 1e-5 {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let cos_sun = dot(d, frame.sun_dir.xyz);
@@ -176,18 +204,18 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
             + dot(late, energy * (0.64 * energy.w) * cloud_phase(cos_sun, spread * 0.0625));
     // The mean over the upper hemisphere from the first two SH bands.
     let dome = max(frame.sh[0].rgb + 0.75 * frame.sh[1].rgb, vec3<f32>(0.0));
-    // The sun's light on a white card is its irradiance over PI.
-    let light = frame.sun_color.rgb * (PI * sun) + dome * ambient + sky_radiance(vec3<f32>(0.0, 1.0, 0.0)) * above;
-    // Blend the distant layer into the horizon before the baked field ends.
-    let cover = 1.0 - through;
+    // The ground-facing hemisphere of the sky table includes sunlit terrain.
+    // Only the exposed undersides of broken cloud see much of that bounce.
+    let ground = sky_irradiance(vec3<f32>(0.0, -1.0, 0.0));
+    let light = frame.sun_color.rgb * (PI * sun) + dome * ambient
+              + sky_radiance(vec3<f32>(0.0, 1.0, 0.0)) * above + ground * (0.55 * broken * below);
     let range = far / weight;
-    let opacity = cover * (1.0 - smoothstep(0.22, 0.46, range * flat * frame.cloud_field.z));
-    let colour = apply_fog(light / cover, o + d * range);
+    let colour = apply_fog(light / weight, o + d * range);
     // The clear-air haze in apply_fog is blue. Under a closed layer,
     // multiple scattering makes the light reaching that air much greyer.
     let deck = smoothstep(0.6, 0.95, frame.clouds.x) * (1.0 - smoothstep(base, top, o.y));
     let grey = vec3<f32>(dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722)));
-    return vec4<f32>(mix(colour, grey, 0.72 * deck) * opacity, 1.0 - opacity);
+    return vec4<f32>(mix(colour, grey, 0.72 * deck) * weight, 1.0 - weight);
 }
 
 // Sunlight in the mist between the eye and what it sees. The fog every surface already

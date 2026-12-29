@@ -86,10 +86,12 @@ pub struct Cooked {
     pub stats: CookStats,
 }
 
+#[derive(Clone)]
 struct Entry {
     value: Value,
     state: Option<State>,
-    last_used: u64,
+    /// Inherited results in a fork remain available until the fork is dropped.
+    last_used: Option<u64>,
 }
 
 /// Cooks graphs and remembers results between cooks.
@@ -122,6 +124,20 @@ impl Evaluator {
 
     pub fn resolver(&self) -> &Arc<dyn AssetResolver> {
         &self.resolver
+    }
+
+    /// Starts an independent run with the current results pinned. Values and
+    /// feedback states are shared by reference. A short-lived animation can
+    /// then use the same terrain even if it first needs it on a later frame.
+    pub fn fork(&self) -> Self {
+        let mut fork = Self::new(self.registry.clone(), self.resolver.clone());
+        fork.validate = self.validate;
+        fork.keep_generations = self.keep_generations;
+        fork.cache = self.cache.clone();
+        for entry in fork.cache.values_mut() {
+            entry.last_used = None;
+        }
+        fork
     }
 
     /// Forgets every cached result.
@@ -163,7 +179,9 @@ impl Evaluator {
                 continue;
             }
             if let Some(entry) = self.cache.get_mut(&jobs[i].hash) {
-                entry.last_used = self.generation;
+                if let Some(last_used) = &mut entry.last_used {
+                    *last_used = self.generation;
+                }
                 stats.cached += 1;
             } else {
                 needed.push(i);
@@ -198,7 +216,7 @@ impl Evaluator {
                     Entry {
                         value,
                         state,
-                        last_used: self.generation,
+                        last_used: Some(self.generation),
                     },
                 );
             }
@@ -207,7 +225,8 @@ impl Evaluator {
 
         let value = self.cache[&target].value.clone();
         let oldest = self.generation.saturating_sub(self.keep_generations);
-        self.cache.retain(|_, entry| entry.last_used > oldest);
+        self.cache
+            .retain(|_, entry| entry.last_used.is_none_or(|generation| generation > oldest));
         Ok(Cooked { value, stats })
     }
 

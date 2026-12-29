@@ -47,6 +47,13 @@ fn dual_quat(m: &Mat4) -> (Quat, Quat) {
     (rotation, (t * rotation) * 0.5)
 }
 
+fn dual_matrix(real: Quat, dual: Quat) -> Mat4 {
+    let length = real.length();
+    let (real, dual) = (real / length, dual / length);
+    let t = (dual * real.conjugate()) * 2.0;
+    Mat4::from_rotation_translation(real, Vec3::new(t.x, t.y, t.z))
+}
+
 /// Skinning with a choice of method. `placement` is applied after the
 /// skeleton, to stand the figure somewhere in the world.
 pub fn skin_with(
@@ -71,7 +78,7 @@ pub fn skin_with(
         .points()
         .get::<Vec4>(BONE_WEIGHT)
         .ok_or_else(|| missing(BONE_WEIGHT))?;
-    let matrices: Vec<Mat4> = skin_matrices(skeleton, pose).iter().map(|m| *placement * *m).collect();
+    let mut matrices: Vec<Mat4> = skin_matrices(skeleton, pose).iter().map(|m| *placement * *m).collect();
     if matrices.is_empty() {
         return Ok(geometry.clone());
     }
@@ -79,9 +86,17 @@ pub fn skin_with(
         SkinMethod::DualQuaternion => matrices.iter().map(dual_quat).collect(),
         SkinMethod::Linear => Vec::new(),
     };
+    // Most Rocketbox points are rigidly bound to one joint. Reuse the matrix
+    // storage for its normalised dual quaternion, which drops joint scale.
+    for (m, &(real, dual)) in matrices.iter_mut().zip(&duals) {
+        *m = dual_matrix(real, dual);
+    }
     let last = matrices.len() - 1;
     // What moves a point: a matrix, or a rotation and translation from a blended dual quaternion.
     let transform_of = |point: usize| -> Mat4 {
+        if method == SkinMethod::DualQuaternion && weights[point] == Vec4::X {
+            return matrices[(indices[point].x.max(0.0) as usize).min(last)];
+        }
         let (index, weight) = (indices[point].to_array(), weights[point].to_array());
         let total: f32 = weight.iter().sum();
         if total <= 1e-6 {
@@ -109,10 +124,7 @@ pub fn skin_with(
                         dual += d * (weight[k] * sign);
                     }
                 }
-                let length = real.length();
-                let (real, dual) = (real / length, dual / length);
-                let t = (dual * real.conjugate()) * 2.0;
-                Mat4::from_rotation_translation(real, Vec3::new(t.x, t.y, t.z))
+                dual_matrix(real, dual)
             }
         }
     };
@@ -249,6 +261,47 @@ mod tests {
         )
         .unwrap();
         assert!((placed.positions()[20] - Vec3::new(0.9, 1.0, 3.0)).length() < 1e-4);
+    }
+
+    #[test]
+    fn rigid_points_match_a_full_dual_quaternion_blend() {
+        use wurld_core::AttribClass;
+
+        let rig = arm();
+        let pose = sample_clip(&bend_clip(), &rig, 1.3);
+        let placement = Mat4::from_scale_rotation_translation(
+            Vec3::splat(1.7),
+            Quat::from_rotation_y(0.42),
+            Vec3::new(-0.3, 1.0, 2.5),
+        );
+        let mut geo = Geometry::from_points(vec![Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE]);
+        geo.add_polygon(&[2, 1, 0, 3]);
+        geo.points_mut().set(names::N, vec![Vec3::Y; 4]).unwrap();
+        geo.attribs_mut(AttribClass::Vertex)
+            .set(names::N, vec![Vec3::X; 4])
+            .unwrap();
+        // The first two slots point at the same bone. Splitting its weight
+        // equally between them forces the ordinary blend for the reference.
+        geo.points_mut()
+            .set(BONE_INDEX, vec![Vec4::new(1.0, 1.0, 0.0, 0.0); 4])
+            .unwrap();
+        let mut weights = vec![Vec4::X, Vec4::X * 0.3, Vec4::X + Vec4::Z * 0.25, Vec4::ZERO];
+        geo.points_mut().set(BONE_WEIGHT, weights.clone()).unwrap();
+        let actual = skin_with(&geo, &rig, &pose, SkinMethod::DualQuaternion, &placement).unwrap();
+        for w in &mut weights {
+            w.x *= 0.5;
+            w.y = w.x;
+        }
+        geo.points_mut().set(BONE_WEIGHT, weights).unwrap();
+        let expected = skin_with(&geo, &rig, &pose, SkinMethod::DualQuaternion, &placement).unwrap();
+        assert_eq!(actual.positions(), expected.positions());
+        assert_eq!(actual.positions()[3], placement.transform_point3(Vec3::ONE));
+        for class in [AttribClass::Point, AttribClass::Vertex] {
+            assert_eq!(
+                actual.attribs(class).get::<Vec3>(names::N).unwrap(),
+                expected.attribs(class).get::<Vec3>(names::N).unwrap()
+            );
+        }
     }
 
     #[test]

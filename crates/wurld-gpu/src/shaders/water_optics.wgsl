@@ -2,6 +2,7 @@
 // reversed depth from the motion target (renderer::packed_depth).
 @group(2) @binding(0) var scene_copy: texture_2d<f32>;
 @group(2) @binding(1) var scene_depth: texture_depth_2d;
+@group(2) @binding(2) var reflection: texture_2d<f32>;
 
 fn water_depth(pixel: vec2<i32>) -> f32 {
     return textureLoad(scene_depth, pixel, 0);
@@ -21,7 +22,7 @@ fn water_edge(uv: vec2<f32>) -> f32 {
 // March from just clear of the surface, take larger steps in the distance
 // and halve the first plausible crossing. The finite thickness test rejects
 // a ray that went behind a much nearer object, e.g. a reed on the bank.
-fn reflect_scene(in: WaterOut, r: vec3<f32>, roughness: f32, sky: vec3<f32>) -> vec3<f32> {
+fn screen_reflection(in: WaterOut, r: vec3<f32>, roughness: f32, sky: vec3<f32>) -> vec3<f32> {
     let high = frame.proj.z > 1.5;
     let size = frame.viewport.xy;
     let start = vec3<f32>(in.clip.xy * frame.viewport.zw, 1.0) * view_depth(in.clip.z);
@@ -99,4 +100,23 @@ fn refract_bed(in: WaterOut, v: vec3<f32>, n: vec3<f32>, depth: f32, body: vec3<
     let transmit = exp2(-(1.6 - pass_color) * (through / clarity));
     let bed = textureSampleLevel(scene_copy, screen_sampler, at, 0.0).rgb;
     return mix(body, bed, transmit);
+}
+
+// Project the *direction* from the mirrored eye. On flat water this matches the
+// surface sample exactly. The wave slope displaces it, even off the main screen.
+// The target stores premultiplied coverage. In holes, across different reaches
+// of a river and along the border, use the ordinary ray with its sky fallback.
+fn reflect_scene(in: WaterOut, r: vec3<f32>, roughness: f32, sky: vec3<f32>) -> vec3<f32> {
+    var local = vec4<f32>(0.0);
+    if frame.mirror.y > 0.0 {
+        let q = frame.reflected_view_proj * vec4<f32>(r, 0.0);
+        let uv = q.xy / max(q.w, 1e-6) * vec2<f32>(0.5, -0.5) + 0.5;
+        let weight = frame.mirror.y * smooth01(0.0, 0.06, water_edge(uv))
+            * (1.0 - smooth01(0.07, 0.52, abs(in.world.y - frame.mirror.x)));
+        if weight > 0.0 && q.w > 0.0 {
+            local = textureSampleLevel(reflection, screen_sampler, uv, 0.0) * weight;
+            if local.a >= 0.999 { return local.rgb; }
+        }
+    }
+    return local.rgb + (1.0 - local.a) * screen_reflection(in, r, roughness, sky);
 }

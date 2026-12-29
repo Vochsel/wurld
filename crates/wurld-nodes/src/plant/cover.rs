@@ -11,7 +11,7 @@ use super::leaves::Soup;
 use crate::util::kit::named_by_content;
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
-use wurld_core::hash::rand01;
+use wurld_core::hash::{rand01, unit_f32};
 use wurld_core::math::{cos, pow, sin, smoothstep};
 use wurld_core::noise::value2;
 use wurld_core::{AttribClass, Geometry, Mat4, Material, PrimKind, Quat, Rng, Vec2, Vec3, names};
@@ -55,8 +55,15 @@ pub struct CoverParams {
     pub prefix: String,
 }
 
-/// One blade: a tapered strip from `base` that leans towards `out` and
-/// arches over. `cut` ends it square, as mown grass is.
+/// A grass shoot rolls about its midrib. On a mown blade the oblique
+/// end left by the mower still has some width. A fresh shoot ends in a point.
+#[derive(Clone, Copy)]
+struct Shoot {
+    twist: f32,
+    cut: f32,
+}
+
+/// One blade: a tapered strip from `base` that leans towards `out` and arches over.
 #[allow(clippy::too_many_arguments)]
 fn blade(
     soup: &mut Soup,
@@ -67,37 +74,90 @@ fn blade(
     lean: f32,
     arch: f32,
     steps: usize,
-    cut: bool,
+    shoot: Option<Shoot>,
     colour: Vec3,
 ) {
     let out = out.normalize_or(Vec3::X);
     let side = Vec3::Y.cross(out).normalize_or(Vec3::Z);
     let steps = steps.max(1);
     let mut at = base;
+    // Occlusion at the sheath falls off towards the thin, backlit end.
+    let root = if shoot.is_some() {
+        colour * Vec3::new(0.47, 0.4, 0.31)
+    } else {
+        colour * 0.7
+    };
     let mut previous = (
-        soup.point(base - side * (width * 0.5), colour * 0.7, 0.0),
-        soup.point(base + side * (width * 0.5), colour * 0.7, 0.0),
+        soup.point(base - side * (width * 0.5), root, 0.0),
+        soup.point(base + side * (width * 0.5), root, 0.0),
     );
     for i in 1..=steps {
         let t = i as f32 / steps as f32;
         let pitch = lean + arch * t * t;
-        at += (Vec3::Y * cos(pitch) + out * sin(pitch)) * (length / steps as f32);
+        let along = Vec3::Y * cos(pitch) + out * sin(pitch);
+        at += along * (length / steps as f32);
         at.y = at.y.max(0.004);
         let flex = pow(t, 1.4);
-        let shade = colour * (0.8 + 0.3 * t);
-        if i == steps && !cut {
+        let shade = if shoot.is_some() {
+            colour * Vec3::new(0.68 + 0.69 * t, 0.78 + 0.46 * t, 0.7 + 0.32 * t)
+        } else {
+            colour * (0.8 + 0.3 * t)
+        };
+        if i == steps && shoot.is_none_or(|s| s.cut == 0.0) {
             let tip = soup.point(at, shade, flex);
             soup.tri(previous.0, previous.1, tip);
         } else {
-            let half = width * 0.5 * (1.0 - if cut { 0.25 } else { 0.7 } * t * t);
-            let row = (
-                soup.point(at - side * half, shade, flex),
-                soup.point(at + side * half, shade, flex),
-            );
+            let half = if let Some(s) = shoot {
+                let angle = s.twist * t;
+                let across = side * cos(angle) + side.cross(along) * sin(angle);
+                let taper = if s.cut > 0.0 { 1.0 - s.cut } else { 0.87 };
+                // A sloping cut breaks up the perfectly horizontal top line of turf.
+                let slope = if i == steps {
+                    along * (0.26 * s.twist)
+                } else {
+                    Vec3::ZERO
+                };
+                (across + slope) * (width * 0.5 * (1.0 - taper * t * t))
+            } else {
+                side * (width * 0.5 * (1.0 - 0.7 * t * t))
+            };
+            let row = (soup.point(at - half, shade, flex), soup.point(at + half, shade, flex));
             soup.quad(previous.0, previous.1, row.1, row.0);
             previous = row;
         }
     }
+}
+
+/// A narrow blade has a shallow fold down the middle. Interpolate the two
+/// edge normals to give it a curved highlight without an extra row of triangles.
+fn rolled_normals(soup: &Soup) -> Vec<Vec3> {
+    let mut normals = vec![Vec3::ZERO; soup.p.len()];
+    let mut start = 0;
+    for &count in &soup.count {
+        let face = &soup.index[start..start + count as usize];
+        start += face.len();
+        let a = face[0] as usize;
+        let b = face[1] as usize;
+        let c = face[2] as usize;
+        let d = *face.last().expect("a blade has at least three points") as usize;
+        let up = soup.p[c] + soup.p[d] - soup.p[a] - soup.p[b];
+        let edge = (soup.p[b] - soup.p[a]).normalize_or(Vec3::X);
+        let n = edge.cross(up).normalize_or(Vec3::Y);
+        normals[a] += n - 0.24 * edge;
+        normals[b] += n + 0.24 * edge;
+        if c == d {
+            normals[c] += n;
+        } else {
+            let edge = (soup.p[c] - soup.p[d]).normalize_or(edge);
+            let n = edge.cross(up).normalize_or(n);
+            normals[c] += n + 0.24 * edge;
+            normals[d] += n - 0.24 * edge;
+        }
+    }
+    for n in &mut normals {
+        *n = n.normalize_or(Vec3::Y);
+    }
+    normals
 }
 
 /// A thin stem of three sides from `a` to `b`.
@@ -127,22 +187,55 @@ fn grass(rng: &mut Rng, p: &CoverParams, height: f32, radius: f32, count: usize,
         _ => (0.1, 3.8),
     };
     let blades = ((count as f32 * thin).ceil() as usize).max(3);
-    for _ in 0..blades {
-        let d = rng.in_disc() * radius;
-        let turn = rng.f32() * TAU;
+    let spin = rng.f32() * TAU;
+    // Shoots share a crown and a water supply. Older leaves spread further
+    // from it. A new shoot and a bent older blade together cost four triangles,
+    // the same as a pair of the straight cut blades.
+    let mut crown = Vec2::ZERO;
+    let (mut bearing, mut age, mut vigour) = (0.0, 0.0, 1.0);
+    for i in 0..blades {
+        if i % 4 == 0 {
+            // Mown turf needs the footprint filled even when few clumps overlap.
+            // Rougher grass can keep the gaps between neighbouring bunches.
+            crown = if cut {
+                let j = (i / 4) as f32;
+                let r = ((j + rng.f32()) / blades.div_ceil(4) as f32).sqrt();
+                let a = spin + j * 2.399_963_1 + rng.range(-0.12, 0.12);
+                Vec2::new(cos(a), sin(a)) * (r * radius)
+            } else {
+                rng.in_disc() * radius
+            };
+            bearing = rng.f32() * TAU;
+            age = rng.f32();
+            vigour = rng.range(0.85, 1.12);
+        }
+        let d = crown + rng.in_disc() * radius * if cut { 0.12 } else { 0.18 };
+        let turn = bearing + i as f32 * 2.4 + rng.range(-0.4, 0.4);
         let out = Vec3::new(cos(turn), 0.0, sin(turn));
-        let dry = pow(rng.f32(), 3.0);
-        let colour = p.color.lerp(p.color2, dry) * rng.range(0.75, 1.2);
+        let dry = pow(0.61 * age + 0.39 * rng.f32(), 3.0);
+        let colour = p.color.lerp(p.color2, dry) * rng.range(0.84, 1.18);
+        let clipped = cut && i % 4 >= 2;
         let (length, width, lean, arch, steps) = if cut {
+            let regrowth = i % 4 == 0;
             (
-                height * rng.range(0.75, 1.05),
-                rng.range(0.003, 0.0045) * fat,
-                rng.range(0.0, 0.45),
-                rng.range(0.0, 0.3),
-                1,
+                height
+                    * vigour
+                    * if regrowth {
+                        rng.range(0.47, 0.92)
+                    } else {
+                        rng.range(0.81, 1.13)
+                    },
+                rng.range(0.0025, 0.004) * fat,
+                rng.range(0.02, 0.42),
+                if i % 4 == 1 {
+                    rng.range(0.36, 1.04)
+                } else {
+                    rng.range(0.0, 0.39)
+                },
+                if i % 4 == 1 { 2 } else { 1 },
             )
         } else {
-            let tall = rng.range(0.4, 1.0);
+            let tall = rng.range(0.4, 1.0) * vigour;
             (
                 height * tall,
                 height * if coarse { 0.03 } else { 0.016 } * (0.6 + 0.6 * tall) * fat,
@@ -156,11 +249,14 @@ fn grass(rng: &mut Rng, p: &CoverParams, height: f32, radius: f32, count: usize,
             Vec3::new(d.x, 0.0, d.y),
             out,
             length,
-            width.max(0.002),
+            width.max(0.002).min(length * (0.13 + 0.07 * fat)),
             lean,
             arch,
             steps,
-            cut,
+            Some(Shoot {
+                twist: rng.range(-0.95, 0.95),
+                cut: if clipped { rng.range(0.37, 0.79) } else { 0.0 },
+            }),
             colour,
         );
     }
@@ -234,7 +330,7 @@ fn flowers(rng: &mut Rng, p: &CoverParams, height: f32, variant: usize) -> Soup 
                 0.7,
                 0.8,
                 2,
-                false,
+                None,
                 green,
             );
         }
@@ -429,7 +525,7 @@ fn reeds(rng: &mut Rng, p: &CoverParams, height: f32) -> Soup {
                 0.18,
                 rng.range(0.3, 0.9),
                 [4, 3, 2, 1][p.lod.min(3)],
-                false,
+                None,
                 green,
             );
         }
@@ -456,7 +552,13 @@ fn reeds(rng: &mut Rng, p: &CoverParams, height: f32) -> Soup {
 fn clumps(p: &CoverParams, kind: &str, material: &Material, out: &mut Vec<(Arc<Geometry>, f32, f32)>, share: f32) {
     let h = |own: f32| if p.height > 0.0 { p.height } else { own };
     let mut add = |soup: Soup, footprint: f32, share: f32| {
+        let normals = matches!(kind, "turf" | "rough" | "meadow").then(|| rolled_normals(&soup));
         let mut geo = soup.into_geometry(&material.name);
+        if let Some(normals) = normals {
+            geo.points_mut()
+                .set(names::N, normals)
+                .expect("one normal per blade point");
+        }
         geo.materials.insert(material.name.clone(), Arc::new(material.clone()));
         out.push((Arc::new(geo), footprint, share));
     };
@@ -494,7 +596,14 @@ fn base_density(kind: &str) -> f32 {
 
 /// Scatters instanced clumps of ground cover over a surface.
 pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geometry, String> {
-    let blade_material = named_by_content(&p.prefix, "blade", leaf_material(Vec3::ONE, 0.3));
+    let grass = matches!(p.kind.as_str(), "turf" | "rough");
+    let mut leaf = leaf_material(Vec3::ONE, 0.3);
+    if grass {
+        leaf.roughness = 0.65;
+        leaf.ior = 1.39;
+        leaf.subsurface_color = Vec3::new(0.84, 1.0, 0.49);
+    }
+    let blade_material = named_by_content(&p.prefix, "blade", leaf);
     let litter_material = named_by_content(
         &p.prefix,
         "litter",
@@ -602,6 +711,9 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
         }
     };
     let positions = surface.positions();
+    // Optional point scale along the local up axis. A cut edge can lose height
+    // gradually and independently of the number of clumps left by the mask.
+    let cover_height = surface.points().get::<f32>("cover_height");
     let mask = (!p.mask.is_empty())
         .then(|| {
             surface
@@ -648,15 +760,52 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
         .collect();
     let whole = *shares.last().expect("there are prototypes");
     let (mut placed, mut tints, mut numbers) = (Vec::new(), Vec::new(), Vec::new());
+    let area_per_clump = total / count.max(1) as f64;
+    let mut cell = 0;
     for i in 0..count as u32 {
         let r = |k: u32| rand01(p.seed ^ 0xc0fe, i.wrapping_mul(8).wrapping_add(k));
-        let pick = r(0) as f64 * total;
-        let t = triangles[cumulative.partition_point(|&c| c < pick).min(triangles.len() - 1)];
-        let [a, b, c] = t.map(|i| positions[i as usize]);
-        let (mut u, mut v) = (r(1), r(2));
-        if u + v > 1.0 {
-            (u, v) = (1.0 - u, 1.0 - v);
+        // Stratify neighbouring triangles on lawns. This keeps accidental
+        // gaps smaller than the authored patches without a spatial hash.
+        let (index, u, v) = if grass {
+            // The samples are ordered by area. Walk the surface once.
+            let pick = (i as f64 + r(0) as f64) * area_per_clump;
+            while cell + 1 < triangles.len() && cumulative[cell] < pick {
+                cell += 1;
+            }
+            // Equally spaced areas fan out from the first corner. The second
+            // coordinate advances by the golden ratio, with a different offset
+            // on each face and enough jitter to break up any repeating rows.
+            let start = if cell == 0 { 0.0 } else { cumulative[cell - 1] };
+            let area = (cumulative[cell] - start).max(f64::EPSILON);
+            let span = ((pick - start) / area).clamp(0.0, 1.0).sqrt() as f32;
+            let lane = unit_f32(i.wrapping_mul(0x9e37_79b9));
+            let u = span * (lane + rand01(p.seed, cell as u32) + 0.14 * r(1)).fract();
+            (cell, u, span - u)
+        } else {
+            let pick = r(0) as f64 * total;
+            let index = cumulative.partition_point(|&c| c < pick).min(triangles.len() - 1);
+            let (u, v) = (r(1), r(2));
+            if u + v > 1.0 {
+                (index, 1.0 - u, 1.0 - v)
+            } else {
+                (index, u, v)
+            }
+        };
+        let t = triangles[index];
+        let sample = |values: &[f32]| {
+            let [a, b, c] = t.map(|i| values[i as usize]);
+            a + (b - a) * u + (c - a) * v
+        };
+        let allowed = mask.map_or(1.0, sample).clamp(0.0, 1.0);
+        let roll = r(3);
+        if roll >= allowed {
+            continue;
         }
+        let height = cover_height.map_or(1.0, sample).max(0.0);
+        if height == 0.0 {
+            continue;
+        }
+        let [a, b, c] = t.map(|i| positions[i as usize]);
         let at = a + (b - a) * u + (c - a) * v;
         let mut normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
         if normal.y < 0.0 {
@@ -665,26 +814,28 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
         if normal.y < 0.45 {
             continue;
         }
-        let mut keep = 1.0;
         let patch = value2(Vec2::new(at.x, at.z) / p.patch_size.max(0.05), p.seed ^ 0x9a7c);
-        if p.patchiness > 0.0 {
-            keep *= 1.0 - p.patchiness * (1.0 - smoothstep(0.38, 0.62, patch));
-        }
-        if let Some(mask) = mask {
-            let [ma, mb, mc] = t.map(|i| mask[i as usize]);
-            keep *= (ma + (mb - ma) * u + (mc - ma) * v).clamp(0.0, 1.0);
-        }
-        if r(3) >= keep {
+        if p.patchiness > 0.0 && roll >= allowed * (1.0 - p.patchiness * (1.0 - smoothstep(0.38, 0.62, patch))) {
             continue;
         }
         let choice = shares.partition_point(|&s| s < r(4) * whole).min(ids.len() - 1);
-        let tilt = Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(normal, 0.7).normalize());
+        // Short blades on a slope need their entire footprint against the soil.
+        let upright = if grass {
+            normal
+        } else {
+            Vec3::Y.lerp(normal, 0.7).normalize()
+        };
+        let tilt = Quat::from_rotation_arc(Vec3::Y, upright);
         let turn = Quat::from_rotation_y(r(5) * TAU);
         // Cover grows taller in some patches than others.
         let size = (0.85 + 0.3 * r(6)) * (0.85 + 0.3 * patch);
         placed.push((
             ids[choice],
-            Mat4::from_scale_rotation_translation(Vec3::new(size, size * (0.9 + 0.2 * r(7)), size), tilt * turn, at),
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(size, size * height * (0.9 + 0.2 * r(7)), size),
+                tilt * turn,
+                at,
+            ),
         ));
         let tone = 0.85 + 0.3 * patch;
         tints.push(Vec3::new(tone * (0.95 + 0.1 * r(7)), tone, tone * (0.9 + 0.2 * r(6))));
@@ -698,4 +849,68 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
     let detail = geo.attribs_mut(AttribClass::Detail);
     detail.set("cover_area", vec![total as f32]).expect("one value");
     Ok(geo)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::cook_geometry;
+    use wurld_core::{Vec3, names};
+
+    #[test]
+    fn ground_cover_rolls_and_tapers_blades_within_the_turf_budget() {
+        for (lod, budget) in [600, 330, 144, 60].into_iter().enumerate() {
+            let geo = cook_geometry(&format!(
+                r#"{{"out": {{"type":"ground_cover", "params":{{"kind":"turf", "size":1, "lod":{lod}, "seed":3}}}}}}"#
+            ));
+            for clump in geo.instances.prototypes() {
+                let mesh = clump.tri_mesh();
+                assert!(mesh.indices.len() <= budget);
+                assert!(mesh.normals.iter().all(|n| (n.length_squared() - 1.0).abs() < 1e-4));
+                let colours = clump.points().get::<Vec3>(names::CD).unwrap();
+                let normals = clump.points().get::<Vec3>(names::N).unwrap();
+                let flex = clump.points().get::<f32>("flex").unwrap();
+                let mut regrowth = false;
+                let mut cut = false;
+                for i in 0..clump.num_prims() {
+                    let face = clump.prim_points(i);
+                    let a = face[0] as usize;
+                    let b = face[1] as usize;
+                    let c = face[2] as usize;
+                    if flex[a] == 0.0 {
+                        assert!(colours[a].y < colours[c].y);
+                        assert!(normals[a].dot(normals[b]) < 0.99);
+                        regrowth |= face.len() == 3;
+                        cut |= face.len() == 4 && flex[c] == 1.0;
+                    }
+                }
+                assert!(regrowth && cut);
+            }
+        }
+    }
+
+    #[test]
+    fn ground_cover_interpolates_height_along_the_slope_normal() {
+        let grow = |height: &str| {
+            cook_geometry(&format!(
+                r#"{{
+                    "soil": {{"type":"grid", "params":{{"size":[4,0,4], "columns":3, "rows":3}}}},
+                    "slope": {{"type":"wrangle", "inputs":{{"in":"soil"}},
+                        "params":{{"code":"@P.y = 0.2 * @P.x; @cover_height = {height};"}}}},
+                    "out": {{"type":"ground_cover", "inputs":{{"surface":"slope"}}, "params":{{"kind":"turf"}}}}
+                }}"#
+            ))
+        };
+        let plain = grow("1.0");
+        let ramp = grow("1.25 + 0.2 * @P.x");
+        assert!(grow("0.0").instances.is_empty());
+        assert!(!plain.instances.is_empty());
+        assert_eq!(plain.instances.len(), ramp.instances.len());
+        for (a, b) in plain.instances.transforms().iter().zip(ramp.instances.transforms()) {
+            assert_eq!(a.w_axis, b.w_axis);
+            assert_eq!(a.x_axis, b.x_axis);
+            assert!((a.y_axis.x + 0.2 * a.y_axis.y).abs() < 1e-5);
+            let factor = 1.25 + 0.2 * a.w_axis.x;
+            assert!((a.y_axis * factor - b.y_axis).length() < 1e-5);
+        }
+    }
 }

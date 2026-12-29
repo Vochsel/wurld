@@ -70,6 +70,8 @@ fn surface_params(def: NodeDef) -> NodeDef {
                 .doc("Fraction of light refracted through, for glass and water."),
         )
         .param(ParamDef::float("ior", 1.45).range(1.0, 2.5).doc("Index of refraction."))
+        .param(ParamDef::float("sheen", 0.0).range(0.0, 1.0).doc("Light caught by fibres at grazing angles, for cloth or turf."))
+        .param(ParamDef::float("sheen_roughness", 0.5).range(0.0, 1.0).doc("Width of the sheen lobe. Greater values spread the light across the surface."))
         .param(ParamDef::color("emission", [0.0; 3]).doc("Emitted light, before `emission_strength`."))
         .param(
             ParamDef::float("emission_strength", 1.0)
@@ -204,6 +206,8 @@ fn material_from(c: &Cook) -> Result<Material, CookError> {
         metallic: c.f32("metallic"),
         transmission: c.f32("transmission"),
         ior: c.f32("ior"),
+        sheen: c.f32("sheen"),
+        sheen_roughness: c.f32("sheen_roughness"),
         emission: c.vec3("emission") * c.f32("emission_strength"),
         subsurface: c.f32("subsurface"),
         alpha: c.f32("alpha"),
@@ -289,6 +293,21 @@ mod tests {
         assert!(matches!(layer.pattern, Pattern::Bricks { size, .. } if size.x == 0.23));
         assert_eq!(layer.bump, -0.004);
         assert!(cook_error(r#"{ "out": { "type": "material", "params": { "name": "" } } }"#).contains("needs a name"));
+    }
+
+    #[test]
+    fn sheen_is_opt_in_and_matches_the_core_defaults() {
+        let Value::Material(m) = cook(r#"{ "out": { "type": "material" } }"#) else {
+            panic!()
+        };
+        let default = wurld_core::Material::default();
+        assert_eq!((m.sheen, m.sheen_roughness), (default.sheen, default.sheen_roughness));
+        let geo = cook_geometry(
+            r#"{ "in": { "type": "box" }, "out": { "type": "surface", "inputs": { "in": "in" },
+            "params": { "name": "cloth", "sheen": 0.16, "sheen_roughness": 0.72 } } }"#,
+        );
+        let m = &geo.materials["cloth"];
+        assert_eq!((m.sheen, m.sheen_roughness), (0.16, 0.72));
     }
 
     #[test]

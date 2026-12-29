@@ -28,10 +28,11 @@ pub fn register(registry: &mut Registry) {
         NodeDef::new(
             "scene_output",
             "scene",
-            "Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`.",
+            "Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`. Connect a small group of moving opaque meshes to `actors` for separate playback in the viewer.",
         )
         .multi_input("geometry", ValueType::Geometry)
         .multi_input("water", ValueType::Geometry)
+        .optional_input("actors", ValueType::Geometry)
         .output(ValueType::Scene)
         .param(
             ParamDef::float("sun_azimuth", 60.0)
@@ -84,7 +85,8 @@ pub fn register(registry: &mut Registry) {
         .cook(|c| {
             // Each input becomes a packed instance of the root, so nothing is copied.
             let mut root = Geometry::new();
-            for geo in c.all::<Arc<Geometry>>("geometry")? {
+            let actors = c.opt::<Arc<Geometry>>("actors")?;
+            for geo in c.all::<Arc<Geometry>>("geometry")?.into_iter().chain(actors) {
                 let id = root.instances.add_prototype(geo);
                 root.instances.push(id, Mat4::IDENTITY);
             }
@@ -126,6 +128,21 @@ pub fn register(registry: &mut Registry) {
 mod tests {
     use crate::testing::{cook, cook_error};
     use wurld_graph::Value;
+
+    #[test]
+    fn actors_are_ordinary_geometry_in_a_full_cook() {
+        let Value::Scene(scene) = cook(
+            r#"{
+            "actor": { "type": "box" },
+            "ground": { "type": "grid" },
+            "out": { "type": "scene_output", "inputs": { "geometry": ["ground"], "actors": "actor" } }
+        }"#,
+        ) else {
+            panic!()
+        };
+        assert_eq!(scene.root.instances.len(), 2);
+        assert_eq!(scene.root.flatten().meshes.len(), 2);
+    }
 
     #[test]
     fn scene_gathers_geometry_materials_and_camera() {

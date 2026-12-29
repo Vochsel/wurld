@@ -22,7 +22,7 @@
     "deck_lip": {"type": "box", "params": {"size": [26, 0.094, 14.62], "centre": [0, -0.112, 1.71]}},
     "shop_mat": {"type": "box", "params": {"size": [9.27, 0.009, 5.86], "centre": [6.105, 0.0045, 5.27]}},
     "plinth_front_course": {"type": "masonry", "params": {"length": 25.94, "height": 2.11, "thickness": 0.28, "course": 0.23, "stone_length": 0.4163, "roughness": 0.98, "coping": false, "color": [0.317, 0.281, 0.24], "seed": "=ch(\"../seed\") + 4", "materials": "building/clubhouse/stone"}},
-    "weathered_front": {"type": "wrangle", "inputs": {"in": "plinth_front_course"}, "params": {"code": "@Cd = @Cd * lerp(vec3(0.59,0.58,0.53), vec3(1.07,1.1,1.15), smoothstep(-0.55,0.55,noise(@P * 3.3))); @P.y += noise(@P * 3.7) * 0.042; @P.z += noise(@P * 4.3) * 0.012;"}},
+    "weathered_front": {"type": "wrangle", "inputs": {"in": "plinth_front_course"}, "params": {"code": "@Cd = lerp(vec3(0.59,0.58,0.53), vec3(1.07,1.1,1.15), smoothstep(-0.55,0.55,noise(@P * 3.3))); @P.y += noise(@P * 3.7) * 0.042; @P.z += noise(@P * 4.3) * 0.012;"}},
     "plinth_return": {"type": "masonry", "params": {"length": 14.24, "height": 2.11, "thickness": 0.28, "course": 0.248, "stone_length": 0.44888, "roughness": 0.98, "coping": false, "color": [0.317, 0.281, 0.24], "seed": "=ch(\"../seed\") + 5", "materials": "building/clubhouse/stone"}},
     "plinth_front": {"type": "transform", "inputs": {"in": "weathered_front"}, "params": {"translate": [0, -2.268, 8.848]}},
     "plinth_west": {"type": "transform", "inputs": {"in": "plinth_return"}, "params": {"translate": [-12.84, -2.268, 1.55], "rotate": [0, 90, 0]}},

@@ -48,17 +48,40 @@ struct Lit {
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
+    return mesh_vertex(in, false);
+}
+
+@vertex
+fn vs_reflected(in: VertexIn) -> VertexOut {
+    return mesh_vertex(in, true);
+}
+
+fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
-    let scale = detail_scale(in.detail, origin, frame.camera.xyz, frame.wind_time.w, in.anchor.w);
+    var eye = frame.camera.xyz;
+    if reflected { eye.y = 2.0 * frame.mirror.x - eye.y; }
+    let pixels = select(frame.wind_time.w, frame.mirror.z, reflected);
+    let scale = detail_scale(in.detail, origin, eye, pixels, in.anchor.w);
     let p = vec4<f32>(in.position * scale, 1.0);
     let rest = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
-    let world = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.camera.w);
-    let was = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.wind_time.y);
+    let bands = wind_bands(in.anchor, frame.wind, frame.wind_time.x, frame.camera.xyz, frame.proj.y);
+    let world = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.camera.w, bands);
     let r0 = in.m0.xyz;
     let r1 = in.m1.xyz;
     let r2 = in.m2.xyz;
     var out: VertexOut;
-    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    if reflected {
+        out.clip = frame.reflected_view_proj * vec4<f32>(world, 1.0);
+    } else {
+        // A frozen scene can still move through the frame as the camera pans.
+        var was = world;
+        if frame.wind_time.y != frame.camera.w {
+            was = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.wind_time.y, bands);
+        }
+        out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+        out.now = (frame.plain_view_proj * vec4<f32>(world, 1.0)).xyw;
+        out.before = (frame.prev_view_proj * vec4<f32>(was, 1.0)).xyw;
+    }
     out.world = world;
     out.object = in.position;
     // The cofactor matrix keeps normals perpendicular even when distant blades
@@ -67,12 +90,10 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.normal = vec3<f32>(dot(cross(r1, r2), normal), dot(cross(r2, r0), normal), dot(cross(r0, r1), normal));
     out.color = in.color * in.tint.rgb;
     out.rougher = clamp(1.0 - length(in.normal), 0.0, 1.0);
-    out.lod_fade = tree_fade(in.tint.w, in.anchor, frame.camera.xyz);
+    out.lod_fade = tree_fade(in.tint.w, in.anchor, eye);
     out.plant_height = abs(in.anchor.w);
-    out.now = (frame.plain_view_proj * vec4<f32>(world, 1.0)).xyw;
-    out.before = (frame.prev_view_proj * vec4<f32>(was, 1.0)).xyw;
     // A tree far enough away is drawn as its impostor instead.
-    if in.anchor.w < 0.0 && distance(frame.camera.xyz, in.anchor.xyz) > -in.anchor.w * frame.wind_time.z {
+    if in.anchor.w < 0.0 && distance(eye, in.anchor.xyz) > -in.anchor.w * frame.wind_time.z {
         out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     return out;
@@ -144,8 +165,11 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32) 
         let coarse = grain_band(p.xz * 3.7, width * 3.7, 59u);
         let clump = ground_band(q, rotate_grain(major), widths, 12.0, 61u);
         let fine = ground_band(p.xz, major, widths, 69.0, 67u);
-        let colour = 0.21 * mottle + 0.19 * coarse + 0.46 * clump + 0.55 * fine;
-        return vec2<f32>(colour, 0.005 * clump + 0.0016 * fine);
+        // At distance the authored centimetre-scale mask has reached its mean.
+        // Carry broken-up metre-scale variation down to the horizon instead.
+        let broad = grain_band(rotate_grain(q) * 0.19, width * 0.19, 83u);
+        let colour = 0.17 * broad + 0.31 * mottle + 0.33 * coarse + 0.50 * clump + 0.55 * fine;
+        return vec2<f32>(colour, 0.012 * coarse + 0.005 * clump + 0.0016 * fine);
     }
     return vec2<f32>(0.0);
 }
@@ -209,6 +233,40 @@ fn sun_width2() -> f32 {
 fn motion_of(in: VertexOut) -> vec4<f32> {
     let d = in.now.xy / in.now.z - in.before.xy / in.before.z;
     return vec4<f32>(d * vec2<f32>(0.5, -0.5), sqrt(max(in.clip.z, 0.0)), 1.0);
+}
+
+// Sky occlusion, opacity to a passing sun ray, and a representative local height.
+// A crown shades its underside, then clears towards its sunlit tips. The map's
+// empty border also gives zero cover outside the planted extent.
+fn crown_at(world: vec3<f32>) -> vec3<f32> {
+    let uv = (world.xz - frame.canopy.xy) * frame.canopy.z;
+    let c = textureSampleLevel(canopy_map, screen_sampler, uv, 0.0);
+    let below = (c.g - (world.y - frame.canopy.w) * c.r) / max(c.b, 0.001);
+    let cover = c.r * smoothstep(0.0, 0.72, below);
+    let core = c.a * smoothstep(0.0, 0.3, below) * (1.0 - smoothstep(0.57, 1.1, below));
+    let height = mix(16.0, c.b / max(c.r, 0.001), smoothstep(0.0, 0.35, c.r));
+    return vec3<f32>(cover, core, height);
+}
+
+// Ambient visibility and the shadow replacing the atlas as its last slice fades.
+fn canopy_light(world: vec3<f32>) -> vec2<f32> {
+    if frame.canopy.z == 0.0 {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let here = crown_at(world);
+    var blocked = 0.0;
+    let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
+    let end = frame.cascade_far[max(i32(frame.shadow.y) - 1, 0)];
+    if frame.sun_color.w > 0.5 && depth > 0.85 * end {
+        // Sample two heights up the sun ray. Only distant receivers pay for
+        // these taps. The horizontal travel is bounded near the horizon.
+        let step_up = frame.sun_dir.xyz * (here.z / max(0.24, frame.sun_dir.y));
+        let low = crown_at(world + 0.32 * step_up);
+        let high = crown_at(world + 0.69 * step_up);
+        let shade = max(here.y, max(low.y, high.y));
+        blocked = 0.91 * shade * smoothstep(0.85 * end, end, depth);
+    }
+    return vec2<f32>(1.0 - 0.58 * here.x, blocked);
 }
 
 // A thin clear shell, such as a cornea, shows only what it reflects.
@@ -333,7 +391,10 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     // reflected sky light and would leave a grazing matt floor evenly lit.
     let rim = 1.0 - nv;
     let grazing = rim * rim * rim * rim * rim;
-    let escape = (1.0 - eta * eta) * (1.0 - grazing);
+    // Short fibres retain diffuse colour when seen edge-on. At a distance
+    // they present many tilted facets even when the supporting mesh is flat.
+    let fibre = smooth01(0.0, 0.055, material.layers.z) * material.layers.w;
+    let escape = (1.0 - eta * eta) * (1.0 - grazing * (1.0 - 0.83 * fibre));
     let coat = material.layers.x;
     var coat_a2 = 0.0;
     var coat_light = 0.0;
@@ -350,6 +411,7 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     let through = diffuse * subsurface * material.subsurface_color.rgb;
     let spread = select(0.0, in.rougher, subsurface > 0.0);
     let s = Surface(albedo, through, f0, compensate * under, a2, coat_a2, under, spread);
+    let canopy = canopy_light(in.world);
 
     let l = frame.sun_dir.xyz;
     let sun = frame.sun_color.rgb;
@@ -358,7 +420,7 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     if (dot(n, l) > -max(wrap.x, max(wrap.y, wrap.z)) || subsurface > 0.0) && dot(sun, sun) > 0.0 {
         // Bump changes the shading normal, never the shadow-map bias.
         let facing = select(-surface, surface, dot(surface, l) >= 0.0);
-        let lit = sun_shadow(in.world, facing, in.clip.xy) * cloud_shadow(in.world);
+        let lit = max(0.0, sun_shadow(in.world, facing, in.clip.xy) - canopy.y) * cloud_shadow(in.world);
         if lit > 0.0 {
             color += sun * lit * direct_light(s, n, v, l, sun_width2());
         }
@@ -371,15 +433,15 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     }
 
     let sky = sky_light(n);
-    let ambient = mix(sky.front, frame.sh[0].rgb, spread);
-    color += albedo * ambient + through * mix(sky.back, frame.sh[0].rgb, spread);
+    let ambient = mix(sky.front, frame.sh[0].rgb, spread) * canopy.x;
+    color += albedo * ambient + through * mix(sky.back, frame.sh[0].rgb, spread) * canopy.x;
     // At high roughness the lobe tends towards the hemisphere about the normal.
     // Matt terrain needs no angular texture lookup. Coat and base share one on gloss.
     let sharp = 1.0 - smooth01(0.04, 0.83, roughness);
     let coat_sharp = 1.0 - smooth01(0.04, 0.83, coat_roughness);
     var mirror = ambient;
     if sharp + coat_sharp > 0.0 {
-        mirror = sky_radiance(reflect(-v, n));
+        mirror = sky_radiance(reflect(-v, n)) * canopy.x;
     }
     color += under * reflected * mix(ambient, mirror, sharp);
     color += coat_light * mix(ambient, mirror, coat_sharp);
@@ -390,4 +452,22 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     let transmitted = under * (1.0 - metallic) * transmission * base * (1.0 - reflected);
     let opacity = 1.0 - clamp(dot(transmitted, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
     return vec4<f32>(apply_fog_layer(color, in.world, opacity), opacity);
+}
+
+// Single-bounce, low-frequency radiance for the water. Reflecting reverses winding.
+// Leave the colour target transparent below the plane and wherever a ray misses.
+@fragment
+fn fs_reflected(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if in.world.y < frame.mirror.x - 0.018 { discard; }
+    let noise = dither(in.clip.xy);
+    if material.base_color.a <= noise { discard; }
+    if in.lod_fade != 0.0 && (noise < abs(in.lod_fade)) != (in.lod_fade > 0.0) { discard; }
+    let n = normalize(select(in.normal, -in.normal, front));
+    let nl = dot(n, frame.sun_dir.xyz);
+    let cosine = max(nl, 0.0) + material.emission.w * max(-nl, 0.0);
+    let sunlight = frame.sun_color.rgb * (cosine * sun_shadow_one(in.world) * cloud_shadow(in.world));
+    let ambient = sky_irradiance(n) * canopy_light(in.world).x;
+    let base = in.color * material.base_color.rgb;
+    let lit = base * (sunlight + ambient) + material.emission.rgb;
+    return vec4<f32>(apply_fog(lit, in.world), 1.0);
 }

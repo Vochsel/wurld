@@ -10,8 +10,8 @@ use wgpu::util::DeviceExt;
 use wurld_core::material::Fibre;
 use wurld_core::math::{exp, ln};
 use wurld_core::{
-    Aabb, AttribClass, Environment, Geometry, Light, Mat4, Material, Pattern, PatternSpace, PrimKind, Scene, Vec3,
-    Vec4, names,
+    Aabb, AttribClass, Environment, Geometry, Light, Mat4, Material, Pattern, PatternSpace, PrimKind, Scene, TriMesh,
+    Vec3, Vec4, names,
 };
 
 #[repr(C)]
@@ -144,7 +144,7 @@ pub fn pack_pattern(pattern: &Pattern) -> ([u32; 4], [f32; 4]) {
     }
 }
 
-fn material_uniform(material: &Material) -> MaterialUniform {
+pub(crate) fn material_uniform(material: &Material) -> MaterialUniform {
     let v4 = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
     let mut uniform = MaterialUniform {
         base_color: v4(material.base_color, material.alpha),
@@ -189,6 +189,13 @@ pub(crate) struct Part {
     pub material: String,
 }
 
+/// A contiguous stretch of a large fixed mesh. Vertices stay shared across its edges.
+#[derive(Default)]
+pub(crate) struct Patch {
+    pub indices: Range<u32>,
+    pub bounds: Aabb,
+}
+
 /// A particle in the space of its geometry.
 #[derive(Clone, Copy)]
 pub(crate) struct LocalSprite {
@@ -203,6 +210,7 @@ pub(crate) struct GpuMesh {
     geometry: Arc<Geometry>,
     pub buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
     pub parts: Vec<Part>,
+    pub patches: Vec<Patch>,
     pub centre: Vec3,
     pub radius: f32,
     pub triangles: u32,
@@ -408,12 +416,14 @@ pub(crate) struct GpuScene {
     pub ribbons: Vec<(wgpu::Buffer, wgpu::Buffer, u32)>,
     pub environment: Environment,
     pub lights: Vec<Light>,
+    /// Root and height of each canopy caster, before camera culling or changes of detail.
+    pub crowns: Vec<[f32; 4]>,
     /// Changes whenever the instances do, so views know to cull again.
     pub instance_version: u64,
     pub stats: UploadStats,
 }
 
-fn material_bind_group(
+pub(crate) fn material_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     buffer: &wgpu::Buffer,
@@ -460,6 +470,7 @@ impl GpuScene {
             ribbons: Vec::new(),
             environment: Environment::default(),
             lights: Vec::new(),
+            crowns: Vec::new(),
             instance_version: 0,
             stats: UploadStats::default(),
         }
@@ -563,6 +574,14 @@ impl GpuScene {
 
         // Meshes: upload the ones not seen before, keyed by their address.
         let flat = crate::flat::flatten(&scene.root, instance_budget);
+        // Flatten visits a plant's parts consecutively. Keep one root whether
+        // it was placed whole or split into a trunk and thousands of leaves.
+        self.crowns.clear();
+        for root in &flat.anchors {
+            if root[3] >= 2.5 && self.crowns.last() != Some(root) && root.iter().all(|v| v.is_finite()) {
+                self.crowns.push(*root);
+            }
+        }
         stats.placed = flat.placed;
         let mut keys = Vec::with_capacity(flat.meshes.len());
         // Meshes that are gone leave before new ones arrive, so that changing from one large
@@ -1030,25 +1049,76 @@ fn plant_key(geometry: &Arc<Geometry>) -> usize {
     Arc::as_ptr(geometry) as usize | 1
 }
 
-/// Vertices and indices, with the triangles sorted by material so each material is one draw.
-fn vertices_and_indices(geometry: &Geometry) -> (Vec<Vertex>, Vec<u32>, Vec<Part>) {
-    let mesh = geometry.tri_mesh();
+/// Bin one material's triangles in Morton order on the two longest axes. A counting
+/// sort goes straight into the upload buffer, with no second copy of the triangles.
+/// Only the first corner decides the bin, but all three extend its bounds. Even a
+/// triangle spanning the entire map therefore survives clipping at either end.
+fn pack_patches(mesh: &TriMesh, order: &[u32], indices: &mut Vec<u32>, patches: &mut Vec<Patch>) {
+    let side = match order.len() {
+        0..8192 => 1,
+        8192..32768 => 16,
+        32768..131072 => 32,
+        131072..524288 => 64,
+        _ => 128,
+    };
+    let corner = |t: u32| &mesh.positions[mesh.indices[t as usize][0] as usize];
+    let bounds = Aabb::from_points(order.iter().copied().map(corner));
+    let size = bounds.size().max(Vec3::splat(1e-6));
+    let mut axes = [0, 1, 2];
+    axes.sort_by(|&a, &b| size[b].total_cmp(&size[a]));
+    let scale = Vec3::splat(side as f32) / size;
+    let bin = |t| {
+        let p = (*corner(t) - bounds.min) * scale;
+        let axis = |i: usize| spread_bits((p[i] as u32).min(side - 1));
+        (axis(axes[0]) | (axis(axes[1]) << 1)) as usize
+    };
+    let mut bins = Vec::new();
+    bins.resize_with((side * side) as usize, Patch::default);
+    for &t in order {
+        bins[bin(t)].indices.end += 3;
+    }
+    let mut end = indices.len() as u32;
+    for patch in &mut bins {
+        let start = end;
+        end += patch.indices.end;
+        patch.indices = start..start;
+    }
+    indices.resize(end as usize, 0);
+    for &t in order {
+        let patch = &mut bins[bin(t)];
+        let triangle = mesh.indices[t as usize];
+        indices[patch.indices.end as usize..][..3].copy_from_slice(&triangle);
+        patch.indices.end += 3;
+        for i in triangle {
+            patch.bounds.add(mesh.positions[i as usize]);
+        }
+    }
+    patches.extend(bins.into_iter().filter(|p| !p.indices.is_empty()));
+}
+
+/// Each material occupies one index range even when its interior has spatial patches.
+pub(crate) fn vertices_and_indices(
+    mesh: &TriMesh,
+    mut patches: Option<&mut Vec<Patch>>,
+) -> (Vec<Vertex>, Vec<u32>, Vec<Part>) {
     let mut order: Vec<u32> = (0..mesh.indices.len() as u32).collect();
     order.sort_by_key(|&t| mesh.tri_material[t as usize]);
     let mut indices: Vec<u32> = Vec::with_capacity(order.len() * 3);
     let mut parts: Vec<Part> = Vec::new();
-    let mut current = u32::MAX;
-    for &t in &order {
-        let material = mesh.tri_material[t as usize];
-        if material != current {
-            current = material;
-            parts.push(Part {
-                indices: indices.len() as u32..indices.len() as u32,
-                material: mesh.materials[material as usize].clone(),
-            });
+    let material = |t: u32| mesh.tri_material[t as usize] as usize;
+    for part in order.chunk_by(|a, b| material(*a) == material(*b)) {
+        let start = indices.len() as u32;
+        if let Some(patches) = &mut patches {
+            pack_patches(mesh, part, &mut indices, patches);
+        } else {
+            for &t in part {
+                indices.extend_from_slice(&mesh.indices[t as usize]);
+            }
         }
-        indices.extend_from_slice(&mesh.indices[t as usize]);
-        parts.last_mut().expect("a part was just pushed").indices.end = indices.len() as u32;
+        parts.push(Part {
+            indices: start..indices.len() as u32,
+            material: mesh.materials[material(part[0])].clone(),
+        });
     }
     let vertices = (0..mesh.positions.len())
         .map(|i| Vertex {
@@ -1086,6 +1156,7 @@ fn wood_for_later(geometry: &Arc<Geometry>) -> GpuMesh {
         geometry: geometry.clone(),
         buffers: None,
         parts: Vec::new(),
+        patches: Vec::new(),
         centre,
         radius: 0.5 * bounds.size().length(),
         triangles: geometry.tri_mesh().indices.len() as u32,
@@ -1100,12 +1171,12 @@ fn wood_for_later(geometry: &Arc<Geometry>) -> GpuMesh {
 
 /// The simpler copies of a plant that is placed whole: see [`crate::lod::plant`].
 fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
-    let wood = vertices_and_indices(geometry);
+    let wood = vertices_and_indices(&geometry.tri_mesh(), None);
     let sprays: Vec<_> = geometry
         .instances
         .prototypes()
         .iter()
-        .map(|p| vertices_and_indices(p))
+        .map(|p| vertices_and_indices(&p.tri_mesh(), None))
         .collect();
     let mut materials: Vec<String> = Vec::new();
     let mut numbered = |parts: &[Part]| -> Vec<(Range<u32>, usize)> {
@@ -1153,6 +1224,7 @@ fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
     GpuMesh {
         geometry: geometry.clone(),
         buffers: mesh_buffers(device, &vertices, &indices),
+        patches: Vec::new(),
         parts: materials
             .into_iter()
             .map(|material| Part {
@@ -1174,8 +1246,17 @@ fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
 
 /// `sizes` are the sizes on screen to make simpler copies for, in pixels.
 fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32]) -> GpuMesh {
-    let (mut vertices, mut indices, parts) = vertices_and_indices(geometry);
     let mesh = geometry.tri_mesh();
+    let mut patches = Vec::new();
+    let fixed = sizes.is_empty()
+        && mesh.indices.len() >= 16384
+        && mesh.materials.iter().all(|name| {
+            geometry
+                .materials
+                .get(name)
+                .is_none_or(|m| !m.shell && m.transmission == 0.0)
+        });
+    let (mut vertices, mut indices, parts) = vertices_and_indices(&mesh, fixed.then_some(&mut patches));
     let bounds = Aabb::from_points(&mesh.positions);
     let centre = if bounds.is_empty() { Vec3::ZERO } else { bounds.centre() };
     let radius = mesh
@@ -1184,6 +1265,7 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32]) -
         .map(|p| p.distance_squared(centre))
         .fold(0.0, f32::max)
         .sqrt();
+    drop(mesh);
     let triangles = indices.len() as u32 / 3;
     let ranges: Vec<Range<u32>> = parts.iter().map(|p| p.indices.clone()).collect();
     let levels = crate::lod::levels(&mut vertices, &mut indices, &ranges, radius, sizes);
@@ -1194,6 +1276,7 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32]) -
         geometry: geometry.clone(),
         buffers,
         parts,
+        patches,
         centre,
         radius,
         triangles,
@@ -1438,6 +1521,140 @@ fn add_curves_and_points<F: FnMut(&[RibbonVertex], &[u32])>(
 }
 
 #[cfg(test)]
+mod patch_tests {
+    use super::*;
+    use crate::cull::{Culling, Lens, Selection, Stock, select};
+
+    #[test]
+    fn patches_preserve_every_triangle_and_its_material() {
+        let mut mesh = TriMesh {
+            materials: vec!["stone".into(), "grass".into()],
+            ..Default::default()
+        };
+        for z in 0..=96 {
+            for x in 0..=96 {
+                mesh.positions.push(Vec3::new(x as f32, 0.0, z as f32));
+                mesh.normals.push(Vec3::Y);
+                if x < 96 && z < 96 {
+                    let a = z * 97 + x;
+                    mesh.indices.extend([[a, a + 97, a + 1], [a + 1, a + 97, a + 98]]);
+                    mesh.tri_material.extend([0, 1]);
+                }
+            }
+        }
+        // This one crosses every bin in the X direction.
+        mesh.indices.push([0, 97, 96]);
+        mesh.tri_material.push(1);
+        let mut patches = Vec::new();
+        let (vertices, indices, parts) = vertices_and_indices(&mesh, Some(&mut patches));
+        assert_eq!(vertices.len(), mesh.positions.len());
+        assert_eq!(parts.len(), 2);
+        for (i, part) in parts.iter().enumerate() {
+            assert_eq!(part.material, mesh.materials[i]);
+            let mut wanted: Vec<_> = mesh
+                .indices
+                .iter()
+                .zip(&mesh.tri_material)
+                .filter_map(|(&tri, &m)| (m as usize == i).then_some(tri))
+                .collect();
+            let mut got = indices[part.indices.start as usize..part.indices.end as usize]
+                .as_chunks::<3>()
+                .0
+                .to_vec();
+            wanted.sort_unstable();
+            got.sort_unstable();
+            assert_eq!(got, wanted);
+        }
+        assert!(patches.len() > parts.len());
+        let mut end = 0;
+        for patch in patches {
+            assert_eq!(patch.indices.start, end);
+            end = patch.indices.end;
+            for i in patch.indices {
+                let p = mesh.positions[indices[i as usize] as usize];
+                assert!(p.cmpge(patch.bounds.min).all() && p.cmple(patch.bounds.max).all());
+            }
+        }
+        assert_eq!(end as usize, indices.len());
+    }
+
+    #[test]
+    fn a_clipped_surface_stays_whole_under_the_budget_and_in_shadows() {
+        let patch = |indices, z| Patch {
+            indices,
+            bounds: Aabb::new(Vec3::Z * z - Vec3::splat(0.1), Vec3::Z * z + Vec3::splat(0.1)),
+        };
+        let patches = [
+            patch(0..12000, 0.5),
+            patch(12000..15000, 1.5),
+            patch(15000..16500, 0.0), // A short gap worth drawing.
+            patch(16500..18000, 2.0),
+            patch(18000..30000, 4.0),
+            patch(30000..33000, 2.5),
+            patch(33000..45000, 2.75),
+        ];
+        let draw = MeshDraw {
+            mesh: 0,
+            triangles: 15000,
+            parts: Vec::new(),
+            instances: vec![InstanceRaw {
+                // Non-uniform scale and a quarter turn. World x is 4 - 2z.
+                rows: [[0.0, 0.0, -2.0, 4.0], [0.0, 1.0, 0.0, 0.0], [0.5, 0.0, 0.0, 0.5]],
+                ..InstanceRaw::zeroed()
+            }],
+            places: vec![[4.0, 0.0, 0.5, 0.0]],
+            chunks: vec![Chunk {
+                first: 0,
+                count: 1,
+                sphere: Vec4::new(0.0, 0.0, 0.5, 10.0),
+                instance_radius: 10.0,
+                instance_reach: 15.0,
+                thin: 0.0,
+                ranks: [0.0, 1.0],
+                children: 0..0,
+            }],
+            roots: vec![0],
+            plant: None,
+            hash: 0,
+        };
+        let stock = [Stock {
+            draw: &draw,
+            levels: &[],
+            patches: &patches,
+        }];
+        for lens in [Lens::Perspective, Lens::Parallel(20.0)] {
+            let mut view = Culling {
+                matrix: Mat4::IDENTITY,
+                lens,
+                eye: Vec3::ZERO,
+                pixels: 100.0,
+                budget: 3000,
+                limit: 3000,
+                finest: 1.0,
+                coarsest: 0.1,
+                margin: [0.0; 2],
+            };
+            let mut out = Selection::default();
+            select(&stock, &view, &mut out);
+            assert_eq!(out.instances.len(), 1);
+            assert_eq!(out.detail, 1.0);
+            assert_eq!(out.triangles, 3000);
+            assert_eq!(out.runs.len(), 2);
+            assert_eq!(out.runs[0].indices(0..13500), 12000..13500);
+            assert_eq!(out.runs[0].indices(13500..45000), 13500..18000);
+            assert!(out.runs[1].indices(0..13500).is_empty());
+            assert_eq!(out.runs[1].indices(0..45000), 30000..33000);
+            // The cached view must include the next patch, even if the complete
+            // terrain is now too expensive for the hard ceiling.
+            view.margin[0] = 0.6;
+            select(&stock, &view, &mut out);
+            assert_eq!(out.triangles, 7000);
+            assert_eq!(out.runs[1].indices(0..45000), 30000..45000);
+        }
+    }
+}
+
+#[cfg(test)]
 mod plant_tests {
     use super::*;
     use crate::cull::{Culling, Lens, Selection, Stock, select};
@@ -1506,6 +1723,7 @@ mod plant_tests {
             &[Stock {
                 draw: &draw,
                 levels: &levels,
+                patches: &[],
             }],
             &view,
             &mut out,

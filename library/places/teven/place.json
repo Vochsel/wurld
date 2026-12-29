@@ -9,10 +9,10 @@
     "licence": "ODbL-1.0 (map features), CC-BY-4.0 (elevation and canopy)",
     "author": "WURLD",
     "source": "Ported from legacy/worlds/teven. The survey (survey/geo.json, survey/geo.bin) is the legacy one unchanged: measured ground, canopy heights, tree tops and OpenStreetMap features around 28.80635 S, 153.4839 E.",
-    "description": "Nine holes beside Maguires Creek in northern New South Wales. Surveyed ground and canopy extend 4.8 km around the course. Follow a measured drone route from each tee, visit the stone crossings and planted banks, or explore the clubhouse from the glazed pro shop through the bar to the open terrace. The green contours, tee markers, planting and public interiors are approximate. The golfers animate in place. Flight paths clear the ground and can pass through tree crowns."
+    "description": "Nine holes beside Maguires Creek in northern New South Wales. Surveyed ground and canopy extend 4.8 km around the course. Follow a measured drone route from each tee, visit the stone crossings and planted banks, or explore the clubhouse from the glazed pro shop through the bar to the open terrace. The green contours, tee markers, planting and public interiors are approximate. Watch a drive on the first, walk the second with a pair of golfers or see a putt on the ninth. Flight paths clear the ground and can pass through tree crowns."
   },
   "params": [
-    {"name": "hour", "type": "float", "default": 7.3, "min": 0, "max": 24, "doc": "Local hour of day on 28 December. Sets where the sun stands."},
+    {"name": "hour", "type": "float", "default": 9.4, "min": 0, "max": 24, "doc": "Local hour of day on 28 December. Sets where the sun stands."},
     {"name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "coastal", "mist", "overcast", "rain", "golden_hour", "night"], "doc": "The sky: clear, scattered coastal cloud, valley mist, overcast, rain, a low evening sun, or moonlight."},
     {"name": "tree_lod", "type": "int", "default": 2, "min": 0, "max": 3, "doc": "Level of detail of the trees: 0 hero, 1 mid, 2 far, 3 distant stand-ins."},
     {"name": "wind", "type": "string", "default": "2.5", "doc": "Wind speed in metres per second: a number, or keys over the shot as `seconds:value` (`0:3 2:14 5:6` is a gust rising and passing). 3 is a light breeze, 8 fresh, 14 a gale."},
@@ -32,16 +32,36 @@
       "params": {"points": "-11.04 142.08, -12.58 145.96; -8.70 136.12, -7.38 132.78; 65.80 144.61, 62.85 147.56; 70.32 140.09, 73.27 137.14"},
       "note": "The paved run-up at each end of the two bridges."
     },
+    "players": {"type": "merge", "inputs": {"in": ["people", "balls"]}, "note": "The moving meshes can be updated without recooking the course or wind."},
     "assembled": {
       "type": "scene_output",
       "inputs": {
-        "geometry": ["course", "country", "trees_blown", "reeds_blown", "flags", "sand", "putting", "teeing", "tarmac", "tarmac_far", "cartpath", "lips", "stones", "tussocks_blown", "hand_trees_blown", "fence_n", "fence_s", "power", "bridges", "apron", "clubhouse", "retaining", "people", "carts", "car_park_top", "cars", "markers", "balls", "horizon", "far_trees_blown", "cover_turf", "cover_rough", "cover_tee"],
+        "geometry": ["course", "country", "trees_blown", "reeds_blown", "flags", "sand", "putting", "teeing", "tarmac", "tarmac_far", "cartpath", "lips", "stones", "tussocks_blown", "hand_trees_blown", "fence_n", "fence_s", "power", "bridges", "apron", "clubhouse", "retaining", "carts", "car_park_top", "cars", "markers", "horizon", "far_trees_blown", "cover_turf", "cover_rough", "cover_tee"],
+        "actors": "players",
         "water": ["creek_water", "burn_water", "pond_water"]
       }
     },
     "ball": {"type": "sphere", "params": {"radius": 0.0214}},
-    "ball_at": {"type": "points", "params": {"points": "-88.72 79.16, -40.6 53.9", "columns": "x z"}},
-    "ball_feet": {"type": "hf_project", "inputs": {"points": "ball_at", "terrain": "ground"}, "params": {"offset": 0.07}},
+    "ball_drive": {
+      "type": "projectile",
+      "inputs": {"ground": "ground"},
+      "params": {"mode": "golf", "start": [-88.8556, 0, 78.0093], "time": "=clamp($T - 1.567, 0, 7.2)", "distance": 171.3, "bearing": 226.038},
+      "note": "CMU drive contact at 2.767 s, 1.567 s after the first frame. The 171 m shot settles by 7.2 s after contact."
+    },
+    "ball_tee": {
+      "type": "wrangle",
+      "inputs": {"in": "ball_drive"},
+      "params": {"code": "@pscale = 1; @P.y += 0.03 + 0.027 * (1 - smoothstep(0.1, 3, length(vec3(@P.x + 88.8556, 0, @P.z - 78.0093))));"}
+    },
+    "ball_at": {"type": "points", "params": {"points": "-40.6762 54.1468", "columns": "x z"}},
+    "ball_roll": {
+      "type": "transform",
+      "inputs": {"in": "ball_at"},
+      "params": {"translate": "=vec3(1.023, 0, -0.762) * (1 - pow(1 - clamp(($T - 1.167) / 1.78, 0, 1), 2))"},
+      "note": "The putter reaches the ball at 2.067 s in the capture. Slow uniformly to a stop beside the pin."
+    },
+    "ball_green": {"type": "hf_project", "inputs": {"points": "ball_roll", "terrain": "ground"}, "params": {"offset": 0.0514, "sample": "linear"}},
+    "ball_feet": {"type": "merge", "inputs": {"in": ["ball_tee", "ball_green"]}},
     "ball_paint": {"type": "surface", "inputs": {"in": "ball"}, "params": {"name": "teven/ball", "base_color": [0.9, 0.9, 0.88], "roughness": 0.35}},
     "balls": {"type": "copy_to_points", "inputs": {"geometry": "ball_paint", "points": "ball_feet"}},
     "bank_runs": {
@@ -167,9 +187,9 @@
         "speed": 0.25,
         "name": "burn",
         "color": [0.03, 0.045, 0.04],
-        "clarity": 0.6,
-        "wave_height": 0.008,
-        "wave_length": 0.35
+        "clarity": 0.39,
+        "wave_height": 0.0011,
+        "wave_length": 0.47
       }
     },
     "burns": {"type": "merge", "inputs": {"in": ["burn_a", "burn_b"]}},
@@ -238,8 +258,6 @@
       "inputs": {"geometry": "cart", "points": "cart_feet"},
       "note": "Carts by the first tee, on the second fairway and at the entrance."
     },
-    "cloth": {"type": "box", "params": {"size": [0.5, 0.33, 0.012], "centre": [0.264, 1.95, 0]}},
-    "cloth_paint": {"type": "wrangle", "inputs": {"in": "cloth"}, "params": {"code": "@Cd = vec3(0.75, 0.04, 0.03);"}},
     "clubhouse": {
       "type": "copy_to_points",
       "inputs": {"geometry": "clubhouse_model", "points": "clubhouse_at"},
@@ -253,15 +271,15 @@
       "type": "wrangle",
       "inputs": {"in": "cover_patch"},
       "params": {
-        "code": "edge = max(max(max(max(max(max(24 - length(vec3(@P.x - (-90), 0, @P.z - (78))), 27 - length(vec3(@P.x - (-58), 0, @P.z - (52)))), 22 - length(vec3(@P.x - (70), 0, @P.z - (146)))), 22 - length(vec3(@P.x - (46), 0, @P.z - (157)))), 20 - length(vec3(@P.x - (42), 0, @P.z - (18)))), 14 - length(vec3(@P.x - (-37), 0, @P.z - (55)))), 10 - length(vec3(@P.x - (-29), 0, @P.z - (-123)))); soft = smoothstep(1, 7, edge + 1.8 * noise(@P * 0.4)); dx = @P.x + 78; dz = @P.z - 58.4; across = abs(0.309017 * dx + 0.951057 * dz); front = 0.951057 * dx - 0.309017 * dz; house = smoothstep(0, 0.75, max(across - 16, abs(front - 0.55) - 7.4)); wet = max(@mud, @pond); hard = max(max(@road, @path), max(@bunker, max(@green, @tee))); allow = soft * house * (1 - smoothstep(0.05, 0.67, wet)) * (1 - smoothstep(0.01, 0.33, hard)); mown = max(max(@fairway, @semi), smoothstep(8, 6, length(vec3(@P.x + 88.2, 0, @P.z - 78.66)))); @m_turf = mown * allow; @m_rough = (1 - mown) * allow;"
+        "code": "edge = max(max(max(max(max(max(24 - length(vec3(@P.x - (-90), 0, @P.z - (78))), 27 - length(vec3(@P.x - (-58), 0, @P.z - (52)))), 22 - length(vec3(@P.x - (70), 0, @P.z - (146)))), 22 - length(vec3(@P.x - (46), 0, @P.z - (157)))), 20 - length(vec3(@P.x - (42), 0, @P.z - (18)))), 14 - length(vec3(@P.x - (-37), 0, @P.z - (55)))), 15.5 - length(vec3(@P.x - (-29), 0, @P.z - (-123)))); soft = smoothstep(-0.75, 14.9, edge + 3.1 * noise(@P * 0.33) + 1.6 * noise(@P * 0.81)); soft *= soft; soft *= soft; dx = @P.x + 78; dz = @P.z - 58.4; across = abs(0.309017 * dx + 0.951057 * dz); front = 0.951057 * dx - 0.309017 * dz; house = smoothstep(0, 0.75, max(across - 16, abs(front - 0.55) - 7.4)); wet = max(@mud, @pond); hard = max(max(@road, @path), max(@bunker, max(@green, @tee))); allow = soft * house * (1 - smoothstep(0.05, 0.67, wet)) * (1 - smoothstep(0.01, 0.33, hard)); mown = max(max(@fairway, @semi), smoothstep(8, 6, length(vec3(@P.x + 88.2, 0, @P.z - 78.66)))); first_cut = @semi * (1 - @fairway); @cover_height = lerp(0.055, 1, soft) * (1 + 0.46 * first_cut + 0.12 * noise(@P * 0.87)); @m_turf = mown * allow; @m_rough = (1 - mown) * allow;"
       },
-      "note": "Feather the blade density into the painted grass over the outer six metres. Leave the clubhouse, paving, sand, water and deck clear."
+      "note": "The first cut grows taller than the fairway. Taper the blade height and density together over the last fifteen metres. A long tail breaks up the boundary at grazing angles. Leave the clubhouse, paving, sand, water and deck clear."
     },
     "cover_patch": {
       "type": "blast",
       "inputs": {"in": "ground_paint"},
       "params": {
-        "where": "@blast = length(vec3(@P.x - -90, 0, @P.z - 78)) < 24 || length(vec3(@P.x - -58, 0, @P.z - 52)) < 27 || length(vec3(@P.x - 70, 0, @P.z - 146)) < 22 || length(vec3(@P.x - 46, 0, @P.z - 157)) < 22 || length(vec3(@P.x - 42, 0, @P.z - 18)) < 20 || length(vec3(@P.x - -37, 0, @P.z - 55)) < 14 || length(vec3(@P.x - -29, 0, @P.z - -123)) < 10;",
+        "where": "@blast = length(vec3(@P.x - -90, 0, @P.z - 78)) < 24 || length(vec3(@P.x - -58, 0, @P.z - 52)) < 27 || length(vec3(@P.x - 70, 0, @P.z - 146)) < 22 || length(vec3(@P.x - 46, 0, @P.z - 157)) < 22 || length(vec3(@P.x - 42, 0, @P.z - 18)) < 20 || length(vec3(@P.x - -37, 0, @P.z - 55)) < 14 || length(vec3(@P.x - -29, 0, @P.z - -123)) < 15.5;",
         "invert": true
       },
       "note": "The ground within a few paces of the views that stand on it, to be covered in blades."
@@ -274,12 +292,12 @@
     "cover_tee": {
       "type": "ground_cover",
       "inputs": {"surface": "teeing_lay"},
-      "params": {"kind": "turf", "lod": 1, "limit": 200000, "height": 0.016, "tint": [1.72, 1.5, 1.05], "materials": "teven/tee-turf", "seed": 5}
+      "params": {"kind": "turf", "lod": 1, "limit": 200000, "height": 0.018, "tint": [2.27, 1.97, 1.2], "materials": "teven/tee-turf", "seed": 5}
     },
     "cover_turf": {
       "type": "ground_cover",
       "inputs": {"surface": "cover_masks"},
-      "params": {"kind": "turf", "mask": "m_turf", "lod": 1, "limit": 520000, "materials": "teven/turf", "seed": 3, "patch_size": 2.7, "height": 0.032, "patchiness": 0.1, "tint": [1.68, 1.48, 0.95]}
+      "params": {"kind": "turf", "mask": "m_turf", "lod": 1, "limit": 520000, "materials": "teven/turf", "seed": 3, "patch_size": 2.7, "height": 0.033, "density": 1.03, "patchiness": 0.045, "tint": [1.89, 1.59, 0.98]}
     },
     "creek": {
       "type": "survey_features",
@@ -308,7 +326,7 @@
         "wave_length": 0.5
       }
     },
-    "driver": {"type": "asset:golf/golfer", "params": {"time": "=2.0 + $T"}},
+    "driver": {"type": "asset:golf/golfer", "params": {"time": "=min(3.725, 1.2 + $T)", "shirt": [0.022, 0.155, 0.248], "bottom": [0.51, 0.425, 0.294]}},
     "eltham_n": {
       "type": "switch",
       "inputs": {"in": ["eltham_across", "eltham_south"]},
@@ -380,7 +398,7 @@
     },
     "fig": {"type": "asset:plant/fig", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")", "age": 22}},
     "figs": {"type": "foreach", "inputs": {"body": "fig"}, "params": {"count": 3, "mode": "pack"}},
-    "flag": {"type": "merge", "inputs": {"in": ["stick_paint", "cloth_paint"]}},
+    "flag": {"type": "asset:golf/flag", "params": {"color": [0.66, 0.012, 0.006], "seed": 4}},
     "flags": {"type": "copy_to_points", "inputs": {"geometry": "flag", "points": "pin_points"}, "params": {"random_yaw": true, "seed": 4}},
     "flight_1": {
       "type": "scene_route",
@@ -533,7 +551,7 @@
       "type": "wrangle",
       "inputs": {"in": "ground_mesh"},
       "params": {
-        "code": "n = fbm(@P * 0.052, 3); n2 = fbm(@P * 0.32 + vec3(17, 0, 5), 2); n3 = fbm(@P * 1.25 + vec3(3, 0, 41), 2); dry = smoothstep(-0.28, 0.44, n + 0.35 * n2); rough = lerp(vec3(0.056, 0.126, 0.024), vec3(0.19, 0.225, 0.053), dry) * (1 + 0.34 * n2 + 0.31 * n3); semi = lerp(vec3(0.092, 0.192, 0.029), vec3(0.17, 0.255, 0.05), dry) * (1 + 0.24 * n3); stripe = 0.92 + 0.16 * smoothstep(-0.4, 0.4, sin((@P.x * 0.6 + @P.z * 0.8) * 1.0472 + n * 0.18)); c = lerp(rough, semi, @semi); c = lerp(c, lerp(vec3(0.103, 0.239, 0.038), vec3(0.178, 0.305, 0.053), dry) * stripe * (1 + 0.22 * n2 + 0.14 * n3), @fairway); c = lerp(c, vec3(0.095, 0.205, 0.026), @collar); c = lerp(c, vec3(0.155, 0.315, 0.047), @tee); c = lerp(c, vec3(0.158, 0.3, 0.067), @green); c = lerp(c, vec3(0.51, 0.417, 0.265), @bunker); c = lerp(c, vec3(0.089, 0.077, 0.066), 0.85 * @road); c = lerp(c, vec3(0.146, 0.133, 0.107), 0.84 * @path); c = lerp(c, lerp(vec3(0.033, 0.022, 0.013), vec3(0.119, 0.071, 0.04), 0.5 + 0.8 * n2), max(@mud, @pond)); @Cd = c;"
+        "code": "n = fbm(@P * 0.052, 3); n2 = fbm(@P * 0.32 + vec3(17, 0, 5), 2); n3 = fbm(@P * 1.25 + vec3(3, 0, 41), 2); dry = smoothstep(-0.28, 0.44, n + 0.35 * n2); rough = lerp(vec3(0.056, 0.126, 0.024), vec3(0.19, 0.225, 0.053), dry) * (1 + 0.34 * n2 + 0.31 * n3); semi = lerp(vec3(0.074, 0.158, 0.023), vec3(0.15, 0.218, 0.043), dry) * (1 + 0.24 * n3); stripe = 0.83 + 0.32 * smoothstep(-0.47, 0.47, sin((@P.x * 0.6 + @P.z * 0.8) * 1.0472 + n * 0.32 + 0.12 * n2)); c = lerp(rough, semi, @semi); c = lerp(c, lerp(vec3(0.092, 0.209, 0.032), vec3(0.165, 0.275, 0.049), dry) * stripe * (1 + 0.22 * n2 + 0.14 * n3), @fairway); c = lerp(c, vec3(0.095, 0.205, 0.026), @collar); c = lerp(c, vec3(0.155, 0.315, 0.047), @tee); c = lerp(c, vec3(0.158, 0.3, 0.067), @green); c = lerp(c, vec3(0.51, 0.417, 0.265), @bunker); c = lerp(c, vec3(0.089, 0.077, 0.066), 0.85 * @road); c = lerp(c, vec3(0.146, 0.133, 0.107), 0.84 * @path); c = lerp(c, lerp(vec3(0.033, 0.022, 0.013), vec3(0.119, 0.071, 0.04), 0.5 + 0.8 * n2), max(@mud, @pond)); @Cd = c;"
       },
       "note": "Colours by layer: mottled rough, the first cut, fairways mown in 6 m stripes, mud at the water, a dusty verge beside roads. Greens, tees, sand, roads and paths are laid over this as their own meshes."
     },
@@ -666,7 +684,7 @@
     "people_at": {
       "type": "points",
       "params": {
-        "points": "-88.2 78.66 136 0, -90.78 75.85 200 2, -90.82 74.57 215 3, -41.0 53.6 350 1, -43.6 51.4 60 4, -12.0 101.5 62 5, -10.9 100.3 62 6, 170.2 100.6 285 2, -73.42 68.09 52 3, -72.574 67.428 232 4",
+        "points": "-88.2 78.66 316.038 0, -90.78 75.85 154 2, -90.82 74.57 167 3, -41.0 53.6 143.317 1, -43.6 50.4 142 4, 0 0 180 5, 0 0 180 6, 170.2 100.6 285 2, -73.42 68.09 52 3, -72.574 67.428 232 4",
         "columns": "x z yaw variant"
       }
     },
@@ -674,10 +692,10 @@
     "people_floor": {
       "type": "wrangle",
       "inputs": {"in": "people_feet"},
-      "params": {"code": "@P.y = @elemnum >= 8 ? 22.9 : @P.y;"},
-      "note": "The last two stand on the verandah floor, not on the ground under it."
+      "params": {"code": "floor_y = @elemnum >= 8 ? 22.9 : @P.y + ((@elemnum == 0 || @elemnum == 3) ? 0.03 : 0); @P.y = (@elemnum == 5 || @elemnum == 6) ? 0 : floor_y;"},
+      "note": "The players stand on the raised tee and green, and the last pair on the verandah. Rows 5 and 6 need the identity transform because character_on_path supplies their world positions and headings."
     },
-    "pin_points": {"type": "hf_project", "inputs": {"points": "pins", "terrain": "ground"}},
+    "pin_points": {"type": "hf_project", "inputs": {"points": "pins", "terrain": "ground"}, "params": {"offset": 0.032}},
     "pins": {
       "type": "curve",
       "params": {"points": "-212.89 197.63, 17.43 122.46, 91.35 140.14, 7.96 -117.69, -109.13 -223.97, 115.87 -111.29, 228.71 80.87, 146.81 99.17, -39.62 53.36"},
@@ -704,12 +722,19 @@
     },
     "power_cable": {"type": "sweep", "inputs": {"curve": "power_line"}, "params": {"radius": 0.012, "sides": 5}},
     "power_line": {"type": "curve_catenary", "params": {"from": [6.45, 20.37, 13.63], "to": [97.29, 17.54, 159], "sag": 2.75, "points": 33}},
-    "putter": {"type": "asset:golf/golfer", "params": {"clip": "cmu/golf/putt", "time": "=0.9 + $T", "character": "rocketbox/business-male-01"}},
+    "putter": {
+      "type": "asset:golf/golfer",
+      "params": {"clip": "cmu/golf/putt", "club": 1, "time": "=min(4.191667, 0.9 + $T)", "shirt": [0.088, 0.312, 0.252], "bottom": [0.045, 0.067, 0.105], "hat": [0.83, 0.8, 0.74]}
+    },
     "putting": {
       "type": "surface",
       "inputs": {"in": "putting_lay"},
       "params": {
         "name": "teven/green",
+        "sheen": 0.025,
+        "sheen_roughness": 0.82,
+        "ior": 1.32,
+        "pattern_roughness": 0.94,
         "roughness": 0.95,
         "base_color": [0.146, 0.263, 0.051],
         "pattern": "stripes",
@@ -802,36 +827,56 @@
     "sky": {
       "type": "scene_environment",
       "inputs": {"scene": "assembled"},
-      "params": {"weather": "=ch(\"../weather\")", "hour": "=ch(\"../hour\")", "fog_scale": 0.23, "latitude": -28.80635, "longitude": 153.4839, "month": 12, "day": 28, "utc_offset": 11},
+      "params": {
+        "weather": "=ch(\"../weather\")", "hour": "=ch(\"../hour\")", "fog_scale": 0.23,
+        "seed": "=ch(\"../weather\") == \"clear\" ? 35 : 0",
+        "cloud_scale": "=ch(\"../weather\") == \"clear\" ? 0.44 : 1",
+        "sun_scale": "=ch(\"../weather\") == \"clear\" ? 1.32 : 1",
+        "exposure": "=ch(\"../weather\") == \"clear\" ? 0.21 : 0",
+        "latitude": -28.80635, "longitude": 153.4839, "month": 12, "day": 28, "utc_offset": 11
+      },
       "note": "Teven, New South Wales, on 28 December (daylight saving, UTC+11)."
     },
     "stand_a": {
       "type": "skin",
-      "inputs": {"geometry": "stand_a_body", "skeleton": "stand_a_bones", "clip": "stand_a_clip"},
-      "params": {"time": "=1.0 + $T", "root_motion": "in_place"}
+      "inputs": {"geometry": "stand_a_kit", "skeleton": "stand_a_bones", "clip": "stand_a_clip"},
+      "params": {"time": "=1.0 + floor($T * 12) / 12", "root_motion": "in_place", "method": "dual_quaternion"},
+      "note": "Sample the gentle idle captures at 12 Hz, alternating the updates of the spectators with stand_b."
     },
     "stand_a_body": {"type": "character_load", "params": {"id": "rocketbox/female-adult-02"}},
     "stand_a_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/female-adult-02"}},
     "stand_a_clip": {"type": "clip_load", "params": {"id": "rocketbox/female/idle"}},
+    "stand_a_kit": {
+      "type": "golf_apparel",
+      "inputs": {"geometry": "stand_a_body", "skeleton": "stand_a_bones"},
+      "params": {"shirt": [0.49, 0.155, 0.11], "bottom": [0.038, 0.064, 0.088], "headwear": "visor", "hat": [0.74, 0.735, 0.69]}
+    },
     "stand_b": {
       "type": "skin",
-      "inputs": {"geometry": "stand_b_body", "skeleton": "stand_b_bones", "clip": "stand_b_clip"},
-      "params": {"time": "=3.0 + $T", "root_motion": "in_place"}
+      "inputs": {"geometry": "stand_b_kit", "skeleton": "stand_b_bones", "clip": "stand_b_clip"},
+      "params": {"time": "=3.0 + floor($T * 12 + 0.5) / 12", "root_motion": "in_place", "method": "dual_quaternion"}
     },
-    "stand_b_body": {"type": "character_load", "params": {"id": "rocketbox/business-male-01"}},
-    "stand_b_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/business-male-01"}},
+    "stand_b_body": {"type": "character_load", "params": {"id": "rocketbox/male-adult-01"}},
+    "stand_b_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/male-adult-01"}},
     "stand_b_clip": {"type": "clip_load", "params": {"id": "rocketbox/male/idle"}},
+    "stand_b_kit": {
+      "type": "golf_apparel",
+      "inputs": {"geometry": "stand_b_body", "skeleton": "stand_b_bones"},
+      "params": {"shirt": [0.43, 0.52, 0.625], "bottom": [0.061, 0.082, 0.108], "headwear": "cap", "hat": [0.025, 0.052, 0.075]}
+    },
     "stand_c": {
       "type": "skin",
-      "inputs": {"geometry": "stand_c_body", "skeleton": "stand_c_bones", "clip": "stand_c_clip"},
-      "params": {"time": "=5.0 + $T", "root_motion": "in_place"}
+      "inputs": {"geometry": "stand_c_kit", "skeleton": "stand_c_bones", "clip": "stand_c_clip"},
+      "params": {"time": "=5.0 + floor($T * 12) / 12", "root_motion": "in_place", "method": "dual_quaternion"}
     },
     "stand_c_body": {"type": "character_load", "params": {"id": "rocketbox/sports-female-02"}},
     "stand_c_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/sports-female-02"}},
     "stand_c_clip": {"type": "clip_load", "params": {"id": "rocketbox/female/idle"}},
-    "stick": {"type": "sweep", "inputs": {"curve": "stick_line"}, "params": {"radius": 0.014, "sides": 6}},
-    "stick_line": {"type": "line", "params": {"from": [0, 0, 0], "to": [0, 2.13, 0], "points": 2}},
-    "stick_paint": {"type": "wrangle", "inputs": {"in": "stick"}, "params": {"code": "@Cd = vec3(0.9, 0.9, 0.86);"}},
+    "stand_c_kit": {
+      "type": "golf_apparel",
+      "inputs": {"geometry": "stand_c_body", "skeleton": "stand_c_bones"},
+      "params": {"shirt": [0.68, 0.645, 0.535], "bottom": [0.027, 0.054, 0.064], "headwear": "visor", "hat": [0.055, 0.117, 0.09]}
+    },
     "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.42 + 0.32 * rand($ITER, 8)", "wear": "=0.09 + 0.28 * rand($ITER, 9)", "bedding": 0.97, "detail": 6}},
     "stone_kinds": {"type": "foreach", "inputs": {"body": "stone"}, "params": {"count": 8, "mode": "pack"}},
     "stone_sizes": {
@@ -897,32 +942,46 @@
       "inputs": {"in": "teeing_lay"},
       "params": {
         "name": "teven/tee",
+        "sheen": 0.029,
+        "sheen_roughness": 0.82,
         "roughness": 0.95,
-        "base_color": [0.134, 0.273, 0.035],
+        "ior": 1.27,
+        "base_color": [0.092, 0.195, 0.032],
         "pattern": "stripes",
         "pattern_space": "world",
         "pattern_scale": 1.6,
-        "pattern_color": [0.166, 0.312, 0.051],
+        "pattern_color": [0.12, 0.233, 0.043],
+        "pattern_roughness": 0.95,
         "pattern_direction": [0.6, 0, 0.8]
       }
     },
     "teeing_lay": {"type": "hf_drape", "inputs": {"shapes": "tees_smooth", "terrain": "ground"}, "params": {"spacing": 1, "offset": 0.03}},
     "tees": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "golf=tee", "shape": "outlines"}},
     "tees_smooth": {"type": "curve_chaikin", "inputs": {"curve": "tees"}, "params": {"iterations": 2}},
-    "tree_feet": {"type": "hf_project", "inputs": {"points": "tree_tops", "terrain": "wide"}},
+    "tree_feet": {
+      "type": "hf_project",
+      "inputs": {"points": "tree_tops", "terrain": "wide"},
+      "params": {"sample": "linear", "offset": -0.12},
+      "note": "Match the eight-metre terrain cells and the drop applied in wide_paint."
+    },
+    "wide_y": {
+      "type": "wrangle",
+      "inputs": {"in": "tree_feet"},
+      "params": {"code": "f@wide_y = @P.y;"},
+      "note": "Keep each tree's surveyed ground elevation before the course grid clamps outer samples to its edge."
+    },
     "tree_feet_near": {
       "type": "hf_project",
-      "inputs": {"points": "tree_feet", "terrain": "ground"},
-      "params": {"layers": "to_water"},
-      "note": "Inside the course the shaped ground decides; outside its 800 m square the points keep the wide ground."
+      "inputs": {"points": "wide_y", "terrain": "ground"},
+      "params": {"layers": "to_water", "sample": "linear"}
     },
     "tree_kinds": {
       "type": "wrangle",
       "inputs": {"in": "trees_off_fairway"},
       "params": {
-        "code": "r = rand(@id); h = @height; wet = @to_water < 14 && abs(@P.x) < 400 && abs(@P.z) < 400; k = wet ? (r < 0.3 ? 3 : r < 0.62 ? 2 : r < 0.82 ? 4 : 1) : (h > 13 ? (r < 0.78 ? 0 : 3) : (r < 0.3 ? 0 : r < 0.8 ? 3 : 4)); base = k == 0 ? 22 : k == 1 ? 12 : k == 2 ? 24 : k == 3 ? 15 : 19; i@variant = k * 3 + floor(rand(@id, 1) * 3); @pscale = h / base; @Cd = lerp(vec3(0.82, 0.86, 0.8), vec3(1.08, 1.05, 0.95), rand(@id, 3));"
+        "code": "course = min(@P.x, @P.z) >= -399.5 && max(@P.x, @P.z) <= 398.5; wide = max(abs(@P.x), abs(@P.z)) >= 388; @P.y = course ? (wide ? max(@P.y, @wide_y) : @P.y) : @wide_y; r = rand(@id); h = @height; wet = @to_water < 14 && course; k = wet ? (r < 0.3 ? 3 : r < 0.62 ? 2 : r < 0.82 ? 4 : 1) : (h > 13 ? (r < 0.78 ? 0 : 3) : (r < 0.3 ? 0 : r < 0.8 ? 3 : 4)); base = k == 0 ? 22 : k == 1 ? 12 : k == 2 ? 24 : k == 3 ? 15 : 19; i@variant = k * 3 + floor(rand(@id, 1) * 3); @pscale = h / base; radius = 1.5 + 0.27 * h; width = clamp(0.5 + 0.5 * @crown / radius, 0.88, 1.12); v@scale = vec3(width, 1, width); @Cd = lerp(vec3(0.82, 0.86, 0.8), vec3(1.08, 1.05, 0.95), rand(@id, 3));"
       },
-      "note": "The legacy rule: rainforest kinds within 14 m of water, gums elsewhere by height, camphors and figs among the short ones."
+      "note": "The outer two-metre ring of ground_mesh runs from -399.5 to 398.5 m. The first retained quads in wide_cut start at 388 m. Seat trees on the higher surface where the two overlap. Rainforest kinds grow within 14 m of water on the course. Typical crown radius in the survey is about 1.5 m plus 27% of height. Use half the relative deviation to adjust width by up to 12% either way and keep the stand dense."
     },
     "tree_tops": {"type": "survey_trees", "params": {"path": "places/teven/survey", "radius": 780, "min_height": 3}},
     "trees": {
@@ -941,13 +1000,17 @@
       "type": "material",
       "params": {
         "name": "teven/ground",
+        "sheen": 0.022,
+        "sheen_roughness": 0.82,
         "base_color": [1, 1, 1],
-        "roughness": 0.92,
+        "roughness": 0.95,
+        "ior": 1.27,
         "pattern": "noise",
         "pattern_space": "world",
         "pattern_scale": 0.215,
         "pattern_color": [0.51, 0.63, 0.46],
-        "pattern_bump": 0.024
+        "pattern_roughness": 0.93,
+        "pattern_bump": 0.016
       }
     },
     "tussock": {"type": "asset:plant/tussock", "params": {"seed": "=$ITER", "lod": 1}},
@@ -1012,7 +1075,7 @@
       "type": "scene_camera",
       "inputs": {"scene": "view_creek", "terrain": "ground"},
       "params": {"name": "grass", "position": [-28, 0.6, -122], "target": [-30, 0.5, -124], "above_ground": true, "fov": 48},
-      "note": "In the rough. The legacy view sat 0.19 m up among grass blades that are not ported, so this one stands a little higher."
+      "note": "A low look over the rough and the roadside fence."
     },
     "view_hole_1": {
       "type": "scene_camera",
@@ -1099,21 +1162,39 @@
       "note": "From the terrace: standing on the verandah, looking down the ninth."
     },
     "walk_a": {
-      "type": "skin",
-      "inputs": {"geometry": "walk_a_body", "skeleton": "walk_a_bones", "clip": "walk_a_clip"},
-      "params": {"time": "=0.3 + $T", "root_motion": "in_place"}
+      "type": "character_on_path",
+      "inputs": {"geometry": "walk_a_kit", "skeleton": "walk_a_bones", "clip": "walk_a_clip", "path": "walk_a_path", "ground": "ground", "idle": "stand_b_clip"},
+      "params": {"time": "=$T", "speed": 1.12, "start": 0.3, "ends": "stop", "foot_ik": true, "method": "dual_quaternion"}
     },
-    "walk_a_body": {"type": "character_load", "params": {"id": "rocketbox/male-adult-01"}},
+    "walk_a_route": {
+      "type": "curve",
+      "params": {"points": "-191 212.18, -177 206.28, -155 196.18, -134 184.58, -109 173.38, -83 160.48, -61 150.68, -48 146.18, -35 145.08, -28 145.88"},
+      "note": "Follow the mown strip of the second fairway (survey 1137333691) between the two bunkers and stop short of the burn."
+    },
+    "walk_a_path": {"type": "curve_chaikin", "inputs": {"curve": "walk_a_route"}, "params": {"iterations": 2}},
+    "walk_a_body": {"type": "character_load", "params": {"id": "rocketbox/male-adult-01", "lod": 1}},
     "walk_a_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/male-adult-01"}},
     "walk_a_clip": {"type": "clip_load", "params": {"id": "rocketbox/male/walk"}},
-    "walk_b": {
-      "type": "skin",
-      "inputs": {"geometry": "walk_b_body", "skeleton": "walk_b_bones", "clip": "walk_b_clip"},
-      "params": {"time": "=0.75 + $T", "root_motion": "in_place"}
+    "walk_a_kit": {
+      "type": "golf_apparel",
+      "inputs": {"geometry": "walk_a_body", "skeleton": "walk_a_bones"},
+      "params": {"shirt": [0.45, 0.39, 0.283], "bottom": [0.063, 0.081, 0.069], "headwear": "cap", "hat": [0.64, 0.599, 0.48]}
     },
-    "walk_b_body": {"type": "character_load", "params": {"id": "rocketbox/sports-female-02"}},
+    "walk_b": {
+      "type": "character_on_path",
+      "inputs": {"geometry": "walk_b_kit", "skeleton": "walk_b_bones", "clip": "walk_b_clip", "path": "walk_b_path", "ground": "ground", "idle": "stand_c_clip"},
+      "params": {"time": "=$T", "speed": 1.12, "start": 0.92, "ends": "stop", "foot_ik": true, "method": "dual_quaternion"},
+      "note": "Keep pace with walk_a. Separate starts and the original stride lengths keep their steps out of unison."
+    },
+    "walk_b_path": {"type": "transform", "inputs": {"in": "walk_a_path"}, "params": {"translate": [0, 0, 1.64]}},
+    "walk_b_body": {"type": "character_load", "params": {"id": "rocketbox/sports-female-02", "lod": 1}},
     "walk_b_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/sports-female-02"}},
     "walk_b_clip": {"type": "clip_load", "params": {"id": "rocketbox/female/walk"}},
+    "walk_b_kit": {
+      "type": "golf_apparel",
+      "inputs": {"geometry": "walk_b_body", "skeleton": "walk_b_bones"},
+      "params": {"shirt": [0.12, 0.235, 0.428], "bottom": [0.035, 0.039, 0.045], "headwear": "visor", "hat": [0.77, 0.774, 0.727]}
+    },
     "water_near": {"type": "hf_distance", "inputs": {"in": "mask_pond", "shapes": "streams"}, "params": {"layer": "to_water", "max_distance": 30}},
     "wide": {"type": "survey_terrain", "params": {"path": "places/teven/survey", "span": 3200, "cell": 8, "blend": 90}},
     "wide_cut": {

@@ -5,7 +5,8 @@
 //! level of detail, so a wood is a few hundred draw calls however its trees stand.
 
 use crate::lod::Level;
-use crate::scene::{FADE, InstanceRaw, MeshDraw, keep, turn};
+use crate::scene::{FADE, InstanceRaw, MeshDraw, Patch, keep, turn};
+use std::ops::Range;
 use wurld_core::{Mat4, Vec3, Vec4};
 
 /// Instances of one mesh, all with the same detail.
@@ -17,6 +18,16 @@ pub(crate) struct Run {
     /// Where in the view's instances.
     pub first: u32,
     pub count: u32,
+    /// A slice of the index buffer, or the full address space for a normal run.
+    slice: [u32; 2],
+    /// Cost per instance before splitting this run into the surviving patches.
+    weight: usize,
+}
+
+impl Run {
+    pub fn indices(&self, part: Range<u32>) -> Range<u32> {
+        part.start.max(self.slice[0])..part.end.min(self.slice[1])
+    }
 }
 
 /// How large an instance looks, for leaving out what is too small to see.
@@ -61,7 +72,7 @@ const GONE_CANOPY: f32 = 1.0;
 const JOIN: usize = 3000;
 
 /// The planes of a clip volume, pointing inwards. Planes at infinity are left out.
-fn frustum_planes(m: &Mat4) -> Vec<Vec4> {
+pub(crate) fn frustum_planes(m: &Mat4) -> Vec<Vec4> {
     let (r0, r1, r2, r3) = (m.row(0), m.row(1), m.row(2), m.row(3));
     [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
         .into_iter()
@@ -77,6 +88,7 @@ fn frustum_planes(m: &Mat4) -> Vec<Vec4> {
 pub(crate) struct Stock<'a> {
     pub draw: &'a MeshDraw,
     pub levels: &'a [Level],
+    pub patches: &'a [Patch],
 }
 
 impl Stock<'_> {
@@ -91,6 +103,51 @@ impl Stock<'_> {
     fn level(&self, pixels: f32) -> usize {
         self.levels.iter().take_while(|l| l.pixels >= pixels).count()
     }
+}
+
+/// A fixed mesh is still a single choice under the triangle ceiling. Its surviving
+/// stretches use the same instance in all their draws. Empty means no clipping.
+#[derive(Default)]
+struct Coverage {
+    spans: Vec<[u32; 2]>,
+    triangles: usize,
+}
+
+fn clip_patches(patches: &[Patch], at: &InstanceRaw, planes: &[Vec4], culling: &Culling) -> Coverage {
+    let rows = at.rows.map(Vec4::from_array);
+    // A point on a light-space boundary can be a long way from the light's
+    // centre even when close to the eye. Keep the cascade's reuse margin too.
+    let half_width = match culling.lens {
+        Lens::Perspective => 0.0,
+        Lens::Parallel(_) => culling.matrix.row(0).truncate().length().max(1e-6).recip(),
+    };
+    let mut visible = Coverage::default();
+    for patch in patches {
+        let centre = patch.bounds.centre().extend(1.0);
+        let half = patch.bounds.size().extend(0.0) * 0.5;
+        let world = Vec3::from_array(rows.map(|r| r.dot(centre)));
+        let extent = Vec3::from_array(rows.map(|r| r.abs().dot(half)));
+        let reach = (world.distance(culling.eye) + extent.length()).max(half_width);
+        let margin = culling.margin[0] + culling.margin[1] * reach;
+        if planes
+            .iter()
+            .any(|p| p.dot(world.extend(1.0)) + p.truncate().abs().dot(extent) < -margin)
+        {
+            continue;
+        }
+        let range = &patch.indices;
+        if let Some([_, last]) = visible.spans.last_mut()
+            && range.start - *last <= 3 * JOIN as u32
+        {
+            // A small gap costs less than another draw. Charge it to the budget.
+            visible.triangles += ((range.end - *last) / 3) as usize;
+            *last = range.end;
+        } else {
+            visible.spans.push([range.start, range.end]);
+            visible.triangles += range.len() / 3;
+        }
+    }
+    visible
 }
 
 /// A tree's centre stays the same across the crown, the wood and all the separate sprays.
@@ -175,6 +232,8 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
     let planes = frustum_planes(&culling.matrix);
     let mut seen: Vec<Seen> = Vec::new();
     let mut stack: Vec<u32> = Vec::new();
+    let mut coverage = Vec::new();
+    coverage.resize_with(stocks.len(), Coverage::default);
     for (d, stock) in stocks.iter().enumerate() {
         stack.extend(stock.draw.roots.iter().rev());
         while let Some(c) = stack.pop() {
@@ -190,6 +249,18 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 .fold(f32::INFINITY, f32::min);
             if inside < -(radius + grown + margin) {
                 continue;
+            }
+            if inside < radius
+                && !stock.patches.is_empty()
+                && stock.levels.is_empty()
+                && let [at] = stock.draw.instances.as_slice()
+                && at.anchor[3] == 0.0
+                && !stock.draw.parts.iter().any(|p| p.material.transmissive)
+            {
+                coverage[d] = clip_patches(stock.patches, at, &planes, culling);
+                if coverage[d].spans.is_empty() {
+                    continue;
+                }
             }
             // A chunk that is wide for its distance is partly out of view or partly near.
             // Use the hierarchy to reject a forest, but choose each remaining tree by its
@@ -222,6 +293,14 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
         Lens::Parallel(_) => GONE_SHADOW,
     };
     let canopy = gone.min(GONE_CANOPY);
+    let weight = |draw: u32, level: usize| {
+        let clipped = &coverage[draw as usize];
+        if level == 0 && !clipped.spans.is_empty() {
+            clipped.triangles
+        } else {
+            stocks[draw as usize].weight(level)
+        }
+    };
     // Pixels across at a distance, for something of a radius.
     let size = |radius: f32, distance: f32| match culling.lens {
         Lens::Perspective => 2.0 * radius / distance * culling.pixels,
@@ -251,7 +330,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                     return 0.0;
                 }
                 let Some(plant) = &stock.draw.plant else {
-                    return count as f64 * stock.weight(stock.level(pixels * detail)) as f64;
+                    return count as f64 * weight(s.draw, stock.level(pixels * detail)) as f64;
                 };
                 let (level, fade) = tree_choice(stock.levels, chunk.instance_radius, s.from, culling, detail);
                 let blend = if fade > 0.0 { stock.weight(level + 1) } else { 0 };
@@ -447,8 +526,10 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 level: level as u32,
                 first: 0,
                 count: list.len() as u32,
+                slice: [0, u32::MAX],
+                weight: weight(d, level),
             };
-            out.triangles += list.len() * stock.weight(level);
+            out.triangles += list.len() * run.weight;
             picked.push((run, std::mem::take(list)));
         }
     }
@@ -462,7 +543,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 pick.fade = 0.0;
                 keep
             });
-            out.triangles -= (before - list.len()) * stocks[run.draw as usize].weight(run.level as usize);
+            out.triangles -= (before - list.len()) * run.weight;
         }
         if out.triangles > culling.limit {
             out.triangles = bound(stocks, &listed, &mut picked, culling.limit);
@@ -479,7 +560,12 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 raw.tint[3] = p.fade;
                 raw
             }));
-            out.runs.push(run);
+            let spans = &coverage[run.draw as usize].spans;
+            if spans.is_empty() {
+                out.runs.push(run);
+            } else {
+                out.runs.extend(spans.iter().map(|&slice| Run { slice, ..run }));
+            }
         }
     }
 }
@@ -503,7 +589,7 @@ fn bound(stocks: &[Stock], listed: &[InstanceRaw], picked: &mut [(Run, Vec<Pick>
     let mut total = 0;
     for (n, &(_, r, i)) in order.iter().enumerate() {
         let (run, list) = &mut picked[r as usize];
-        let each = stocks[run.draw as usize].weight(run.level as usize);
+        let each = run.weight;
         if each <= left || n == 0 {
             left = left.saturating_sub(each);
             total += each;

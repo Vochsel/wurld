@@ -196,3 +196,59 @@ fn an_ideal_rough_metal_conserves_energy_in_a_white_furnace() {
     assert!(mirror.min_element() > 0.45);
     assert!((mirror - rough).length() < 0.02, "mirror {mirror}, rough {rough}");
 }
+
+#[test]
+fn a_pan_reveals_the_blue_card_beside_a_one_pixel_red_line_without_a_red_trail() {
+    let Some(mut renderer) = common::renderer(SIDE, SIDE) else {
+        return;
+    };
+    let red = Material {
+        base_color: Vec3::ZERO,
+        emission: Vec3::X * 0.6,
+        ..Material::named("red")
+    };
+    let blue = Material {
+        base_color: Vec3::ZERO,
+        emission: Vec3::Z * 0.6,
+        ..Material::named("blue")
+    };
+    // At 16 pixels per metre the pan moves the floor four pixels and the
+    // foreground card eight. The red stripe just behind it is one pixel wide.
+    let cover = Mat4::from_translation(Vec3::new(-0.5, 1.0, 0.0));
+    let stripe_at = Mat4::from_translation(Vec3::new(-1.5 / 16.0, 0.001, 0.0));
+    let stripe = stripe_at * Mat4::from_scale(Vec3::new(1.0 / 16.0, 1.0, 1.0));
+    let mut world = scene(&[
+        (Arc::new(ground(6.0, &blue)), vec![Mat4::IDENTITY]),
+        (Arc::new(ground(1.0, &red)), vec![cover, stripe]),
+    ]);
+    world.environment.sky = Sky::Uniform { color: Vec3::ZERO };
+    world.environment.sun.intensity = 0.0;
+    renderer.set_quality(Quality::Auto);
+    renderer.set_auto_exposure(false);
+    renderer.set_scene(&world).unwrap();
+    let camera = |x| Camera {
+        position: Vec3::new(x, 2.0, 0.0),
+        target: Vec3::new(x, 0.0, 0.0),
+        up: Vec3::NEG_Z,
+        fov: 90.0,
+        ..Default::default()
+    };
+    let blue_minus_red = |image: &[u8], x: usize| {
+        let i = (32 * SIDE as usize + x) * 4;
+        i32::from(image[i + 2]) - i32::from(image[i])
+    };
+    renderer.render(&camera(0.0), 0.0).unwrap();
+    let first = pollster::block_on(renderer.read_rgba8()).unwrap();
+    assert!(blue_minus_red(&first, 29) < -40);
+    renderer.render(&camera(0.25), 0.0).unwrap();
+    let moved = pollster::block_on(renderer.read_rgba8()).unwrap();
+    // Both colours occur in the 3x3 neighbourhood. A colour range alone
+    // would accept the previous foreground at the newly exposed pixel.
+    let floor = blue_minus_red(&moved, 36);
+    let edge = blue_minus_red(&moved, 25);
+    let line = blue_minus_red(&moved, 26);
+    assert!(floor > 40 && edge > floor / 2 && line < -20, "{floor} {edge} {line}");
+    assert_eq!(renderer.stats().accumulated, 0);
+    renderer.render(&camera(0.25), 0.0).unwrap();
+    assert_eq!(renderer.stats().accumulated, 1);
+}

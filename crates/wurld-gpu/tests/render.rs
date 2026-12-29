@@ -78,6 +78,47 @@ fn courtyard() -> (Arc<Geometry>, Arc<Geometry>) {
 }
 
 #[test]
+fn moving_actors_keep_the_static_scene_and_invalidate_only_on_change() {
+    let Some(mut renderer) = common::renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let (floor, _) = courtyard();
+    let world = scene(&[(floor, vec![Mat4::IDENTITY])]);
+    let view = camera();
+    let plain = shoot(&mut renderer, &world, &view, "actors-ground");
+    let red = Material {
+        base_color: Vec3::new(0.9, 0.02, 0.01),
+        ..Material::named("shirt")
+    };
+    let mut actor = Arc::new(cube(Vec3::splat(2.0), &red));
+    renderer.set_actors(Some(&actor)).unwrap();
+    renderer.render(&view, 1.5).unwrap();
+    let front = Frame(pollster::block_on(renderer.read_rgba8()).unwrap());
+    let shirt = front.at(0.5, 0.5);
+    assert!(shirt.x > shirt.y * 2.0, "actor material lost: {shirt:?}");
+    assert_eq!(renderer.stats().accumulated, 0);
+    renderer.set_actors(Some(&actor)).unwrap();
+    renderer.render(&view, 1.5).unwrap();
+    assert_eq!(renderer.stats().accumulated, 1);
+    // Moving the same handle to a new pose must not fool the identity check.
+    Arc::make_mut(&mut actor).transform(&Mat4::from_translation(Vec3::X * 3.0));
+    renderer.set_actors(Some(&actor)).unwrap();
+    renderer.render(&view, 1.5).unwrap();
+    assert_eq!(renderer.stats().accumulated, 0);
+    let moved = Frame(pollster::block_on(renderer.read_rgba8()).unwrap());
+    assert!((moved.at(0.5, 0.5) - plain.at(0.5, 0.5)).length() < 0.1);
+    assert_ne!(moved.0, plain.0);
+    renderer.set_actors(None).unwrap();
+    renderer.render(&view, 1.5).unwrap();
+    assert_eq!(renderer.stats().accumulated, 0);
+    let cleared = Frame(pollster::block_on(renderer.read_rgba8()).unwrap());
+    assert!((cleared.at(0.5, 0.5) - plain.at(0.5, 0.5)).length() < 0.05);
+    renderer.set_actors(None).unwrap();
+    renderer.render(&view, 1.5).unwrap();
+    assert_eq!(renderer.stats().accumulated, 1);
+}
+
+#[test]
 fn static_shadows_reuse_the_atlas_until_a_caster_changes() {
     let Some(mut renderer) = common::renderer(WIDTH, HEIGHT) else {
         return;

@@ -301,9 +301,36 @@ impl Viewport {
         self.renderer.set_auto_exposure(on);
     }
 
+    /// Applies the same contrast and saturation as a still from the path tracer.
+    #[wasm_bindgen(js_name = setPhotoGrade)]
+    pub fn set_photo_grade(&mut self, on: bool) {
+        self.renderer.set_photo_grade(on);
+    }
+
     #[wasm_bindgen(js_name = setShadows)]
     pub fn set_shadows(&mut self, on: bool) {
         self.renderer.set_shadows(on);
+    }
+
+    /// Updates the moving geometry independently of the scene. An empty node
+    /// clears the layer, including when the host switches to a different place.
+    #[wasm_bindgen(js_name = setActors)]
+    pub fn set_actors(
+        &mut self,
+        session: &mut Session,
+        node: &str,
+        frame: f64,
+        fps: f64,
+        seed: u32,
+    ) -> Result<(), JsError> {
+        let geometry = if node.is_empty() {
+            None
+        } else {
+            Some(session.engine.cook_actors(node, frame, fps, seed).map_err(js_error)?)
+        };
+        self.renderer
+            .set_actors(geometry.as_ref())
+            .map_err(|e| JsError::new(&e.to_string()))
     }
 
     /// Draws the session's scene through a camera given as JSON. Uploads the
@@ -683,6 +710,52 @@ mod tests {
                 .unwrap_err()
                 .starts_with("overrides:")
         );
+    }
+
+    #[test]
+    fn actor_frames_share_terrain_without_displacing_the_open_scene() {
+        use std::sync::Arc;
+
+        let mut engine = Engine::new();
+        let graph = r#"{ "wurld": 1, "params": [{ "name": "rate", "type": "float", "default": 1 }],
+            "nodes": {
+                "land": { "type": "grid" },
+                "body": { "type": "box" },
+                "player": { "type": "transform", "inputs": { "in": "body" },
+                    "params": { "translate": "=vec3($T * ch('../rate'), $SEED, 0)" } },
+                "out": { "type": "scene_output", "inputs": { "geometry": "land" } }
+            }, "output": "out" }"#;
+        let parse = |result: String| serde_json::from_str::<serde_json::Value>(&result).unwrap();
+        assert_eq!(parse(engine.set_graph(graph))["ok"], true);
+        engine.set_override("rate", "3").unwrap();
+        assert_eq!(parse(engine.cook_open(0.0, 24.0, 5, ""))["ok"], true);
+        let (scene, version) = engine.scene().unwrap();
+        let scene = scene.clone();
+        let terrain = &scene.root.instances.prototypes()[0];
+
+        // More poses than the evaluator's normal cache lifetime, followed by
+        // a backwards seek. No demand for the terrain until the last pose.
+        for frame in [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 12.0, 1.5] {
+            let actor = engine.cook_actors("player", frame, 24.0, 5).unwrap();
+            let centre = actor.bounds().centre();
+            assert_eq!(centre.x, frame as f32 * 0.125);
+            assert_eq!(centre.y, 5.0);
+        }
+        assert!(Arc::ptr_eq(
+            terrain,
+            &engine.cook_actors("land", 12.0, 24.0, 5).unwrap()
+        ));
+        assert!(
+            engine
+                .cook_actors("out", 0.0, 24.0, 5)
+                .unwrap_err()
+                .contains("expected geometry")
+        );
+        assert!(matches!(engine.last(), Some(Value::Scene(last)) if Arc::ptr_eq(last, &scene)));
+        assert_eq!(engine.scene().unwrap().1, version);
+        let again = parse(engine.cook_open(0.0, 24.0, 5, ""));
+        assert!(again["stats"]["nodes"].as_array().unwrap().is_empty());
+        assert_eq!(engine.scene().unwrap().1, version);
     }
 
     #[test]

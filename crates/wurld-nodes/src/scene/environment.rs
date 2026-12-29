@@ -235,6 +235,7 @@ pub(super) fn register(registry: &mut Registry) {
         )
         .param(ParamDef::float("sun_scale", 1.0).range(0.0, 4.0).doc("Multiplies the strength of the sun the preset chose."))
         .param(ParamDef::float("fog_scale", 1.0).range(0.0, 10.0).doc("Multiplies the fog the preset chose."))
+        .param(ParamDef::float("cloud_scale", 1.0).range(0.0, 4.0).doc("Scales the preset's cloud cover without changing the cloud base, depth or wind."))
         .param(ParamDef::float("exposure", 0.0).range(-5.0, 5.0).doc("Stops of exposure."))
         .param(ParamDef::int("seed", 0).doc("Changes the pattern of the clouds."))
         .cook(|c| {
@@ -243,6 +244,7 @@ pub(super) fn register(registry: &mut Registry) {
             let mut environment = preset(c.str("weather"), latitude, longitude, day, hour, offset, c.seed("seed"));
             environment.sun.intensity *= c.f32("sun_scale");
             environment.fog.density *= c.f32("fog_scale");
+            environment.clouds.coverage = (environment.clouds.coverage * c.f32("cloud_scale")).clamp(0.0, 1.0);
             environment.exposure = c.f32("exposure");
             scene.environment = environment;
             Ok(scene.into())
@@ -424,6 +426,10 @@ mod tests {
         let clear = sky(r#""weather": "clear", "hour": 10"#);
         assert!(clear.sun.intensity > 0.99 && clear.sun.elevation > 40.0);
         assert!(clear.clouds.coverage < 0.2 && clear.fog.density < 0.000_5);
+        let sparse = sky(r#""weather": "clear", "hour": 10, "cloud_scale": 0.5"#);
+        assert_eq!(sparse.clouds.coverage, clear.clouds.coverage * 0.5);
+        assert_eq!(sparse.clouds.base, clear.clouds.base);
+        assert_eq!(sky(r#""weather": "rain", "cloud_scale": 2"#).clouds.coverage, 1.0);
         let overcast = sky(r#""weather": "overcast", "hour": 10"#);
         assert!(overcast.sun.intensity < 0.2 && overcast.clouds.coverage > 0.8 && overcast.sun.size > 5.0);
         assert!(overcast.clouds.top > overcast.clouds.base);

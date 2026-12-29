@@ -42,6 +42,14 @@ fn fs_main(in: ScreenOut) -> @location(0) vec4<f32> {
     var scene = max(textureSampleLevel(hdr, screen_sampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
     scene += textureSampleLevel(glow, screen_sampler, in.uv, 0.0).rgb * frame.lens.w;
     var color = agx(scene * exposure(metered));
+    // Match Grade::apply in wurld_render, in display-linear light, before sRGB.
+    if frame.grade.x != 1.0 {
+        color = min(vec3<f32>(1.0), 0.18 * pow(color / 0.18, vec3<f32>(frame.grade.x)));
+    }
+    if frame.grade.y != 1.0 {
+        let y = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+        color = clamp(mix(vec3<f32>(y), color, frame.grade.y), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     if frame.forward.w > 0.5 {
         color = encode_srgb(color);
         // Break up banding in smooth skies.

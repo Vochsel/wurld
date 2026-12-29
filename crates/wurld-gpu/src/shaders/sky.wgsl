@@ -13,9 +13,59 @@ fn vs_main(@builtin(vertex_index) index: u32) -> SkyOut {
     return out;
 }
 
-fn cloud_noise(p: vec2<f32>, seed: u32) -> f32 {
-    let q = vec3<f32>(p.x, frame.camera.w * 0.004, p.y);
-    return noise_sample(q, 1u, seed, 1.0, 5u, 2.1, 0.52, false);
+// The four octaves of coverage in wurld_render::CloudLayer::new. The
+// projected footprint removes unresolved detail along the horizon.
+fn cloud_noise(p: vec2<f32>, seed: u32, footprint: f32) -> f32 {
+    var q = p;
+    var span = footprint;
+    var amplitude = 0.5 / 1.875;
+    var value = 0.5;
+    for (var i = 0u; i < 4u; i++) {
+        if span >= 1.0 { break; }
+        let band = perlin3(vec3<f32>(q.x, 0.0, q.y), seed + i);
+        value += amplitude * band * (1.0 - smoothstep(0.25, 1.0, span));
+        amplitude *= 0.5;
+        q *= 2.1;
+        span *= 2.1;
+    }
+    return value;
+}
+
+// Cheap sky tier. Keep the marched clouds' broad placement, drift and
+// coverage when switching quality. Give the sheet some depth by sampling
+// its sunward side for shadow.
+fn cloud_sheet(dir: vec3<f32>, pixel: f32, background: vec3<f32>) -> vec3<f32> {
+    let t = max(frame.clouds.y - frame.camera.y, 50.0) / dir.y;
+    let cover = clamp(frame.clouds.x, 0.01, 0.99);
+    let broken = 1.0 - smoothstep(0.12, 0.58, cover);
+    let fade = mix(vec2<f32>(0.22, 0.46), vec2<f32>(0.10, 0.326), broken);
+    let range = t * length(dir.xz) / 44000.0;
+    if range >= fade.y { return background; }
+
+    // A single f32 would round away the low bits of the 32-bit seed.
+    let raw_seed = (u32(frame.sky.z) << 16u) | u32(frame.clouds_wind.z);
+    let seed = raw_seed * 7919u + 11u;
+    let offset = vec2<f32>(unit_f32(hash_coords(seed, 1, 0x5bd1, 0)),
+                           unit_f32(hash_coords(seed, 3, 0x5bd1, 0))) * 40000.0;
+    let spread = 3300.0 + 2400.0 * clamp((cover - 0.6) / 0.3, 0.0, 1.0);
+    let at = (frame.camera.xz + dir.xz * t - frame.clouds_wind.xy * frame.camera.w + offset) / spread;
+    let footprint = t * pixel / (dir.y * spread);
+    // Centre the soft contour on the middle of the baked 0.05 ramp.
+    let threshold = 0.5 + 0.075 * (0.61 * log((1.0 - cover) / cover) - 0.35) + 0.025;
+    let n = cloud_noise(at, seed, footprint);
+    let mask = smoothstep(threshold - 0.046, threshold + 0.046, n);
+    if mask <= 0.0 { return background; }
+
+    let sun = frame.sun_dir.xyz;
+    let thickness = frame.clouds.z - frame.clouds.y;
+    let toward = sun.xz * (0.5 * thickness / (spread * max(sun.y, 0.25)));
+    let shade = cloud_noise(at + toward, seed, footprint);
+    let direct = exp(-max(shade - threshold, 0.0) * 13.0 * frame.clouds.w);
+    let silver = 1.0 + 1.5 * pow(max(dot(dir, sun), 0.0), 6.0);
+    let ground = sky_irradiance(vec3<f32>(0.0, -1.0, 0.0));
+    let lit = frame.sun_color.rgb * (0.11 + 0.52 * direct) * silver + ground * (0.55 * broken) + frame.sh[0].rgb;
+    let opacity = mask * min(1.0, 1.5 * frame.clouds.w) * (1.0 - smoothstep(fade.x, fade.y, range));
+    return mix(background, lit, opacity * (1.0 - smoothstep(frame.clouds.y, frame.clouds.z, frame.camera.y)));
 }
 
 // The second target is the motion of what is drawn; nought in alpha is "the camera's only".
@@ -33,7 +83,6 @@ fn fs_main(in: SkyOut) -> SkyLit {
     let dir = ray * inv_length;
     var color = sky_radiance(dir);
     let sun = frame.sun_dir.xyz;
-    let mu = dot(dir, sun);
 
     // The sun's disc, as bright as the tone map can show.
     if dir.y > -0.01 {
@@ -56,23 +105,9 @@ fn fs_main(in: SkyOut) -> SkyLit {
         color = mix(color, grey, 0.72 * deck * (1.0 - smoothstep(0.1, 0.35, dir.y)));
     }
     // The flat layer, where the layer itself is not marched.
-    if coverage > 0.0 && dir.y > 0.015 && frame.cloud_field.w < 0.5 {
-        let t = max(frame.clouds.y - frame.camera.y, 50.0) / dir.y;
-        let seed = u32(frame.clouds_wind.z);
-        let at = (frame.camera.xz + dir.xz * t - frame.clouds_wind.xy * frame.camera.w) / 2600.0;
-        let threshold = mix(0.72, 0.3, coverage);
-        let n = cloud_noise(at, seed);
-        let cover = smooth01(threshold - 0.04, threshold + 0.16, n);
-        if cover > 0.0 {
-            let thickness = max(frame.clouds.z - frame.clouds.y, 100.0);
-            let toward = normalize(sun.xz + vec2<f32>(1e-4, 0.0)) * (thickness / 2600.0) * 0.6;
-            let shade = cloud_noise(at + toward, seed);
-            let self_shadow = exp(-max(shade - threshold, 0.0) * 5.0 * frame.clouds.w);
-            let silver = 1.0 + 1.5 * pow(max(mu, 0.0), 6.0);
-            let lit = frame.sun_color.rgb * (0.25 + 0.6 * self_shadow) * silver + sky_irradiance(vec3<f32>(0.0, -1.0, 0.0)) + frame.sh[0].rgb;
-            let opacity = clamp(cover * frame.clouds.w, 0.0, 1.0) * exp(-t / 60000.0) * smooth01(0.015, 0.09, dir.y);
-            color = mix(color, lit, opacity);
-        }
+    if coverage > 0.0 && dir.y > 0.0 && frame.cloud_field.w < 0.5 && frame.clouds.w > 0.0
+        && frame.clouds.z > max(frame.clouds.y, frame.camera.y) {
+        color = cloud_sheet(dir, inv_length / frame.proj.y, color);
     }
 
     // Fog between the camera and the far distance.

@@ -1,73 +1,122 @@
-// The temporal pass. Every frame is drawn a fraction of a pixel aside; this averages it
-// with the frames before, found again through each pixel's motion. While something moves,
-// the history is held to the colours around the pixel now, so nothing trails. When nothing
-// moves, frames are simply averaged, and the picture settles into a clean still.
+// History keeps linear radiance in RGB and the square root of this frame's reversed
+// depth in alpha. The latter has the same precision as the WebGL2 motion target.
 
 @group(1) @binding(0) var current: texture_2d<f32>;
 @group(1) @binding(1) var history: texture_2d<f32>;
 @group(1) @binding(2) var motion: texture_2d<f32>;
 @group(1) @binding(3) var scene_depth: texture_depth_2d;
 
-// Bright pixels count for less, so a glint does not flicker through the average.
+// Compress glints before accumulating moments. YCoCg separates brightness changes
+// from colour changes, especially on leaves silhouetted against a bright sky.
 fn weigh(c: vec3<f32>) -> vec3<f32> {
-    return c / (1.0 + max(c.r, max(c.g, c.b)));
+    let rb = (c.r + c.b) * 0.5;
+    return vec3<f32>(c.g + rb, c.r - c.b, c.g - rb) * (0.5 / (1.0 + max(c.r, max(c.g, c.b))));
 }
 
 fn unweigh(c: vec3<f32>) -> vec3<f32> {
-    return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
+    let rb = c.x - c.z;
+    let rgb = max(vec3<f32>(rb + c.y, c.x + c.z, rb - c.y), vec3<f32>(0.0));
+    return rgb / max(1.0 - max(rgb.r, max(rgb.g, rgb.b)), 1e-4);
+}
+
+// Five bilinear taps approximate a Catmull-Rom reconstruction. Combine the two
+// inner weights per axis, omit the four tiny corner products, then restore unit
+// gain. Keep the centre tap's depth free from the negative lobes.
+fn history_at(uv: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+    let p = uv * size - 0.5;
+    let f = fract(p);
+    let outer = 0.5 * f * (1.0 - f);
+    let inner = 1.0 + outer;
+    let base = floor(p) + 0.5;
+    let mid = (base + (f + outer * (3.0 * f - 1.0)) / inner) / size;
+    let a = (base - 1.0) / size;
+    let b = (base + 2.0) / size;
+    let centre = textureSampleLevel(history, screen_sampler, mid, 0.0);
+    let x = mix(textureSampleLevel(history, screen_sampler, vec2<f32>(a.x, mid.y), 0.0).rgb,
+                textureSampleLevel(history, screen_sampler, vec2<f32>(b.x, mid.y), 0.0).rgb, f.x);
+    let y = mix(textureSampleLevel(history, screen_sampler, vec2<f32>(mid.x, a.y), 0.0).rgb,
+                textureSampleLevel(history, screen_sampler, vec2<f32>(mid.x, b.y), 0.0).rgb, f.y);
+    let lobes = outer * inner.yx / (1.0 - outer.x * outer.y);
+    let detail = (centre.rgb - x) * lobes.x + (centre.rgb - y) * lobes.y;
+    return vec4<f32>(max(centre.rgb + detail, vec3<f32>(0.0)), centre.a);
 }
 
 @fragment
 fn fs_taa(in: ScreenOut) -> @location(0) vec4<f32> {
     let at = vec2<i32>(in.clip.xy);
     let size = vec2<i32>(textureDimensions(current));
+    let extent = vec2<f32>(size);
     let now = max(textureLoad(current, at, 0).rgb, vec3<f32>(0.0));
+    let raw = textureLoad(scene_depth, at, 0);
+    let depth = sqrt(raw);
     let frames = frame.jitter.w;
     if frames >= 1.0 {
         // Nothing moved: one more sample of the same picture.
         let before = textureLoad(history, at, 0).rgb;
-        return vec4<f32>(mix(before, now, 1.0 / (frames + 1.0)), 1.0);
+        return vec4<f32>(mix(before, now, 1.0 / (frames + 1.0)), depth);
     }
-    // The motion of whatever is nearest in the neighbourhood, so edges carry their own.
-    var nearest = vec3<f32>(0.0, 0.0, -1.0);
-    var low = weigh(now);
-    var high = low;
-    var mean = low;
+    if frame.jitter.z < 0.5 {
+        return vec4<f32>(now, depth);
+    }
+    // Follow this surface's own velocity. Homogeneous coordinates also reproject
+    // sky directions (raw = 0), without an arbitrary far plane or a divide by zero.
+    let ndc = (in.uv * 2.0 - 1.0) * vec2<f32>(1.0, -1.0);
+    let world = frame.inv_view_proj * vec4<f32>(ndc, raw, 1.0);
+    let was = frame.prev_view_proj * world;
+    if was.w <= 0.0 {
+        return vec4<f32>(now, depth);
+    }
+    let camera_shift = (ndc - frame.jitter.xy - was.xy / was.w) * vec2<f32>(0.5, -0.5);
+    let velocity = textureLoad(motion, at, 0);
+    let shift = select(camera_shift, velocity.xy, velocity.w >= 0.5);
+    let back = in.uv - shift;
+    if !(all(back >= vec2<f32>(0.0)) && all(back <= vec2<f32>(1.0))) {
+        return vec4<f32>(now, depth);
+    }
+    let speed = length(shift * extent);
+    var old: vec4<f32>;
+    if speed < 0.01 {
+        old = textureLoad(history, at, 0);
+    } else {
+        old = history_at(back, extent);
+    }
+    // A different depth here means newly visible geometry or a mixed footprint
+    // across an edge. Leave room for slopes, wind and half-float quantisation.
+    let expected = sqrt(max(was.z / was.w, 0.0));
+    let error = abs(old.a - expected) / max(max(old.a, expected), 1e-5);
+    let mismatch = smoothstep(0.035, 0.22, error);
+    let moving = speed / (speed + 3.0);
+    let centre = weigh(now);
+    var mean = centre;
+    var second = centre * centre;
+    let jitter = frame.jitter.xy * vec2<f32>(0.5, -0.5) * extent;
+    var fresh = centre;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            let q = clamp(at + vec2<i32>(x, y), vec2<i32>(0), size - 1);
-            let raw = textureLoad(scene_depth, q, 0);
-            if raw > nearest.z {
-                nearest = vec3<f32>(vec2<f32>(q), raw);
-            }
             if x != 0 || y != 0 {
+                let offset = vec2<i32>(x, y);
+                let q = clamp(at + offset, vec2<i32>(0), size - 1);
                 let c = weigh(max(textureLoad(current, q, 0).rgb, vec3<f32>(0.0)));
-                low = min(low, c);
-                high = max(high, c);
                 mean += c;
+                second += c * c;
+                // Backfill disocclusions at the unjittered pixel centre.
+                let tent = max(1.0 - abs(vec2<f32>(offset) - jitter), vec2<f32>(0.0));
+                fresh += (c - centre) * (tent.x * tent.y);
             }
         }
     }
-    var shift = textureLoad(motion, vec2<i32>(nearest.xy), 0).xy;
-    if textureLoad(motion, vec2<i32>(nearest.xy), 0).w < 0.5 {
-        // Nothing wrote its motion here (sky, strands, water): only the camera moved.
-        let uv = (nearest.xy + 0.5) / vec2<f32>(size);
-        let world = world_at(uv, max(nearest.z, 1e-7));
-        let was = frame.prev_view_proj * vec4<f32>(world, 1.0);
-        let plain = (uv * 2.0 - 1.0) * vec2<f32>(1.0, -1.0) - frame.jitter.xy;
-        shift = (plain - was.xy / was.w) * vec2<f32>(0.5, -0.5);
-    }
-    let back = in.uv - shift;
-    if frame.jitter.z < 0.5 || back.x < 0.0 || back.y < 0.0 || back.x > 1.0 || back.y > 1.0 {
-        return vec4<f32>(now, 1.0);
-    }
-    var before = weigh(max(textureSampleLevel(history, screen_sampler, back, 0.0).rgb, vec3<f32>(0.0)));
-    // Soften the box towards the mean a little: a hard box flickers on thin things.
+    // Clip along the line towards the neighbourhood mean. This avoids selecting
+    // unrelated channel extrema from a lone bright glint and adjacent dark leaves.
     mean /= 9.0;
-    let spread = (high - low) * 0.08;
-    before = clamp(before, low - spread, high + spread);
-    // Fast motion trusts the new frame more.
-    let speed = length(shift * vec2<f32>(size));
-    let share = mix(0.08, 0.25, clamp(speed / 24.0, 0.0, 1.0));
-    return vec4<f32>(unweigh(mix(before, weigh(now), share)), 1.0);
+    let sigma = sqrt(max(second / 9.0 - mean * mean, vec3<f32>(0.0)));
+    let radius = sigma * (1.55 - 0.42 * moving - 0.28 * mismatch) + 0.001;
+    let delta = weigh(old.rgb) - mean;
+    let units = abs(delta) / radius;
+    let before = mean + delta / max(1.0, max(units.x, max(units.y, units.z)));
+    // Gentle rejection while subpixel coverage flickers in place, fast rejection
+    // when the camera uncovers a new surface behind a moving silhouette.
+    let reject = mismatch * mix(0.18, 0.96, smoothstep(0.15, 2.0, speed));
+    let share = mix(0.08 + 0.16 * moving, 1.0, reject);
+    let sample_now = mix(centre, fresh, 0.72 * reject);
+    return vec4<f32>(unweigh(mix(before, sample_now, share)), depth);
 }

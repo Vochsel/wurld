@@ -1667,6 +1667,40 @@ export interface FuseParams {
 export function fuse(params?: FuseParams): Node
 export function fuse(in_: Wire | null, params?: FuseParams): Node
 
+/** Parameters and inputs of `golfApparel`. */
+export interface GolfApparelParams {
+  /** Input (geometry, required). */
+  geometry?: Wire
+  /** Input (skeleton, required). */
+  skeleton?: Wire
+  /** Polo fabric, in linear colour. Default [0.065, 0.23, 0.33]. */
+  shirt?: Vec3
+  /** Colour of the shorts, skirt or trousers. Default [0.39, 0.32, 0.22]. */
+  bottom?: Vec3
+  /** A fitted golf cap, an open visor, or no headwear. Default "cap". */
+  headwear?: "cap" | "visor" | "none" | Expr
+  /** Colour of the crown and peak. Default [0.78, 0.77, 0.7]. */
+  hat?: Vec3
+  /** Wear a pale glove on the left hand. Default false. */
+  glove?: Bool
+}
+/** Fit a polo collar and golf headwear to a Rocketbox character before skinning. Recolour the original garments while retaining the baked shading. Makes: geometry. Category: rig. */
+export function golfApparel(params?: GolfApparelParams): Node
+export function golfApparel(geometry: Wire | null, params?: GolfApparelParams): Node
+export function golfApparel(geometry: Wire | null, skeleton: Wire | null, params?: GolfApparelParams): Node
+
+/** Parameters and inputs of `golfGrip`. */
+export interface GolfGripParams {
+  /** Input (clip, required). */
+  clip?: Wire
+  /** Input (skeleton, required). */
+  skeleton?: Wire
+}
+/** Fit both Rocketbox hands to the recorded Club track of a CMU golf swing. Keeps the elbow bends and the original club trajectory. Makes: clip. Category: clip. */
+export function golfGrip(params?: GolfGripParams): Node
+export function golfGrip(clip: Wire | null, params?: GolfGripParams): Node
+export function golfGrip(clip: Wire | null, skeleton: Wire | null, params?: GolfGripParams): Node
+
 /** Parameters and inputs of `grassTuft`. */
 export interface GrassTuftParams {
   /** Blades in the tuft. Default 40. Range 3 to 400. */
@@ -2488,6 +2522,10 @@ export interface MaterialParams {
   transmission?: Num
   /** Index of refraction. Default 1.45. Range 1 to 2.5. */
   ior?: Num
+  /** Light caught by fibres at grazing angles, for cloth or turf. Default 0. Range 0 to 1. */
+  sheen?: Num
+  /** Width of the sheen lobe. Greater values spread the light across the surface. Default 0.5. Range 0 to 1. */
+  sheen_roughness?: Num
   /** Emitted light, before `emission_strength`. Default [0, 0, 0]. */
   emission?: Vec3
   /** Multiplies `emission`. Default 1. Range 0 to 100. */
@@ -3219,6 +3257,8 @@ export interface SceneEnvironmentParams {
   sun_scale?: Num
   /** Multiplies the fog the preset chose. Default 1. Range 0 to 10. */
   fog_scale?: Num
+  /** Scales the preset's cloud cover without changing the cloud base, depth or wind. Default 1. Range 0 to 4. */
+  cloud_scale?: Num
   /** Stops of exposure. Default 0. Range -5 to 5. */
   exposure?: Num
   /** Changes the pattern of the clouds. Default 0. */
@@ -3291,6 +3331,8 @@ export interface SceneOutputParams {
   geometry?: Wires
   /** Input (geometry, multi). */
   water?: Wires
+  /** Input (geometry, optional). */
+  actors?: Wire
   /** Compass bearing of the sun in degrees: 0 north, 90 east. Unit: degrees. Default 60. Range 0 to 360. */
   sun_azimuth?: Num
   /** Degrees of the sun above the horizon. Unit: degrees. Default 40. Range -10 to 90. */
@@ -3316,10 +3358,11 @@ export interface SceneOutputParams {
   /** Aperture. 0 keeps everything in focus. Default 0. Range 0 to 22. */
   fstop?: Num
 }
-/** Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`. Makes: scene. Category: scene. */
+/** Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`. Connect a small group of moving opaque meshes to `actors` for separate playback in the viewer. Makes: scene. Category: scene. */
 export function sceneOutput(params?: SceneOutputParams): Node
 export function sceneOutput(geometry: Wires | null, params?: SceneOutputParams): Node
 export function sceneOutput(geometry: Wires | null, water: Wires | null, params?: SceneOutputParams): Node
+export function sceneOutput(geometry: Wires | null, water: Wires | null, actors: Wire | null, params?: SceneOutputParams): Node
 
 /** Parameters and inputs of `sceneRoute`. */
 export interface SceneRouteParams {
@@ -3796,6 +3839,10 @@ export interface SurfaceParams {
   transmission?: Num
   /** Index of refraction. Default 1.45. Range 1 to 2.5. */
   ior?: Num
+  /** Light caught by fibres at grazing angles, for cloth or turf. Default 0. Range 0 to 1. */
+  sheen?: Num
+  /** Width of the sheen lobe. Greater values spread the light across the surface. Default 0.5. Range 0 to 1. */
+  sheen_roughness?: Num
   /** Emitted light, before `emission_strength`. Default [0, 0, 0]. */
   emission?: Vec3
   /** Multiplies `emission`. Default 1. Range 0 to 100. */
@@ -4577,6 +4624,12 @@ export interface Node {
   fracture(params?: Omit<FractureParams, "in">): Node
   /** Welds points that sit at the same place, so faces share them. Needed before `bevel`, `subdivide` or `smooth` on flat-shaded parts. This node is the input `in`. */
   fuse(params?: Omit<FuseParams, "in">): Node
+  /** Fit a polo collar and golf headwear to a Rocketbox character before skinning. Recolour the original garments while retaining the baked shading. This node is the input `geometry`. */
+  golfApparel(params?: Omit<GolfApparelParams, "geometry">): Node
+  golfApparel(skeleton: Wire | null, params?: Omit<GolfApparelParams, "geometry">): Node
+  /** Fit both Rocketbox hands to the recorded Club track of a CMU golf swing. Keeps the elbow bends and the original club trajectory. This node is the input `clip`. */
+  golfGrip(params?: Omit<GolfGripParams, "clip">): Node
+  golfGrip(skeleton: Wire | null, params?: Omit<GolfGripParams, "clip">): Node
   /** Covers ground with instanced clumps: mown turf, meadow grass with seed heads and wildflowers, rough, leaf litter with twigs, moss cushions, ferns, reeds, or a mixed forest floor. A few clumps are built at life size and copied over the wired surface (or a flat square), thinned in patches and by a mask. Clumps carry `flex`, so `wind` leans every copy with the gust passing over it. This node is the input `surface`. */
   groundCover(params?: Omit<GroundCoverParams, "surface">): Node
   /** Puts primitives in a named group by which way they face, where they are, or code. Later nodes act on the group. This node is the input `in`. */
@@ -4706,7 +4759,7 @@ export interface Node {
   sceneLight(params?: Omit<SceneLightParams, "scene">): Node
   /** Joins scenes into one: their geometry, materials, lights, water, volumes, cameras and routes. The sky comes from the first scene, or the last. This node is the input `scenes`. */
   sceneMerge(params?: Omit<SceneMergeParams, "scenes">): Node
-  /** Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`. This node is the input `geometry`. */
+  /** Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`. Connect a small group of moving opaque meshes to `actors` for separate playback in the viewer. This node is the input `geometry`. */
   sceneOutput(params?: Omit<SceneOutputParams, "geometry">): Node
   sceneOutput(water: Wires | null, params?: Omit<SceneOutputParams, "geometry">): Node
   /** Adds a camera route: a flight along a path that looks ahead through the turns and settles on a target at the end. The path is the `path` curve or the `points` literal. With a `terrain`, the flight is lifted to clear the ground. This node is the input `scene`. */

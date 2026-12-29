@@ -4,6 +4,8 @@
 //   npm run build && node test/viewer.mjs        serves dist/ and tests it
 //   node test/viewer.mjs --url http://localhost:5173/    tests a running dev server
 //   node test/viewer.mjs --quick                 skips the heavier places
+//   node test/viewer.mjs --teven                 only the live Teven WebGPU run
+// Set CHROME to a browser executable to select a particular build for --teven.
 //
 // It walks the parity list in docs/ARCHITECTURE.md ("The viewer"): loading,
 // orbit, zoom, pan and keys, the walk, going somewhere, views and number keys,
@@ -25,6 +27,7 @@ const out = join(here, 'out')
 const args = process.argv.slice(2)
 const urlArg = args.includes('--url') ? args[args.indexOf('--url') + 1] : null
 const quick = args.includes('--quick')
+const teven = args.includes('--teven')
 const TYPES = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -73,7 +76,10 @@ const check = (ok, message) => {
 const served = urlArg ? null : await serve()
 const base = urlArg ?? served.url
 mkdirSync(out, { recursive: true })
-const browser = await chromium.launch({
+const browser = await chromium.launch(teven ? {
+  executablePath: process.env.CHROME || undefined,
+  args: ['--enable-gpu', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])],
+} : {
   args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
 })
 const errors = []
@@ -158,7 +164,65 @@ async function hold(page, key, ms) {
   await page.keyboard.up(key)
 }
 
-try {
+/** The public viewer and its worker, with the adaptive scale held at 1 for timings. */
+async function liveTeven() {
+  const page = await open({ width: 1280, height: 720 }, 'world=teven&quality=auto&ratio=1&view=tee')
+  const state = await ready(page, 'teven')
+  if (state.error) throw new Error(state.error)
+  const backend = await V(page, 'v.engine.info.backend')
+  if (backend !== 'webgpu') throw new Error(`Teven test requires WebGPU, got ${backend}`)
+  check(await V(page, 'v.cook.live === "actors" && v.current.key === "tee"'), 'the first tee opens with a separate actor stream')
+  const start = await V(page, 'v.snapshot(96, 54)')
+  check(contrast(start) > 40, 'the first tee has a visible image')
+  await page.waitForFunction(() => window.wurldViewer.state.time >= 2.5)
+  const end = await V(page, 'v.snapshot(96, 54)')
+  // The player is in the middle third. Keep the running creek and sky out of this measurement.
+  const centre = (pixels) => pixels.filter((_, i) => {
+    const x = (i >> 2) % 96
+    const y = Math.floor(i / (4 * 96))
+    return x >= 32 && x < 64 && y >= 15 && y < 42
+  })
+  check(difference(centre(start), centre(end)) > 2, 'the golfer moves through the drive')
+  const restarted = await page.evaluate(() => {
+    const v = window.wurldViewer
+    v.go('putting')
+    return v.state.time === 0 && v.current.key === 'putting'
+  })
+  check(restarted, 'selecting another view restarts its action')
+  await still(page)
+  await page.waitForFunction(() => window.wurldViewer.state.time >= 1.4)
+  await shot(page, 'teven-putting')
+  await page.keyboard.press('r')
+  check(await V(page, 'v.state.time < 1'), 'reset replays the stroke')
+  for (const key of ['grass', 'bridge', 'overview']) {
+    await V(page, `v.go("${key}")`)
+    await still(page)
+    const from = await V(page, 'v.quality.drawn')
+    await page.waitForFunction((n) => window.wurldViewer.quality.drawn > n, from)
+    await page.waitForTimeout(1500)
+    const frame = await V(page, 'v.quality')
+    console.log(`  ${key} at 1280×720, ${frame.fps.toFixed(1)} frames/s, ratio ${frame.ratio}`)
+    check(frame.ratio === 1 && await V(page, 'v.current.key') === key, `${key} draws at the requested scale`)
+    await shot(page, 'teven-' + key)
+  }
+  await V(page, 'v.play()')
+  await page.waitForFunction(() => window.wurldViewer.tour?.time > 0.1)
+  await V(page, 'v.play()')
+  await page.locator('#seek').evaluate((slider) => {
+    slider.value = '500'
+    slider.dispatchEvent(new Event('input'))
+  })
+  await page.waitForFunction(() => {
+    const v = window.wurldViewer
+    return v.tour?.paused && Math.abs(v.state.time - v.tour.duration * 0.5) < 0.01
+  })
+  const paused = await V(page, 'v.state.time')
+  await page.waitForTimeout(300)
+  check(await V(page, 'v.state.time') === paused, 'the actor clock follows the paused flight seek')
+  await page.context().close()
+}
+
+async function standardViewer() {
   // ---- no WebGL: a clear message ------------------------------------------
   {
     const page = await open({ width: 900, height: 600 }, 'nogl')
@@ -544,6 +608,11 @@ try {
     await page.context().close()
   }
 
+}
+
+try {
+  if (teven) await liveTeven()
+  else await standardViewer()
   check(errors.length === 0, `no console errors${errors.length ? `:\n        ${errors.join('\n        ')}` : ''}`)
 } catch (error) {
   problems.push(String(error?.stack ?? error))
@@ -554,7 +623,7 @@ try {
   served?.server.close()
 }
 
-console.log('\nTimes in this browser (software GL):')
+console.log(teven ? '\nTimes in this browser (WebGPU)' : '\nTimes in this browser (software GL):')
 for (const [name, value] of Object.entries(times))
   console.log(typeof value === 'number' ? `  ${name}: ${value.toFixed(0)} ms` : `  ${name}: cook ${value.cook?.toFixed(1)} s, on show after ${value.load.toFixed(1)} s`)
 console.log(problems.length ? `\n${problems.length} problem(s). Screenshots: ${out}` : `\nViewer test passed. Screenshots: ${out}`)

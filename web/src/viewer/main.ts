@@ -15,7 +15,8 @@ import { listen, type SoundField } from './sound'
 import { build, change, el, hud, icon } from './ui'
 
 const q = new URLSearchParams(location.search)
-const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+const motion = matchMedia('(prefers-reduced-motion: reduce)')
+const reduced = () => motion.matches
 const still = q.has('still')
 const page = window as unknown as { ready?: boolean; loadError?: string; wurldViewer?: unknown }
 
@@ -103,6 +104,18 @@ interface View {
 }
 
 type Quality = 'smooth' | 'auto' | 'high'
+
+/** Pull just the wire from the viewer's copy. The actor node still needs
+ * the place's graph, parameters and cached terrain to pose each frame. */
+function splitActors(doc: GraphDoc) {
+  const roots = Object.values(doc.nodes).filter((node) => node.type === 'scene_output')
+  // A composite scene may transform or repeat its inputs. Keep it intact.
+  const inputs = roots.length === 1 ? roots[0].inputs : undefined
+  if (!inputs || typeof inputs.actors !== 'string' || !doc.nodes[inputs.actors]) return ''
+  const node = inputs.actors
+  delete inputs.actors
+  return node
+}
 
 // ------------------------------------------------------------------- start
 
@@ -196,12 +209,13 @@ async function start() {
   const pad = (n: number) => String(n).padStart(2, '0')
   const homeDay = `2026-${pad(number(sky.month, 6))}-${pad(number(sky.day, 21))}`
   const earth = entry.tags.includes('survey') && typeof sky.latitude === 'number' && typeof sky.longitude === 'number'
+  const at = Number(q.get('at'))
   const state = {
     hour: has('hour') ? clamp(q.has('hour') ? Number(q.get('hour')) || 0 : Number(params.get('hour')!.default), 0, 24) : 12,
     day: /^\d{4}-\d\d-\d\d$/.test(q.get('day') ?? '') ? q.get('day')! : homeDay,
     weather: has('weather') && (params.get('weather')!.choices ?? []).includes(q.get('weather') ?? '') ? q.get('weather')! : String(params.get('weather')?.default ?? 'clear'),
     seed: has('seed') ? (q.has('seed') ? Number(q.get('seed')) | 0 : Number(params.get('seed')!.default)) : null,
-    time: Math.max(0, Number(q.get('at')) || 0),
+    time: Number.isFinite(at) ? Math.max(0, at) : 0,
   }
 
   async function applySettings() {
@@ -226,10 +240,17 @@ async function start() {
     }
   }
 
-  const opened = await engine.open(placeText)
+  const moving = !still && !q.has('frozen') && !reduced()
+  const actors = moving ? splitActors(doc) : ''
+  const actionStart = state.time
+  let environmentTime = state.time
+  const opened = await engine.open(actors ? JSON.stringify(doc) : placeText, actors)
   if (!opened.ok) throw new Error(opened.error?.text ?? 'The place could not be opened.')
   await applySettings()
 
+  // Keep the landscape's frame fixed in a split scene. A still or frozen
+  // view cooks the complete graph at the requested instant, even mid-frame.
+  let frame = actors ? 0 : state.time * 24
   // The cook is one call with no news until it ends: the bar creeps towards
   // how long this place took last time.
   const cookKey = `wurld.viewer.cook.${entry.id}.${quality === 'smooth' ? 's' : 'a'}`
@@ -241,7 +262,7 @@ async function start() {
   }, 250)
   let cookResult: CookResult | null
   try {
-    cookResult = await engine.cook(0, 24, 0)
+    cookResult = await engine.cook(frame, 24, 0)
   } finally {
     clearInterval(creep)
   }
@@ -510,6 +531,8 @@ async function start() {
     if (!view || busy()) return
     panel(null)
     stop()
+    // A short, non-looping action may already have finished at the overview.
+    if (actors && !reduced()) state.time = actionStart
     if (nav.walking) {
       nav.walking = false
       walking(false)
@@ -748,7 +771,7 @@ async function start() {
       }),
   )
   showQuality()
-  engine.setLook({ quality, meter: true, rain: state.weather === 'rain' ? 0.8 : 0 })
+  engine.setLook({ quality, meter: true, photo: true, rain: state.weather === 'rain' ? 0.8 : 0 })
   let frames = { count: 0, at: performance.now(), fps: 60, slow: 0, fast: 0 }
   let drawn = 0
   engine.onStats = (stats) => {
@@ -913,15 +936,18 @@ async function start() {
   go(views.find((v) => v.key === requested) ?? views[0], false)
   resize()
 
-  let frame = 0
   let lastCookMs = 0
   let dirty = true
   let last = performance.now()
   // A place that moves by itself (a walker, a flag) is cooked again as time
   // passes, when a frame of it is cheap enough to keep up.
-  let live: 'unknown' | 'probing' | 'yes' | 'no' = still || q.has('frozen') ? 'no' : 'unknown'
+  let live: 'unknown' | 'probing' | 'yes' | 'no' | 'actors' = actors ? 'actors' : moving ? 'unknown' : 'no'
   /** Plants that no cook moves are moved by the renderer, with the place's own wind. */
   const blow = () => engine.setLook({ wind: !reduced() })
+  if (actors) {
+    blow()
+    motion.addEventListener('change', blow)
+  }
   async function animate() {
     if (live === 'unknown') {
       if (cooking) return
@@ -935,10 +961,10 @@ async function start() {
       live = 'probing'
       cooking = true
       try {
-        const probe = await engine.cook(1, 24, 0)
+        const probe = await engine.cook(frame + 1, 24, 0)
         // Nothing cooked for another frame: the place does not move.
         live = probe?.ok && probe.stats.nodes.length > 0 && probe.ms < 90 ? 'yes' : 'no'
-        if (live === 'no' && probe?.ok && probe.stats.nodes.length > 0) await engine.cook(0, 24, 0)
+        if (live === 'no' && probe?.ok && probe.stats.nodes.length > 0) await engine.cook(frame, 24, 0)
       } finally {
         cooking = false
       }
@@ -991,15 +1017,24 @@ async function start() {
       const phase = globe?.phase ?? null
       if (!phase || globe!.opacity < 1) {
         if (pending && !cooking) void recook()
-        if (tour && !tour.paused) seek(tour.time + real)
+        if (tour && !tour.paused && (!actors || revealed)) seek(tour.time + real)
         if (nav.step(dt, real)) dirty = true
         strideLevel += ((nav.walking ? clamp(nav.strode / Math.max(dt, 1e-3) / 3, 0, 1) : 0) - strideLevel) * Math.min(1, dt * 6)
-        if (!still) {
+        if (actors) {
+          // Start once the view is on screen. The flight transport controls
+          // the pose, leaving wind and water continuous through a replay.
+          if (revealed && !reduced()) {
+            environmentTime += real
+            if (tour) state.time = tour.time
+            else if (!nav.gliding) state.time += real
+          }
+        } else if (!still) {
           state.time += real
           if (revealed) void animate()
         }
         // Water and cloud move, so frames keep coming unless asked for one still.
-        if (dirty || !still) engine.setCamera(nav.camera(fstop), state.time)
+        if (actors) engine.setCamera(nav.camera(fstop), environmentTime, state.time)
+        else if (dirty || !still) engine.setCamera(nav.camera(fstop), state.time)
         dirty = false
         map?.update(nav.eye[0], nav.eye[2], nav.bearing())
       }
@@ -1023,7 +1058,10 @@ async function start() {
   progress(0.97, 'Drawing the first frame')
   requestAnimationFrame(loop)
   if (q.has('globe') && earth) void toGlobe()
-  else if (q.has('fly') && !reduced()) play()
+  else if (q.has('fly') && !still && !reduced()) {
+    play()
+    if (state.time) seek(state.time)
+  }
 
   // A handle for tests and for poking at the viewer from the console.
   page.wurldViewer = {

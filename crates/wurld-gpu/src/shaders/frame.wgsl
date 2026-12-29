@@ -16,12 +16,12 @@ struct Frame {
     viewport: vec4<f32>,    // width, height, 1 / width, 1 / height
     sun_dir: vec4<f32>,     // towards the sun, cos of the disc's half angle
     sun_color: vec4<f32>,   // radiance of a white surface facing the sun, 1 if shadows are drawn
-    sky: vec4<f32>,         // bearing of the sun in the XZ plane, share of a new meter reading taken (0: no meter), unused, exposure multiplier
+    sky: vec4<f32>,         // sun bearing, meter share (0 disables), cloud seed high bits, exposure multiplier
     haze: vec4<f32>,        // extinction of clear air per metre
     fog: vec4<f32>,         // density, base, ln 2 / falloff, unused
     fog_color: vec4<f32>,   // radiance of thick fog
     clouds: vec4<f32>,      // coverage, base, top, density
-    clouds_wind: vec4<f32>, // wind x, wind z, seed, seconds since the cloud field was baked
+    clouds_wind: vec4<f32>, // wind x, wind z, cloud seed low bits, seconds since the cloud field was baked
     sh: array<vec4<f32>, 9>,
     cascade_vp: array<mat4x4<f32>, 4>,
     cascade_far: vec4<f32>,   // view distance where each cascade ends
@@ -41,10 +41,12 @@ struct Frame {
     cloud_more: vec4<f32>,  // extinction per metre, then the drift of the fine detail (x, y, z)
     water_map: vec4<f32>,   // min x, min z, 1 / size x, 1 / size z of the map of water levels
     water_base: vec4<f32>,  // height the map is relative to, 1 if there is water, unused
-    probe: vec4<f32>,       // where the local reflection probe was taken, 1 if it can be used
+    mirror: vec4<f32>,      // water level, reflection strength, pixels per radian, reserved
     ripples: array<vec4<f32>, 8>, // x, z, time it began, strength
-    spot_vp: array<mat4x4<f32>, 4>,
+    reflected_view_proj: mat4x4<f32>,
     fog_sun: vec4<f32>,     // the part of the fog's light that comes straight from the sun
+    canopy: vec4<f32>,      // min x, min z, inverse width (zero without trees), reference elevation
+    grade: vec4<f32>,       // contrast and saturation after AgX
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -63,6 +65,8 @@ const PI: f32 = 3.14159265;
 @group(0) @binding(7) var cloud_map: texture_2d<f32>;
 // Height of the nearest water surface, relative to `frame.water_base.x`; far below where there is none.
 @group(0) @binding(8) var water_level: texture_2d<f32>;
+// Cover, crown top and height premultiplied by cover, and the denser core's opacity.
+@group(0) @binding(9) var canopy_map: texture_2d<f32>;
 
 // ---- depth -----------------------------------------------------------
 

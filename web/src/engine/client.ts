@@ -91,8 +91,9 @@ export class Engine {
   assetSchema(id: string) {
     return this.send({ op: 'assetSchema', id }) as Promise<NodeType>
   }
-  open(json: string) {
-    return this.send({ op: 'open', json }) as Promise<{ ok: boolean; error?: { text: string } }>
+  /** The viewer can take a moving node off the scene's inputs and draw it separately. */
+  open(json: string, actors = '') {
+    return this.send({ op: 'open', json, actors }) as Promise<{ ok: boolean; error?: { text: string } }>
   }
   update(json: string) {
     return this.send({ op: 'update', json }) as Promise<{ ok: boolean; error?: { text: string } }>
@@ -153,8 +154,9 @@ export class Engine {
   closeStory() {
     return this.send({ op: 'closeStory' })
   }
-  setCamera(camera: Camera, time: number) {
-    void this.send({ op: 'camera', camera, time })
+  /** A replay may seek the actors while wind and water keep their own clock. */
+  setCamera(camera: Camera, time: number, actorTime?: number) {
+    void this.send({ op: 'camera', camera, time, actorTime })
   }
   setAnimate(on: boolean) {
     void this.send({ op: 'animate', on })
@@ -206,7 +208,7 @@ export class Engine {
   }
   /** How the renderer draws: its own wind on the plants (no cook), a quality, rain from 0 to 1,
    *  and a light meter as `wurld render` has instead of a fixed exposure. */
-  setLook(look: { wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number; meter?: boolean }) {
+  setLook(look: { wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number; meter?: boolean; photo?: boolean }) {
     void this.send({ op: 'look', ...look })
   }
   pathTrace(width: number, height: number, samples: number, camera: Camera, time: number) {

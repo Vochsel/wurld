@@ -25,6 +25,12 @@ impl AssetResolver for SharedAssets {
     fn data(&self, path: &str) -> Result<Arc<[u8]>, GraphError> {
         self.0.read().unwrap_or_else(|e| e.into_inner()).data(path)
     }
+
+    fn data_stamp(&self, path: &str) -> u64 {
+        // The memory resolver fingerprints each file when it arrives. Planning
+        // a pose every frame must not hash the entire survey and motion data.
+        self.0.read().unwrap_or_else(|e| e.into_inner()).data_stamp(path)
+    }
 }
 
 /// An error as editors want it: the message, and which node, parameter or
@@ -64,6 +70,8 @@ fn plain_failure(message: &str) -> String {
 pub struct Engine {
     assets: Arc<SharedAssets>,
     evaluator: Evaluator,
+    /// A separate cache lifetime for the viewer's moving geometry.
+    actors: Option<Evaluator>,
     graph: Option<Arc<Graph>>,
     overrides: BTreeMap<String, ParamSpec>,
     places: BTreeMap<String, Arc<Graph>>,
@@ -91,6 +99,7 @@ impl Engine {
         Self {
             assets,
             evaluator,
+            actors: None,
             graph: None,
             overrides: BTreeMap::new(),
             places: BTreeMap::new(),
@@ -120,8 +129,9 @@ impl Engine {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert_data(path, bytes);
-        // Nodes hash the path of a data file, not its bytes.
+        // Also invalidate nodes which do not declare their data dependencies.
         self.evaluator.clear_cache();
+        self.actors = None;
     }
 
     /// Adds or replaces a place that stories can shoot. Returns its id.
@@ -167,6 +177,7 @@ impl Engine {
         match Graph::from_json(json) {
             Ok(graph) => {
                 self.overrides.clear();
+                self.actors = None;
                 graph_summary(self.graph.insert(Arc::new(graph)))
             }
             Err(error) => failure(&error),
@@ -180,6 +191,7 @@ impl Engine {
             Ok(graph) => {
                 self.overrides
                     .retain(|name, _| graph.params.iter().any(|p| &p.name == name));
+                self.actors = None;
                 graph_summary(self.graph.insert(Arc::new(graph)))
             }
             Err(error) => failure(&error),
@@ -298,6 +310,37 @@ impl Engine {
                 out.to_string()
             }
             Err(error) => failure(&error),
+        }
+    }
+
+    /// Cooks only the moving geometry. The scene, its upload version and the
+    /// result used by exports stay on the last ordinary cook.
+    pub fn cook_actors(
+        &mut self,
+        node: &str,
+        frame: f64,
+        fps: f64,
+        seed: u32,
+    ) -> Result<Arc<wurld_core::Geometry>, String> {
+        let graph = self.graph.as_ref().ok_or("no graph is open")?;
+        let context = self.context(frame, if fps > 0.0 { fps } else { 24.0 }, seed);
+        // Start with the place's cached terrain for projection. Subsequent poses
+        // can evict one another without losing the place on a change of weather.
+        let evaluator = self.actors.get_or_insert_with(|| {
+            let mut evaluator = self.evaluator.fork();
+            evaluator.keep_generations = 1;
+            evaluator
+        });
+        match evaluator
+            .cook_node(graph, node, &context)
+            .map_err(|e| e.to_string())?
+            .value
+        {
+            Value::Geometry(actors) => Ok(actors),
+            value => Err(format!(
+                "actor node `{node}` returned {:?}, expected geometry",
+                value.ty()
+            )),
         }
     }
 
@@ -464,6 +507,7 @@ impl Engine {
     fn show(&mut self, scene: Arc<Scene>) {
         if !self.scene.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &scene)) {
             self.scene_version += 1;
+            self.actors = None;
         }
         self.scene = Some(scene);
     }

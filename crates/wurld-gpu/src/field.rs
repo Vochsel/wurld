@@ -1,6 +1,6 @@
 //! Maps the frame's shaders read that are worked out on the CPU: the cloud layer of
-//! `wurld_render`, baked exactly as the path tracer bakes it, and the level of the water
-//! under and beside every point of its banks.
+//! `wurld_render`, baked exactly as the path tracer bakes it, tree cover, and the
+//! level of the water under and beside every point of its banks.
 
 use crate::sky::f16_bits;
 use wurld_core::{Camera, Environment, Scene, Vec2, Vec3, WaterSurface};
@@ -151,8 +151,83 @@ impl CloudField {
     }
 }
 
+/// A coarse forest profile independent of the view, sun direction and wind pose.
+/// At most 4.5 MiB uploaded. One tap gives sky occlusion and the height at which
+/// the crown clears, even over a sloping forest floor.
+pub(crate) struct CanopyField {
+    /// Minimum x and z, inverse width, and the reference elevation.
+    pub map: [f32; 4],
+    pub side: u32,
+    pub texels: Vec<u16>,
+}
+
+impl CanopyField {
+    pub fn bake(roots: &[[f32; 4]]) -> Option<Self> {
+        if roots.is_empty() {
+            return None;
+        }
+        let mut low = Vec2::splat(f32::MAX);
+        let mut high = Vec2::splat(f32::MIN);
+        let mut base = f32::MAX;
+        let mut height = 0.0;
+        for &[x, y, z, h] in roots {
+            let p = Vec2::new(x, z);
+            low = low.min(p - h);
+            high = high.max(p + h);
+            base = base.min(y);
+            height += h;
+        }
+        // About ten cells per tree height in a small grove. On a large site
+        // broaden sub-texel crowns but preserve their projected area.
+        let extent = (high - low).max_element();
+        let pitch = (height / roots.len() as f32 * 0.1).max(extent / 764.0);
+        let side = ((extent / pitch).ceil() as usize).clamp(1, 764) + 4;
+        let min = low - 2.0 * pitch;
+        let mut cells = vec![[0.0f32; 4]; side * side];
+        for &[x, y, z, h] in roots {
+            let p = (Vec2::new(x, z) - min) / pitch - 0.5;
+            // A soft disc approximates the solid angle subtended by the crown.
+            // Its inner, denser region also screens low-angle direct light.
+            let r = 0.66 * h / pitch;
+            let radius = r.max(1.5);
+            let inv = 1.0 / (radius * radius);
+            let area = (r * r * inv).min(1.0);
+            let lo = (p - radius).ceil().max(Vec2::ZERO);
+            let hi = (p + radius).floor().min(Vec2::splat((side - 1) as f32));
+            for row in lo.y as usize..=hi.y as usize {
+                let dy = row as f32 - p.y;
+                for col in lo.x as usize..=hi.x as usize {
+                    let dx = col as f32 - p.x;
+                    let t = (1.0 - (dx * dx + dy * dy) * inv).max(0.0);
+                    let w = area * t * t;
+                    let cell = &mut cells[row * side + col];
+                    cell[0] += w;
+                    cell[1] += w * (y - base + h);
+                    cell[2] += w * h;
+                    cell[3] += w * t * t;
+                }
+            }
+        }
+        let mut texels = vec![0u16; cells.len() * 4];
+        for ([weight, top, h, core], out) in cells.into_iter().zip(texels.as_chunks_mut::<4>().0) {
+            if weight > 0.0 {
+                // Keep the heights premultiplied by cover. Bilinear interpolation
+                // beside an empty texel then fades the tree without lowering it.
+                let scale = 1.0 / (0.65 + weight);
+                out.copy_from_slice(&[weight * scale, top * scale, h * scale, core / (core + 0.43)].map(f16_bits));
+            }
+        }
+        Some(Self {
+            map: [min.x, min.y, 1.0 / (side as f32 * pitch), base],
+            side: side as u32,
+            texels,
+        })
+    }
+}
+
 /// The height of the water over a square of ground, for wetting what stands in and beside it.
 pub(crate) struct WaterLevels {
+    pub surfaces: crate::reflection::Surfaces,
     pub min: Vec2,
     pub size: Vec2,
     /// Heights in the map are relative to this, to keep half floats exact enough.
@@ -214,6 +289,7 @@ impl WaterLevels {
                 }
             }
         }
+        let surfaces = crate::reflection::Surfaces::from_grid(&levels, n, min, size, base, NO_WATER);
         // Spread the level outwards a few metres, so the bank beside the water knows it.
         let reach = ((4.0 / (size.x.max(size.y) / n as f32)).ceil() as usize).clamp(2, 24);
         for _ in 0..reach {
@@ -249,7 +325,36 @@ impl WaterLevels {
             min,
             size,
             base,
+            surfaces,
             texels,
         })
+    }
+}
+
+#[cfg(test)]
+mod canopy_tests {
+    use super::{CanopyField, f16_bits};
+
+    #[test]
+    fn crowns_leave_clearings_open_and_follow_the_ground_on_a_slope() {
+        assert!(CanopyField::bake(&[]).is_none());
+        let trees = [[-12.0, 120.0, 6.0, 10.0], [12.0, 135.0, 6.0, 10.0]];
+        let field = CanopyField::bake(&trees).unwrap();
+        let [west, north, scale, base] = field.map;
+        assert_eq!(base, 120.0);
+        let side = field.side as usize;
+        let at = |x: f32, z: f32| {
+            let col = ((x - west) * scale * side as f32) as usize;
+            let row = ((z - north) * scale * side as f32) as usize;
+            &field.texels[4 * (row * side + col)..][..4]
+        };
+        let lower = at(-12.0, 6.0);
+        let upper = at(12.0, 6.0);
+        assert!(lower[0] > f16_bits(0.5) && lower[3] > f16_bits(0.5));
+        assert_eq!(lower[1], lower[2]);
+        assert_eq!(lower[2], upper[2]);
+        assert!(upper[1] > lower[1]);
+        assert_eq!(at(0.0, 6.0), &[0; 4]);
+        assert_eq!(at(west, north), &[0; 4]);
     }
 }

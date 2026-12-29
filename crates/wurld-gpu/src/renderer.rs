@@ -1,7 +1,7 @@
 //! Device set-up, pipelines and the frame.
 
 use crate::cull::{Culling, Lens, Selection, Stock, select};
-use crate::field::{CloudField, WaterLevels};
+use crate::field::{CanopyField, CloudField, WaterLevels};
 use crate::fx::{self, Targets, Timer};
 use crate::scene::{
     GpuScene, InstanceRaw, MaterialUniform, RibbonVertex, SpriteRaw, Vertex, WaterUniform, pack_pattern,
@@ -27,7 +27,8 @@ const RIPPLES: usize = 8;
 const FRAME_SLOTS: usize = 8;
 use crate::STILL_FRAMES;
 const CASCADES: usize = 4;
-const VIEWS: usize = 1 + CASCADES;
+const MIRROR: usize = 1 + CASCADES;
+const VIEWS: usize = MIRROR + 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -73,10 +74,12 @@ struct FrameUniform {
     cloud_more: [f32; 4],
     water_map: [f32; 4],
     water_base: [f32; 4],
-    probe: [f32; 4],
+    mirror: [f32; 4],
     ripples: [[f32; 4]; RIPPLES],
-    spot_vp: [[[f32; 4]; 4]; 4],
+    reflected_view_proj: [[f32; 4]; 4],
     fog_sun: [f32; 4],
+    canopy: [f32; 4],
+    grade: [f32; 4],
 }
 
 /// What a shadow cascade is drawn with.
@@ -170,6 +173,7 @@ impl View {
                 .map(|draw| Stock {
                     draw,
                     levels: &scene.mesh(draw.mesh).levels,
+                    patches: &scene.mesh(draw.mesh).patches,
                 })
                 .collect();
             select(&stocks, &culling, &mut self.chosen);
@@ -204,6 +208,7 @@ impl View {
 struct Pipelines {
     mesh: wgpu::RenderPipeline,
     mesh_double: wgpu::RenderPipeline,
+    reflected: Option<wgpu::RenderPipeline>,
     glass: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
@@ -245,6 +250,7 @@ struct FrameParts {
     sky: wgpu::TextureView,
     cloud_map: wgpu::TextureView,
     water_level: wgpu::TextureView,
+    canopy: wgpu::TextureView,
 }
 
 /// What must stay the same from one frame to the next for them to be averaged into a still.
@@ -288,6 +294,7 @@ pub(crate) struct Inner {
     quad: wgpu::Buffer,
     targets: Targets,
     scene: GpuScene,
+    actors: Option<crate::actors::Actors>,
     views: [View; VIEWS],
     /// The camera of the last frame: where it was, where it looked, and its clip volume.
     last_camera: (Vec3, Vec3, Mat4),
@@ -301,6 +308,8 @@ pub(crate) struct Inner {
     history_at: usize,
     /// Whether the last frame left a meter reading to go on from.
     metered: bool,
+    /// Contrast and saturation after tone mapping, independent of the light meter.
+    grade: [f32; 4],
     averaged: u32,
     still: Option<Still>,
     prev_view_proj: Mat4,
@@ -321,6 +330,12 @@ pub(crate) struct Inner {
     /// Corner, size and base height of the map of water levels, and what it was made from.
     water_levels: Option<(wurld_core::Vec2, wurld_core::Vec2, f32)>,
     water_key: u64,
+    surfaces: crate::reflection::Surfaces,
+    /// Only reuse an image that was actually rendered into the current targets.
+    reflection_frame: Option<Still>,
+    /// World-to-canopy transform and the roots from which it was baked.
+    canopy_map: [f32; 4],
+    canopy_key: u64,
 }
 
 /// The cloud field on the GPU.
@@ -446,7 +461,7 @@ pub(crate) fn texture(
 }
 
 /// Reversed infinite perspective: the near plane is depth 1, infinity is 0.
-fn projection(fov_degrees: f32, aspect: f32, near: f32) -> Mat4 {
+pub(crate) fn projection(fov_degrees: f32, aspect: f32, near: f32) -> Mat4 {
     let f = 1.0 / tan(fov_degrees.clamp(1.0, 170.0).to_radians() * 0.5);
     Mat4::from_cols(
         Vec4::new(f / aspect, 0.0, 0.0, 0.0),
@@ -661,6 +676,7 @@ impl Inner {
                     sampler_entry(6, wgpu::SamplerBindingType::Filtering),
                     texture_entry(7, float, false),
                     texture_entry(8, float, false),
+                    texture_entry(9, float, false),
                 ],
             }),
             material: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -749,6 +765,7 @@ impl Inner {
             sky: sky_texture.create_view(&Default::default()),
             cloud_map: Self::plain_texture(&device, &queue, "no clouds", [1.0, 0.0, 0.0, 0.0]),
             water_level: Self::plain_texture(&device, &queue, "no water", [-1e4, 0.0, 0.0, 0.0]),
+            canopy: Self::plain_texture(&device, &queue, "no canopy", [0.0; 4]),
         };
         let frame_stride = (size_of::<FrameUniform>() as u32)
             .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment.max(16));
@@ -838,6 +855,7 @@ impl Inner {
             quad,
             targets,
             scene,
+            actors: None,
             views: Default::default(),
             last_camera: (Vec3::ZERO, Vec3::ZERO, Mat4::ZERO),
             sh: sky.irradiance_sh(),
@@ -847,6 +865,7 @@ impl Inner {
             frame_number: 0,
             history_at: 0,
             metered: false,
+            grade: [1.0; 4],
             averaged: 0,
             still: None,
             prev_view_proj: Mat4::IDENTITY,
@@ -863,6 +882,10 @@ impl Inner {
             no_clouds,
             water_levels: None,
             water_key: 0,
+            surfaces: Default::default(),
+            reflection_frame: None,
+            canopy_map: [0.0; 4],
+            canopy_key: 0,
         })
     }
 
@@ -1040,6 +1063,7 @@ impl Inner {
             sampler(&parts.tile_sampler),
             view(&parts.cloud_map),
             view(&parts.water_level),
+            view(&parts.canopy),
         ];
         let entries: Vec<_> = resources
             .into_iter()
@@ -1087,6 +1111,7 @@ impl Inner {
         );
         self.still = None;
         self.frame_number = 0;
+        self.reflection_frame = None;
         self.metered = false;
     }
 
@@ -1217,6 +1242,14 @@ impl Inner {
         };
         let mesh = build(mesh_spec("mesh", Some(wgpu::Face::Back)));
         let mesh_double = build(mesh_spec("mesh double sided", None));
+        let reflected = (fine && !layouts.fx.packed).then(|| {
+            build(Spec {
+                entries: ("vs_reflected", Some("fs_reflected")),
+                motion: None,
+                samples: 1,
+                ..mesh_spec("reflected geometry", None)
+            })
+        });
         // Blend after the sky in the same pass. Zero premultiplied motion leaves
         // the velocity and WebGL2 depth of what is seen through the pane intact.
         let glass = build(Spec {
@@ -1290,7 +1323,7 @@ impl Inner {
         }
         let water_module = shader(device, "water", &[NOISE, FRAME, SHADOW_LOOKUP, &water_source]);
         let water_layout = if fine {
-            layout("water", &[Some(frame), Some(water), Some(&layouts.fx.colour_depth)])
+            layout("water", &[Some(frame), Some(water), Some(&layouts.fx.water)])
         } else if reads_depth {
             layout("water", &[Some(frame), Some(water), Some(&layouts.old_depth)])
         } else {
@@ -1516,6 +1549,7 @@ impl Inner {
         Pipelines {
             mesh,
             mesh_double,
+            reflected,
             glass,
             shadow,
             sky,
@@ -1572,6 +1606,15 @@ impl Inner {
     /// Meters the picture as `wurld render` does, instead of a fixed exposure.
     pub fn set_auto_exposure(&mut self, on: bool) {
         self.settings.auto_exposure = on;
+    }
+
+    pub fn set_photo_grade(&mut self, on: bool) {
+        let look = if on {
+            wurld_render::comp::Grade::still()
+        } else {
+            Default::default()
+        };
+        self.grade = [look.contrast, look.saturation, 1.0, 1.0];
     }
 
     pub fn set_shadows(&mut self, on: bool) {
@@ -1669,6 +1712,29 @@ impl Inner {
         );
     }
 
+    pub fn set_actors(&mut self, geometry: Option<&std::sync::Arc<wurld_core::Geometry>>) -> Result<(), GpuError> {
+        if let Some(geometry) = geometry {
+            let actors = self
+                .actors
+                .get_or_insert_with(|| crate::actors::Actors::new(&self.device, &self.layouts.material));
+            if !actors.set(
+                &self.device,
+                &self.queue,
+                &self.layouts.material,
+                geometry,
+                self.settings.instance_budget,
+            )? {
+                return Ok(());
+            }
+        } else if self.actors.take().is_none() {
+            return Ok(());
+        }
+        // New pose, same static draw lists. Only caches containing their pixels change.
+        self.state_version += 1;
+        self.shadow_frame = None;
+        Ok(())
+    }
+
     pub fn set_scene(&mut self, scene: &Scene) {
         let environment = self.scene.environment;
         self.scene.set(
@@ -1679,6 +1745,25 @@ impl Inner {
             scene,
             (self.settings.instance_budget, self.settings.curve_budget),
         );
+        // Only the roots matter. Recooking other geometry, moving the camera or
+        // changing the light can reuse the same canopy texture.
+        let canopy_key = if self.scene.crowns.is_empty() {
+            0
+        } else {
+            let mut hash = wurld_core::StableHasher::new();
+            hash.bytes(bytemuck::cast_slice(&self.scene.crowns)).finish()
+        };
+        if canopy_key != self.canopy_key {
+            self.canopy_key = canopy_key;
+            if let Some(field) = CanopyField::bake(&self.scene.crowns) {
+                self.canopy_map = field.map;
+                self.frame_parts.canopy = self.map_texture("canopy", field.side, &field.texels);
+            } else {
+                self.canopy_map = [0.0; 4];
+                self.frame_parts.canopy = Self::plain_texture(&self.device, &self.queue, "no canopy", [0.0; 4]);
+            }
+            self.refresh_frame_group();
+        }
         // The level of the water, for wet banks, when the water itself changed.
         let key = scene.water.iter().fold(scene.water.len() as u64, |key, water| {
             (key ^ std::sync::Arc::as_ptr(&water.surface) as usize as u64).wrapping_mul(0x0100_0000_01b3)
@@ -1690,7 +1775,8 @@ impl Inner {
                 Some(levels) => self.map_texture("water level", crate::field::LEVELS, &levels.texels),
                 None => Self::plain_texture(&self.device, &self.queue, "no water", [-1e4, 0.0, 0.0, 0.0]),
             };
-            self.water_levels = levels.map(|l| (l.min, l.size, l.base));
+            self.water_levels = levels.as_ref().map(|l| (l.min, l.size, l.base));
+            self.surfaces = levels.map(|l| l.surfaces).unwrap_or_default();
             self.refresh_frame_group();
         }
         if environment != scene.environment {
@@ -1926,7 +2012,8 @@ impl Inner {
                     (true, false) => 1.0,
                     (true, true) => 0.1,
                 },
-                0.0,
+                // Keep all 32 bits of the seed in two exactly representable halves.
+                (clouds.seed >> 16) as f32,
                 // The key is the path tracer's, so the two expose alike.
                 pow(2.0, environment.exposure + self.settings.exposure) * wurld_render::comp::KEY,
             ],
@@ -1942,7 +2029,7 @@ impl Inner {
             clouds_wind: [
                 clouds.wind.x,
                 clouds.wind.y,
-                clouds.seed as f32,
+                (clouds.seed & 0xffff) as f32,
                 field.map_or(0.0, |f| time - f.time),
             ],
             sh: sh.map(|c| v4(c, 0.0)),
@@ -1990,10 +2077,12 @@ impl Inner {
                 0.0,
                 0.0,
             ],
-            probe: [0.0; 4],
+            mirror: [0.0; 4],
             ripples,
-            spot_vp: [Mat4::IDENTITY.to_cols_array_2d(); 4],
+            reflected_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
             fog_sun: v4(fog.color * direct * 0.25, 0.0),
+            canopy: self.canopy_map,
+            grade: self.grade,
         }
     }
 
@@ -2161,6 +2250,47 @@ impl Inner {
         // Leaves thin out in the shaders by the detail the view settled for.
         let small = culling.pixels * self.views[0].chosen.detail;
         uniform.wind_time[3] = small;
+        // The mirror is unjittered and only sees nearby opaque geometry. A still pays
+        // for it once. Reuse each view's existing instance buffer while moving.
+        let mirror = self
+            .pipelines
+            .reflected
+            .as_ref()
+            .and_then(|_| self.surfaces.mirror(camera.position, plain));
+        if let Some(m) = mirror {
+            use crate::reflection::OVERSCAN;
+            let high = self.settings.quality == Quality::High;
+            let mut matrix = m.matrix;
+            // A finite far plane keeps distant terrain and forest out of the reflection.
+            let far = if high { 245.0 } else { 155.0 };
+            let z = (matrix.row(2) - matrix.row(3) * (near / far)) / (1.0 - (near / far).min(0.99));
+            matrix.x_axis.z = z.x;
+            matrix.y_axis.z = z.y;
+            matrix.z_axis.z = z.z;
+            matrix.w_axis.z = z.w;
+            let local = Culling {
+                eye: m.eye,
+                matrix,
+                pixels: culling.pixels * OVERSCAN / 3.0,
+                budget: budget.min(if high { 1_200_000 } else { 540_000 }),
+                limit: limit.min(if high { 2_000_000 } else { 1_000_000 }),
+                finest: if high { 1.0 } else { 0.75 },
+                coarsest: 0.14,
+                ..culling
+            };
+            if renew(&self.views[MIRROR], &local) {
+                self.reflection_frame = None;
+                let others = others(&self.views, MIRROR);
+                self.views[MIRROR].cull(&self.device, &self.queue, &mut self.scene, local, &others);
+            }
+            uniform.mirror = [
+                m.level,
+                m.strength,
+                local.pixels * self.views[MIRROR].chosen.detail,
+                0.0,
+            ];
+            uniform.reflected_view_proj = matrix.to_cols_array_2d();
+        }
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
         let mut shadow_frame = [ShadowUniform::zeroed(); CASCADES];
@@ -2189,7 +2319,7 @@ impl Inner {
                     uniform.wind_time[2],
                     small * self.views[1 + i].chosen.detail,
                 ],
-                camera: [camera.position.x, camera.position.y, camera.position.z, 0.0],
+                camera: [camera.position.x, camera.position.y, camera.position.z, uniform.proj[1]],
             };
         }
 
@@ -2284,6 +2414,9 @@ impl Inner {
             for i in 0..cascades.count {
                 pass.set_viewport((i % 2) as f32 * size, (i / 2) as f32 * size, size, size, 0.0, 1.0);
                 pass.set_bind_group(0, &self.shadow_bind_group, &[i as u32 * self.shadow_stride]);
+                if let Some(actors) = &self.actors {
+                    stats.draw_calls += actors.draw(&mut pass, cascades.matrices[i], true).1;
+                }
                 let view = &self.views[1 + i];
                 let Some(instances) = &view.buffer else {
                     continue;
@@ -2309,10 +2442,10 @@ impl Inner {
                             if part.material.transmissive {
                                 continue;
                             }
-                            let indices = match run.level {
+                            let indices = run.indices(match run.level {
                                 0 => part.indices.clone(),
                                 level => mesh.levels[level as usize - 1].parts[i].clone(),
-                            };
+                            });
                             if !indices.is_empty() {
                                 pass.draw_indexed(indices, 0, 0..run.count);
                                 stats.draw_calls += 1;
@@ -2320,10 +2453,10 @@ impl Inner {
                         }
                         continue;
                     }
-                    let indices = match run.level {
+                    let indices = run.indices(match run.level {
                         0 => 0..draw.triangles * 3,
                         level => mesh.levels[level as usize - 1].indices.clone(),
-                    };
+                    });
                     pass.draw_indexed(indices, 0, 0..run.count);
                     stats.draw_calls += 1;
                 }
@@ -2331,6 +2464,70 @@ impl Inner {
         }
 
         let fine = self.targets.fine.as_ref();
+        if mirror.is_some()
+            && self.reflection_frame != Some(still)
+            && let Some((colour, depth)) = fine.and_then(|f| f.reflection.as_ref())
+            && let Some(pipeline) = &self.pipelines.reflected
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("local water reflection"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: colour,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: stamps(6, true, true),
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.frame_bind_group, &[0]);
+            let view = &self.views[MIRROR];
+            let stride = size_of::<InstanceRaw>() as u64;
+            let mut bound = u32::MAX;
+            for (run, instances) in view.chosen.runs.iter().zip(view.buffer.iter().cycle()) {
+                let draw = &self.scene.draws[run.draw as usize];
+                let mesh = self.scene.mesh(draw.mesh);
+                let Some((vertex, index)) = &mesh.buffers else { continue };
+                if std::mem::replace(&mut bound, run.draw) != run.draw {
+                    pass.set_vertex_buffer(0, vertex.slice(..));
+                    pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                let first = run.first as u64 * stride;
+                pass.set_vertex_buffer(1, instances.slice(first..first + run.count as u64 * stride));
+                for (i, part) in draw.parts.iter().enumerate() {
+                    if part.material.transmissive {
+                        continue;
+                    }
+                    let indices = run.indices(match run.level {
+                        0 => part.indices.clone(),
+                        level => mesh.levels[level as usize - 1].parts[i].clone(),
+                    });
+                    if indices.is_empty() {
+                        continue;
+                    }
+                    pass.set_bind_group(1, &self.scene.material_bind_group, &[part.material.offset]);
+                    pass.draw_indexed(indices, 0, 0..run.count);
+                    stats.draw_calls += 1;
+                }
+            }
+            if let Some(actors) = &self.actors {
+                let reflected = Mat4::from_cols_array_2d(&uniform.reflected_view_proj);
+                stats.draw_calls += actors.draw(&mut pass, reflected, false).1;
+            }
+            self.reflection_frame = Some(still);
+        }
         let colour_view = self.targets.msaa.as_ref().unwrap_or(&self.targets.hdr_view);
         let transparent =
             !self.scene.water.is_empty() || !self.scene.sprites.is_empty() || !self.scene.ribbons.is_empty();
@@ -2391,10 +2588,10 @@ impl Inner {
                 let first = run.first as u64 * stride;
                 pass.set_vertex_buffer(1, instances.slice(first..first + run.count as u64 * stride));
                 for (i, part) in draw.parts.iter().enumerate() {
-                    let indices = match run.level {
+                    let indices = run.indices(match run.level {
                         0 => part.indices.clone(),
                         level => mesh.levels[level as usize - 1].parts[i].clone(),
-                    };
+                    });
                     if indices.is_empty() {
                         continue;
                     }
@@ -2431,6 +2628,13 @@ impl Inner {
                 stats.draw_calls += 1;
             }
             stats.triangles = view.chosen.triangles;
+            if let Some(actors) = &self.actors {
+                pass.set_pipeline(&self.pipelines.mesh_double);
+                let (visible, calls, triangles) = actors.draw(&mut pass, view_proj, false);
+                stats.visible_instances += visible;
+                stats.draw_calls += calls;
+                stats.triangles += triangles;
+            }
             pass.set_pipeline(&self.pipelines.sky);
             pass.draw(0..3, 0..1);
             stats.draw_calls += 1;

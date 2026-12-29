@@ -262,6 +262,16 @@ impl Geometry {
         self.prim_kinds.len()
     }
 
+    /// True when two poses still share their original connectivity. Editing a
+    /// point attribute (including position) preserves this, adding or rewiring
+    /// a face breaks it. Separately built meshes can match without sharing.
+    pub fn shares_topology(&self, other: &Self) -> bool {
+        self.num_points() == other.num_points()
+            && Arc::ptr_eq(&self.vertex_points, &other.vertex_points)
+            && Arc::ptr_eq(&self.prim_starts, &other.prim_starts)
+            && Arc::ptr_eq(&self.prim_kinds, &other.prim_kinds)
+    }
+
     pub fn stats(&self) -> GeoStats {
         GeoStats {
             points: self.num_points(),

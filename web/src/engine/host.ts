@@ -12,14 +12,14 @@ export type Request =
   | { op: 'places'; files: string[] }
   | { op: 'data'; path: string; bytes: ArrayBuffer }
   | { op: 'assetSchema'; id: string }
-  | { op: 'open'; json: string }
+  | { op: 'open'; json: string; actors?: string }
   | { op: 'update'; json: string }
   | { op: 'override'; name: string; value: string }
   | { op: 'cook'; frame: number; fps: number; seed: number; node: string }
   | { op: 'loadStory'; json: string }
   | { op: 'closeStory' }
   | { op: 'storyFrame'; time: number; useCamera: boolean }
-  | { op: 'camera'; camera: Camera; time: number }
+  | { op: 'camera'; camera: Camera; time: number; actorTime?: number }
   | { op: 'animate'; on: boolean }
   | { op: 'resize'; width: number; height: number }
   | { op: 'exposure'; stops: number }
@@ -34,7 +34,7 @@ export type Request =
   | { op: 'subjects' }
   | { op: 'ripple'; x: number; z: number; strength: number }
   | { op: 'renderScale'; scale: number }
-  | { op: 'look'; wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number; meter?: boolean }
+  | { op: 'look'; wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number; meter?: boolean; photo?: boolean }
   | { op: 'pathTrace'; width: number; height: number; samples: number; camera: Camera; time: number }
 
 export type HostEvent = { event: 'stats'; stats: string; ms: number } | { event: 'renderError'; message: string }
@@ -52,10 +52,13 @@ export class EngineHost {
   private viewport: Viewport | null = null
   private camera = ''
   private time = 0
+  private actorTime?: number
   private dirty = false
   private animate = false
   /** The renderer blows on the plants itself, frame by frame, with the place's wind. */
   private wind = false
+  /** Only the moving viewer opts in. Poses are sampled on the render clock. */
+  private actors: { node: string; fps: number; seed: number; frame?: number } | null = null
   private scheduled = false
   private clock = 0
   private lastStats = 0
@@ -105,8 +108,19 @@ export class EngineHost {
         return null
       case 'assetSchema':
         return JSON.parse(this.need().assetSchema(request.id))
-      case 'open':
-        return JSON.parse(this.need().setGraph(request.json))
+      case 'open': {
+        const session = this.need()
+        const opened = JSON.parse(session.setGraph(request.json))
+        if (opened.ok && (this.actors || request.actors)) {
+          // The renderer retains the moving layer across a scene relight. A
+          // different document must explicitly release the old one.
+          if (this.actors) this.viewport?.setActors(session, '', 0, 24, 0)
+          this.actors = request.actors ? { node: request.actors, fps: 24, seed: 0 } : null
+          this.actorTime = undefined
+          this.ready = false
+        }
+        return opened
+      }
       case 'update':
         return JSON.parse(this.need().updateGraph(request.json))
       case 'override':
@@ -119,7 +133,15 @@ export class EngineHost {
         // No frame is asked for here: the studio answers every cook with the
         // camera to look through, and that draws. A new document is then
         // never shown for a moment through the previous one's camera.
-        if (result.ok && result.scene) this.ready = true
+        if (result.ok && result.scene) {
+          this.ready = true
+          if (this.actors) {
+            this.actors.fps = request.fps > 0 ? request.fps : 24
+            this.actors.seed = request.seed
+            // Overrides can move a character even on a paused frame.
+            this.actors.frame = undefined
+          }
+        }
         return result
       }
       case 'loadStory':
@@ -142,6 +164,7 @@ export class EngineHost {
       case 'camera':
         this.camera = JSON.stringify(request.camera)
         this.time = request.time
+        this.actorTime = request.actorTime
         this.touch()
         return null
       case 'animate':
@@ -196,6 +219,7 @@ export class EngineHost {
         if (request.quality) this.viewport?.setQuality(request.quality)
         if (request.rain !== undefined) this.viewport?.setRain(request.rain)
         if (request.meter !== undefined) this.viewport?.setAutoExposure(request.meter)
+        if (request.photo !== undefined) this.viewport?.setPhotoGrade(request.photo)
         if (request.wind !== undefined) this.wind = request.wind
         if (request.wind === false) this.viewport?.setWind(0, 0, 0)
         this.touch()
@@ -257,6 +281,14 @@ export class EngineHost {
       this.clock = start
     }
     try {
+      if (this.actors) {
+        const { node, fps, seed } = this.actors
+        const frame = Math.floor((this.actorTime ?? this.time) * fps)
+        if (frame !== this.actors.frame) {
+          this.viewport.setActors(this.session, node, frame, fps, seed)
+          this.actors.frame = frame
+        }
+      }
       if (this.wind) this.viewport.setWindFromPlace(this.session, this.time)
       this.viewport.render(this.session, this.camera, this.time)
       this.failed = ''

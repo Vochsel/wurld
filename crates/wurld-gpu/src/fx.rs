@@ -68,6 +68,8 @@ pub(crate) struct Layouts {
     pub depth: wgpu::BindGroupLayout,
     /// A colour and the depth buffer.
     pub colour_depth: wgpu::BindGroupLayout,
+    /// Opaque colour and depth, then reflected colour with coverage.
+    pub water: wgpu::BindGroupLayout,
     /// Three colours and the depth buffer.
     pub three_depth: wgpu::BindGroupLayout,
 }
@@ -84,6 +86,7 @@ impl Layouts {
             three: reads_layout(device, "three colours", &[Colour; 3]),
             depth: reads_layout(device, "depth", &[depth()]),
             colour_depth: reads_layout(device, "colour and depth", &[Colour, depth()]),
+            water: reads_layout(device, "water optics", &[Colour, depth(), Colour]),
             three_depth: reads_layout(device, "three colours and depth", &[Colour, Colour, Colour, depth()]),
         }
     }
@@ -125,6 +128,8 @@ pub(crate) struct Fine {
     /// A copy of the opaque scene for water to look through and reflect.
     pub copy: wgpu::Texture,
     pub water_group: wgpu::BindGroup,
+    /// Low resolution, single bounce. WebGL2 uses screen-space rays alone.
+    pub reflection: Option<(wgpu::TextureView, wgpu::TextureView)>,
     /// The average so far and the one being made; they swap every frame.
     pub history: [wgpu::TextureView; 2],
     pub taa_groups: [wgpu::BindGroup; 2],
@@ -191,6 +196,15 @@ impl Targets {
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             );
             let copy_view = view(&copy);
+            let reflection = (!layouts.packed).then(|| {
+                let divisor = size.0.max(size.1).div_ceil(640).max(3);
+                let small = (size.0.div_ceil(divisor), size.1.div_ceil(divisor));
+                (
+                    colour("reflection", small, hdr_format),
+                    view(&texture(device, "reflection depth", small, DEPTH, 1, attachment)),
+                )
+            });
+            let reflected = reflection.as_ref().map_or(black, |(target, _)| target);
             let history = [colour("history", size, hdr_format), colour("history", size, hdr_format)];
             let focus = colour("focus", size, hdr_format);
             let mut glow = Vec::new();
@@ -213,7 +227,8 @@ impl Targets {
                 ao_group: reads_group(device, &layouts.depth, &[depth_read]),
                 air_group: reads_group(device, &layouts.depth, &[depth_read]),
                 composite_group: reads_group(device, &layouts.three_depth, &[&ao, &cloud, &shaft, depth_read]),
-                water_group: reads_group(device, &layouts.colour_depth, &[&copy_view, depth_read]),
+                water_group: reads_group(device, &layouts.water, &[&copy_view, depth_read, reflected]),
+                reflection,
                 taa_groups: [taa(0), taa(1)],
                 history_read: [0, 1].map(|to| reads_group(device, &layouts.two, &[&history[to], &meter[to]])),
                 glow_read: glow

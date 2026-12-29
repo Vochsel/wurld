@@ -17,12 +17,14 @@
 //! Buffers are keyed by the `Arc` of the geometry they were built from, so
 //! setting a scene that shares geometry with the last one uploads only what is new.
 
+mod actors;
 mod cull;
 mod field;
 pub mod flat;
 mod fx;
 mod lod;
 pub mod pt;
+mod reflection;
 mod renderer;
 mod scene;
 pub mod sky;
@@ -298,6 +300,12 @@ impl Renderer {
         self.inner.set_auto_exposure(on);
     }
 
+    /// Applies the contrast and saturation of the path tracer's still grade.
+    /// Off by default. Changing the grade keeps the accumulated linear image.
+    pub fn set_photo_grade(&mut self, on: bool) {
+        self.inner.set_photo_grade(on);
+    }
+
     pub fn set_shadows(&mut self, on: bool) {
         self.inner.set_shadows(on);
     }
@@ -345,6 +353,12 @@ impl Renderer {
     pub fn set_scene(&mut self, scene: &Scene) -> Result<(), GpuError> {
         self.inner.set_scene(scene);
         Ok(())
+    }
+
+    /// Updates a small group of opaque animated meshes independently of the landscape.
+    /// A replacement scene keeps these actors until this is called with `None`.
+    pub fn set_actors(&mut self, actors: Option<&std::sync::Arc<wurld_core::Geometry>>) -> Result<(), GpuError> {
+        self.inner.set_actors(actors)
     }
 
     /// Draws one frame. `time` is in seconds, for water, clouds and wind.

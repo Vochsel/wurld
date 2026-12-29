@@ -6,6 +6,7 @@
 
 pub mod build;
 pub mod curve;
+mod golf;
 pub mod material;
 pub mod modify;
 pub mod plant;
@@ -29,6 +30,7 @@ pub fn register_all(registry: &mut Registry) {
     terrain::register(registry);
     plant::register(registry);
     build::register(registry);
+    golf::register(registry);
     water::register(registry);
     material::register(registry);
     scene::register(registry);

@@ -352,3 +352,63 @@ fn smooth_is_still_there_and_mist_takes_the_suns_light() {
     assert!(misty.luma(0.0..1.0, 0.0..1.0) > 0.2, "and is lit");
     let _ = (assign, GpuSettings::default());
 }
+
+#[test]
+fn calm_water_reflects_a_lamp_above_the_top_of_the_picture() {
+    let Some(mut renderer) = renderer(Quality::Auto) else {
+        return;
+    };
+    let lamp = Material {
+        emission: Vec3::new(9.0, 0.0, 0.0),
+        ..Material::named("red")
+    };
+    let mut yard = scene(&[(
+        Arc::new(cube(Vec3::new(2.0, 2.0, 0.15), &lamp)),
+        vec![Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0))],
+    )]);
+    yard.environment.sky = wurld_core::Sky::Uniform {
+        color: Vec3::splat(0.02),
+    };
+    yard.environment.sun.intensity = 0.0;
+    let camera = Camera {
+        position: Vec3::new(0.0, 1.2, 8.0),
+        target: Vec3::new(0.0, -2.8, 0.0),
+        fov: 32.0,
+        ..Default::default()
+    };
+    let empty = still(&mut renderer, &yard, &camera, 0.0, 4);
+    let centre = |image: &Picture| image.mean(0.45..0.55, 0.45..0.55);
+    let before = centre(&empty);
+    assert!((before.x - before.y).abs() < 0.02, "lamp in the main view: {before}");
+    pond(&mut yard, 0.1);
+    yard.water[0].wave_height = 0.0;
+    let first = still(&mut renderer, &yard, &camera, 0.0, 1);
+    let draws = renderer.stats().draw_calls;
+    let red = centre(&first);
+    assert!(red.x > red.y + 0.25, "reflection: {red}");
+    renderer.render(&camera, 0.0).unwrap();
+    assert!(
+        renderer.stats().draw_calls < draws,
+        "an identical frame reuses the reflection"
+    );
+    let frame = Picture(pollster::block_on(renderer.read_rgba8()).unwrap());
+    assert!((centre(&frame) - red).length() < 0.03);
+}
+
+#[test]
+fn photo_grade_preserves_the_linear_accumulation() {
+    let Some(mut renderer) = renderer(Quality::Auto) else {
+        return;
+    };
+    let world = yard();
+    let plain = still(&mut renderer, &world, &eye(), 0.0, 24);
+    renderer.set_photo_grade(true);
+    renderer.render(&eye(), 0.0).unwrap();
+    let rich = Picture(pollster::block_on(renderer.read_rgba8()).unwrap());
+    assert_eq!(renderer.stats().accumulated, 24);
+    assert!(plain.apart(&rich) > 0.004);
+    renderer.set_photo_grade(false);
+    renderer.render(&eye(), 0.0).unwrap();
+    let natural = Picture(pollster::block_on(renderer.read_rgba8()).unwrap());
+    assert!(plain.apart(&natural) < 0.003);
+}

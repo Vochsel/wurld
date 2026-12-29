@@ -2555,6 +2555,56 @@ impl Fuse {
 }
 
 typed_node!(
+    /// Fit a polo collar and golf headwear to a Rocketbox character before skinning. Recolour the original garments while retaining the baked shading.
+    GolfApparel
+);
+impl GolfApparel {
+    /// Input (geometry, required).
+    pub fn geometry(self, source: impl Wires) -> Self {
+        Self(self.0.input("geometry", source))
+    }
+    /// Input (skeleton, required).
+    pub fn skeleton(self, source: impl Wires) -> Self {
+        Self(self.0.input("skeleton", source))
+    }
+    /// Polo fabric, in linear colour. Default \[0.065, 0.23, 0.33\].
+    pub fn shirt(self, value: impl Into<Vec3Arg>) -> Self {
+        Self(self.0.set("shirt", value.into().0))
+    }
+    /// Colour of the shorts, skirt or trousers. Default \[0.39, 0.32, 0.22\].
+    pub fn bottom(self, value: impl Into<Vec3Arg>) -> Self {
+        Self(self.0.set("bottom", value.into().0))
+    }
+    /// A fitted golf cap, an open visor, or no headwear. Default "cap".
+    pub fn headwear(self, value: impl Into<Text>) -> Self {
+        Self(self.0.set("headwear", value.into().0))
+    }
+    /// Colour of the crown and peak. Default \[0.78, 0.77, 0.7\].
+    pub fn hat(self, value: impl Into<Vec3Arg>) -> Self {
+        Self(self.0.set("hat", value.into().0))
+    }
+    /// Wear a pale glove on the left hand. Default false.
+    pub fn glove(self, value: impl Into<Flag>) -> Self {
+        Self(self.0.set("glove", value.into().0))
+    }
+}
+
+typed_node!(
+    /// Fit both Rocketbox hands to the recorded Club track of a CMU golf swing. Keeps the elbow bends and the original club trajectory.
+    GolfGrip
+);
+impl GolfGrip {
+    /// Input (clip, required).
+    pub fn clip(self, source: impl Wires) -> Self {
+        Self(self.0.input("clip", source))
+    }
+    /// Input (skeleton, required).
+    pub fn skeleton(self, source: impl Wires) -> Self {
+        Self(self.0.input("skeleton", source))
+    }
+}
+
+typed_node!(
     /// A tuft of grass: tapered blades that lean out and arch over, optionally with seed stalks. Carries `flex`.
     GrassTuft
 );
@@ -3925,6 +3975,14 @@ impl Material {
     pub fn ior(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("ior", value.into().0))
     }
+    /// Light caught by fibres at grazing angles, for cloth or turf. Default 0. Range 0 to 1.
+    pub fn sheen(self, value: impl Into<Num>) -> Self {
+        Self(self.0.set("sheen", value.into().0))
+    }
+    /// Width of the sheen lobe. Greater values spread the light across the surface. Default 0.5. Range 0 to 1.
+    pub fn sheen_roughness(self, value: impl Into<Num>) -> Self {
+        Self(self.0.set("sheen_roughness", value.into().0))
+    }
     /// Emitted light, before `emission_strength`. Default \[0, 0, 0\].
     pub fn emission(self, value: impl Into<Vec3Arg>) -> Self {
         Self(self.0.set("emission", value.into().0))
@@ -5172,6 +5230,10 @@ impl SceneEnvironment {
     pub fn fog_scale(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("fog_scale", value.into().0))
     }
+    /// Scales the preset's cloud cover without changing the cloud base, depth or wind. Default 1. Range 0 to 4.
+    pub fn cloud_scale(self, value: impl Into<Num>) -> Self {
+        Self(self.0.set("cloud_scale", value.into().0))
+    }
     /// Stops of exposure. Default 0. Range -5 to 5.
     pub fn exposure(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("exposure", value.into().0))
@@ -5276,7 +5338,7 @@ impl SceneMerge {
 }
 
 typed_node!(
-    /// Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`.
+    /// Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`. Connect a small group of moving opaque meshes to `actors` for separate playback in the viewer.
     SceneOutput
 );
 impl SceneOutput {
@@ -5287,6 +5349,10 @@ impl SceneOutput {
     /// Input (geometry, multi).
     pub fn water(self, source: impl Wires) -> Self {
         Self(self.0.input("water", source))
+    }
+    /// Input (geometry, optional).
+    pub fn actors(self, source: impl Wires) -> Self {
+        Self(self.0.input("actors", source))
     }
     /// Compass bearing of the sun in degrees: 0 north, 90 east. Unit: degrees. Default 60. Range 0 to 360.
     pub fn sun_azimuth(self, value: impl Into<Num>) -> Self {
@@ -6134,6 +6200,14 @@ impl Surface {
     /// Index of refraction. Default 1.45. Range 1 to 2.5.
     pub fn ior(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("ior", value.into().0))
+    }
+    /// Light caught by fibres at grazing angles, for cloth or turf. Default 0. Range 0 to 1.
+    pub fn sheen(self, value: impl Into<Num>) -> Self {
+        Self(self.0.set("sheen", value.into().0))
+    }
+    /// Width of the sheen lobe. Greater values spread the light across the surface. Default 0.5. Range 0 to 1.
+    pub fn sheen_roughness(self, value: impl Into<Num>) -> Self {
+        Self(self.0.set("sheen_roughness", value.into().0))
     }
     /// Emitted light, before `emission_strength`. Default \[0, 0, 0\].
     pub fn emission(self, value: impl Into<Vec3Arg>) -> Self {
@@ -7546,6 +7620,14 @@ impl Script {
     pub fn fuse(&self) -> Fuse {
         Fuse(self.node("fuse"))
     }
+    /// Fit a polo collar and golf headwear to a Rocketbox character before skinning. Recolour the original garments while retaining the baked shading.
+    pub fn golf_apparel(&self) -> GolfApparel {
+        GolfApparel(self.node("golf_apparel"))
+    }
+    /// Fit both Rocketbox hands to the recorded Club track of a CMU golf swing. Keeps the elbow bends and the original club trajectory.
+    pub fn golf_grip(&self) -> GolfGrip {
+        GolfGrip(self.node("golf_grip"))
+    }
     /// A tuft of grass: tapered blades that lean out and arch over, optionally with seed stalks. Carries `flex`.
     pub fn grass_tuft(&self) -> GrassTuft {
         GrassTuft(self.node("grass_tuft"))
@@ -7830,7 +7912,7 @@ impl Script {
     pub fn scene_merge(&self) -> SceneMerge {
         SceneMerge(self.node("scene_merge"))
     }
-    /// Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`.
+    /// Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`. Connect a small group of moving opaque meshes to `actors` for separate playback in the viewer.
     pub fn scene_output(&self) -> SceneOutput {
         SceneOutput(self.node("scene_output"))
     }
@@ -8206,6 +8288,14 @@ pub trait Chain: AsRef<NodeRef> {
     fn fuse(&self) -> Fuse {
         Fuse(self.as_ref().then("fuse", "in"))
     }
+    /// Fit a polo collar and golf headwear to a Rocketbox character before skinning. Recolour the original garments while retaining the baked shading. This node is the input `geometry`.
+    fn golf_apparel(&self) -> GolfApparel {
+        GolfApparel(self.as_ref().then("golf_apparel", "geometry"))
+    }
+    /// Fit both Rocketbox hands to the recorded Club track of a CMU golf swing. Keeps the elbow bends and the original club trajectory. This node is the input `clip`.
+    fn golf_grip(&self) -> GolfGrip {
+        GolfGrip(self.as_ref().then("golf_grip", "clip"))
+    }
     /// Covers ground with instanced clumps: mown turf, meadow grass with seed heads and wildflowers, rough, leaf litter with twigs, moss cushions, ferns, reeds, or a mixed forest floor. A few clumps are built at life size and copied over the wired surface (or a flat square), thinned in patches and by a mask. Clumps carry `flex`, so `wind` leans every copy with the gust passing over it. This node is the input `surface`.
     fn ground_cover(&self) -> GroundCover {
         GroundCover(self.as_ref().then("ground_cover", "surface"))
@@ -8422,7 +8512,7 @@ pub trait Chain: AsRef<NodeRef> {
     fn scene_merge(&self) -> SceneMerge {
         SceneMerge(self.as_ref().then("scene_merge", "scenes"))
     }
-    /// Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`. This node is the input `geometry`.
+    /// Gathers geometry and water surfaces into a scene with a sun, sky, fog and a camera named `main`. Connect a small group of moving opaque meshes to `actors` for separate playback in the viewer. This node is the input `geometry`.
     fn scene_output(&self) -> SceneOutput {
         SceneOutput(self.as_ref().then("scene_output", "geometry"))
     }

@@ -8,39 +8,59 @@
     "tags": ["person", "golfer", "swing", "character"],
     "licence": "MIT (figure, Microsoft Rocketbox), LicenseRef-CMU-Mocap (motion), CC0-1.0 (club)",
     "author": "WURLD",
-    "source": "A library character skinned to the CMU golf captures, with a club on the clip's `Club` track.",
-    "description": "A golfer caught at one moment of a drive or a putt, club in hand. `time` picks the moment: on the drive, 2.0 s is the top of the backswing, 2.6 s the downswing and 3.4 s the finish. Faces +Z at address; stands on y = 0.",
+    "source": "Microsoft Rocketbox figure fitted with procedural golf clothing, skinned to the CMU golf captures. Club geometry fitted to the recorded grip and shaft orientation.",
+    "description": "The player faces +Z at address and strikes along +X. Drive impact is at 2.767 s. Use club 1 with cmu/golf/putt for a blade putter and impact at 2.067 s.",
     "preview": {"camera": {"name": "preview", "position": [2.6, 1.3, 3.2], "target": [0, 0.95, 0], "fov": 35}},
     "bounds": {"min": [-0.7, -0.05, -0.3], "max": [0.7, 1.85, 0.4]}
   },
   "params": [
     {"name": "character", "type": "string", "default": "rocketbox/male-adult-01", "doc": "Character id under library/characters."},
     {"name": "clip", "type": "string", "default": "cmu/golf/drive", "doc": "`cmu/golf/drive` or `cmu/golf/putt`."},
+    {"name": "club", "type": "int", "default": 0, "min": 0, "max": 1, "doc": "0 for a driver, 1 for a putter."},
+    {"name": "shirt", "type": "color", "default": [0.059, 0.21, 0.31], "doc": "Polo colour."},
+    {"name": "bottom", "type": "color", "default": [0.43, 0.365, 0.27], "doc": "Shorts or trousers."},
+    {"name": "hat", "type": "color", "default": [0.82, 0.79, 0.71], "doc": "Cap colour."},
     {"name": "time", "type": "float", "default": 2.0, "min": 0, "max": 6, "doc": "Seconds into the swing."},
     {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail of the figure."}
   ],
   "nodes": {
     "body": {"type": "character_load", "params": {"id": "=ch(\"../character\")", "lod": "=ch(\"../lod\")"}},
     "bones": {"type": "skeleton_load", "params": {"id": "=ch(\"../character\")"}},
+    "apparel": {
+      "type": "golf_apparel",
+      "inputs": {"geometry": "body", "skeleton": "bones"},
+      "params": {"shirt": "=ch(\"../shirt\")", "bottom": "=ch(\"../bottom\")", "hat": "=ch(\"../hat\")", "glove": true}
+    },
     "club": {"type": "merge", "inputs": {"in": ["shaft_paint", "dark"]}},
     "club_held": {
       "type": "joint_attach",
       "inputs": {"geometry": "club", "skeleton": "bones", "clip": "motion"},
-      "params": {"joint": "Club", "time": "=ch(\"../time\")", "root_motion": "in_place"}
+      "params": {"joint": "Club", "time": "=ch(\"../time\")", "root_motion": "carry"}
     },
     "dark": {"type": "surface", "inputs": {"in": "dark_parts"}, "params": {"name": "golf/golfer/club", "base_color": [0.03, 0.03, 0.035], "roughness": 0.35}},
     "dark_parts": {"type": "merge", "inputs": {"in": ["grip", "head_shape"]}},
     "figure": {
       "type": "skin",
-      "inputs": {"geometry": "body", "skeleton": "bones", "clip": "motion"},
-      "params": {"time": "=ch(\"../time\")", "root_motion": "in_place"}
+      "inputs": {"geometry": "apparel", "skeleton": "bones", "clip": "motion"},
+      "params": {"time": "=ch(\"../time\")", "root_motion": "carry", "method": "dual_quaternion"},
+      "note": "Keep the shift of weight through impact. The recorded Club track is in figure space."
     },
     "grip": {"type": "cylinder", "params": {"radius": 0.012, "from": [0, -0.13, 0], "to": [0, 0.16, 0], "sides": 8}},
-    "head": {"type": "superquadric", "params": {}},
-    "head_shape": {"type": "transform", "inputs": {"in": "head"}, "params": {"scale": [0.11, 0.05, 0.08], "translate": [0.04, 1.02, 0]}},
-    "motion": {"type": "clip_load", "params": {"id": "=ch(\"../clip\")"}},
+    "head": {"type": "superquadric", "params": {"columns": 14, "rows": 8}},
+    "driver_head": {"type": "transform", "inputs": {"in": "head"}, "params": {"scale": [0.086, 0.05, 0.108], "translate": [0.026, 1.007, -0.005], "rotate": [-129.55, -46.84, -23.07]}},
+    "putter_head": {"type": "transform", "inputs": {"in": "head"}, "params": {"scale": [0.042, 0.024, 0.105], "translate": [0.025, 0.834, -0.023], "rotate": [-149.74, -39.46, -11.08]}},
+    "head_shape": {
+      "type": "switch",
+      "inputs": {"in": ["driver_head", "putter_head"]},
+      "params": {"index": "=ch(\"../club\")"},
+      "note": "Undo the orientation of the recorded Club joint at impact to square each face to the target line."
+    },
+    "capture": {"type": "clip_load", "params": {"id": "=ch(\"../clip\")"}},
+    "motion": {"type": "golf_grip", "inputs": {"clip": "capture", "skeleton": "bones"}},
     "out": {"type": "merge", "inputs": {"in": ["figure", "club_held"]}},
-    "shaft": {"type": "cylinder", "params": {"radius": 0.006, "from": [0, -0.12, 0], "to": [0, 1.0, 0], "sides": 6}},
+    "driver_shaft": {"type": "cylinder", "params": {"radius": 0.006, "from": [0, 0.14, 0], "to": [0, 1, 0], "sides": 8}},
+    "putter_shaft": {"type": "cylinder", "params": {"radius": 0.006, "from": [0, 0.14, 0], "to": [0, 0.83, 0], "sides": 8}},
+    "shaft": {"type": "switch", "inputs": {"in": ["driver_shaft", "putter_shaft"]}, "params": {"index": "=ch(\"../club\")"}},
     "shaft_paint": {
       "type": "surface",
       "inputs": {"in": "shaft"},
