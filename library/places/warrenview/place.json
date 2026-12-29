@@ -19,7 +19,7 @@
   ],
   "licence": "ODbL-1.0 (survey/geo.json); CC0-1.0 (everything else)",
   "author": "WURLD",
-  "source": "Ported from legacy/worlds/warrenview. Street map: \u00a9 OpenStreetMap contributors (https://www.openstreetmap.org/copyright) and Overture Maps Foundation (OpenStreetMap, Microsoft ML Buildings, TomTom), Open Database License 1.0. Ground: Terrain Tiles (Terrarium); Australia terrain data \u00a9 Commonwealth of Australia (Geoscience Australia) 2017. See CREDITS.md and docs/README.md beside this file.",
+  "source": "Ported from legacy/worlds/warrenview. Street map: © OpenStreetMap contributors (https://www.openstreetmap.org/copyright) and Overture Maps Foundation (OpenStreetMap, Microsoft ML Buildings, TomTom), Open Database License 1.0. Ground: Terrain Tiles (Terrarium); Australia terrain data © Commonwealth of Australia (Geoscience Australia) 2017. See CREDITS.md and docs/README.md beside this file.",
   "description": "A corner pub in Sydney's inner west and 200 m of the streets round it. The hotel is built to openings and heights measured from photographs: green render over a tiled dado, arched barred windows, a tiled hipped roof with a hooded chimney, an awning round the corner lettered in an open font. Inside are the public bar and Teddy's upstairs, their windows the same holes as the facade's, lit so that they show from the street. The neighbourhood comes from an OpenStreetMap and Overture extract: surveyed footprints become terraces, shops, cottages and flats by rule; roads become kerbed streets painted to Australian rules, with parked cars, power poles and sagging wires. `hour` moves the sun and switches the lamps on at dusk. What is measured and what is guessed is set out in docs/README.md."
  },
  "params": [
@@ -1018,23 +1018,23 @@
    "params": {
     "name": "teddys",
     "position": [
-     0.36,
-     5.52,
-     1.31
+     1.83,
+     5.58,
+     1.22
     ],
     "target": [
-     -5.69,
-     4.85,
-     6.28
+     -6.68,
+     5.06,
+     5.82
     ],
-    "fov": 66
+    "fov": 58
    },
-   "note": "Legacy room `teddys`: from beside the bar, the picture in legacy/docs/teddys.jpg."
+   "note": "Legacy room `teddys`: from the street end of the bar, the picture in legacy/docs/teddys.jpg."
   },
   "walk": {
    "type": "scene_route",
    "inputs": {
-    "scene": "view_teddys"
+    "scene": "view_footpath"
    },
    "params": {
     "name": "enmore-road",
@@ -1078,6 +1078,48 @@
    "inputs": {
     "in": "orbit"
    }
+  },
+  "view_aerial": {
+   "type": "scene_camera",
+   "inputs": {
+    "scene": "view_teddys"
+   },
+   "params": {
+    "name": "aerial",
+    "position": [
+     40,
+     70,
+     60
+    ],
+    "target": [
+     0,
+     3,
+     5
+    ],
+    "fov": 40
+   },
+   "note": "The legacy overview `hotel`: the block from above."
+  },
+  "view_footpath": {
+   "type": "scene_camera",
+   "inputs": {
+    "scene": "view_aerial"
+   },
+   "params": {
+    "name": "footpath",
+    "position": [
+     -13.5,
+     1.0,
+     49.0
+    ],
+    "target": [
+     3,
+     3.6,
+     18
+    ],
+    "fov": 58
+   },
+   "note": "New: from the footpath of Enmore Road, down the hill from the hotel."
   }
  },
  "output": "out"
