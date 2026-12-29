@@ -116,6 +116,6 @@ const drive = process.argv.includes('--drive')
 const pitch = process.argv.includes('--pitch')
 if (drive || pitch) {
   const { checkDrive, checkPitch } = await import('./check-drive.mjs')
-  if (drive) checkDrive(file, { edit, fps, video })
-  if (pitch) checkPitch(file, { edit, fps, video })
+  if (drive) checkDrive(file, { edit, fps, video, audio })
+  if (pitch) checkPitch(file, { edit, fps, video, audio })
 }

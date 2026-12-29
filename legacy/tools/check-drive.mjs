@@ -40,6 +40,9 @@ function track({ edit, fps, video: { width, height } }, pitch) {
   if (index < 0) throw new Error('Expected the Teven sequence ' + keys.join(' '))
   const pair = edit.slice(index, index + 2)
   const strike = pair[pitch ? 1 : 0]
+  if (!Number.isFinite(strike.impact) || strike.impact < 0 || strike.impact * fps >= strike.frames)
+    throw new Error('Missing or invalid impact time for ' + strike.key)
+  const impact = strike.start + strike.impact * fps
   const W = teven()
   // The outgoing lens continues through the dissolve. Include that
   // duration when fitting the path, but stop testing at the cut.
@@ -56,7 +59,9 @@ function track({ edit, fps, video: { width, height } }, pitch) {
     const take = takes[index]
     for (let i = 0; i < shot.frames; i++) {
       const frame = shot.start + i
-      if (frame <= strike.start + strike.impact * fps) continue
+      // The first tee is in view throughout the swing. The eighth
+      // approach only gives us a clear view of the ball after launch.
+      if (pitch && frame <= impact) continue
       const { steps, shutter } = exposure(shot, i)
       const t = (i + (shutter * (steps - 1)) / (2 * steps)) / fps
       const { eye, aim, fov, ball } = take.frame(t / take.seconds, t)
@@ -75,7 +80,7 @@ function track({ edit, fps, video: { width, height } }, pitch) {
       points.push({ x, y, r, frame })
     }
   }
-  return points
+  return { points, impact }
 }
 
 // A moving crop lets FFmpeg decode the entire shot once, without saving
@@ -101,7 +106,7 @@ function crops(file, points, size, { fps, video }, rgb) {
         'error',
         '-xerror',
         '-ss',
-        String((points[0].frame - 0.05) / fps),
+        String(Math.max(0, (points[0].frame - 0.05) / fps)),
         '-i',
         resolve(file),
         '-vf',
@@ -152,28 +157,80 @@ export function contrast(pixels, size, { cx, cy, r }) {
   return channels === 1 ? delta[0] : Math.max(...delta.map(Math.abs))
 }
 
+// The stock mix places the loudest part of the strike at contact.
+// Measure the decoded stereo samples, including any AAC encoder delay.
+const hz = 48000
+const halfWindow = hz / 10
+export function strikeOffset(pcm, fps) {
+  if (pcm.length !== 2 * halfWindow * 4) throw new Error('Incomplete impact audio')
+  let peak = 0,
+    sample = 0
+  for (let i = 0; i < pcm.length; i += 2) {
+    const level = Math.abs(pcm.readInt16LE(i))
+    if (level > peak) {
+      peak = level
+      sample = Math.floor(i / 4)
+    }
+  }
+  const dt = (sample - halfWindow) / hz
+  if (!peak) throw new Error('Silent impact audio')
+  if (Math.abs(dt) * fps > 0.5)
+    throw new Error('Impact sound misses contact by ' + (dt * 1000).toFixed(2) + ' ms')
+  return dt
+}
+
+function checkSound(file, time, fps, label) {
+  const centre = Math.round(time * hz)
+  const pcm = execFileSync('ffmpeg', [
+    '-nostdin',
+    '-v',
+    'error',
+    '-xerror',
+    '-i',
+    file,
+    '-map',
+    '0:a:0',
+    '-af',
+    'atrim=start_sample=' + (centre - halfWindow) + ':end_sample=' + (centre + halfWindow),
+    '-f',
+    's16le',
+    '-',
+  ])
+  const offset = strikeOffset(pcm, fps)
+  console.log(label + ' sound peak relative to impact', (offset * 1000).toFixed(2) + ' ms')
+}
+
 function checkFlight(file, movie, pitch) {
   const label = pitch ? 'Eighth pitch' : 'First drive'
-  const points = track(movie, pitch)
-  if (!points.length) throw new Error(label + ' ends before the ball takes flight')
+  const { points, impact } = track(movie, pitch)
+  const flight = points.findIndex((p) => p.frame > impact)
+  if (flight < 0) throw new Error(label + ' ends before the ball takes flight')
+  if (movie.audio) checkSound(file, impact / movie.fps, movie.fps, label)
   const radii = points.map((p) => p.r)
   const size = 2 * Math.ceil(2.2 * Math.max(...radii) + 2),
     area = size * size * (pitch ? 3 : 1)
   const pixels = crops(file, points, size, movie, pitch)
   if (pixels.length !== points.length * area) throw new Error('Incomplete sequence for ' + label)
   const levels = points.map((p, i) => contrast(pixels.subarray(i * area, (i + 1) * area), size, p))
-  const worst = Math.min(...levels)
-  const where = points[levels.indexOf(worst)].frame / movie.fps
-  console.log(
-    label + ',',
-    points.length,
-    'frames after impact, minimum projected diameter',
-    (2 * Math.min(...radii)).toFixed(1),
-    'px, lowest ball contrast',
-    worst.toFixed(1) + '/255 at',
-    where.toFixed(3) + ' s',
-  )
-  if (worst < 18) throw new Error('Inspect the ball at ' + where.toFixed(3) + ' s')
+  // Decode the contact exposure to keep the crop clock continuous.
+  // It can show both the stationary ball and the beginning of flight.
+  const report = (from, to, phase) => {
+    if (from >= to) return
+    const worst = Math.min(...levels.slice(from, to))
+    const where = points[levels.indexOf(worst, from)].frame / movie.fps
+    console.log(
+      label + ',',
+      to - from,
+      phase + ', minimum projected diameter',
+      (2 * Math.min(...radii.slice(from, to))).toFixed(1),
+      'px, lowest ball contrast',
+      worst.toFixed(1) + '/255 at',
+      where.toFixed(3) + ' s',
+    )
+    if (worst < 18) throw new Error('Inspect the ball at ' + where.toFixed(3) + ' s')
+  }
+  if (!pitch) report(0, flight - 1, 'frames on the tee')
+  report(flight, points.length, 'frames after impact')
 }
 
 export function checkDrive(file, movie) {
