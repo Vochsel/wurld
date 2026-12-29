@@ -302,7 +302,9 @@ impl Sweater {
                     let f = t - t.floor();
                     let seed = (which * 40_000 + j * 300 + i) as u32;
                     let wide = (panel.at(i as f32 + 1.0, j as f32, 0.0) - panel.at(i as f32, j as f32, 0.0)).length();
-                    let radius = (wide * 0.20).clamp(0.045, 0.085);
+                    // Yarn fills out where the rows are far apart, so that the lining does not show.
+                    let tall = (panel.at(i as f32, j as f32 + 1.0, 0.0) - panel.at(i as f32, j as f32, 0.0)).length();
+                    let radius = (wide * 0.20).clamp(0.045, 0.15) * (tall / 0.40).clamp(1.0, 1.7);
                     // Ribs turn every other pair of stitches to its back.
                     let face = if j >= panel.rib && i % 4 >= 2 { -0.6 } else { 1.0 };
                     let x = t + 0.145 * sin(2.0 * TAU * f);
