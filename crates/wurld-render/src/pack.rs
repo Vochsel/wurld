@@ -56,11 +56,11 @@ slots! {
     CAM_UP,
     /// position, fov
     CAM2_POS,
-    /// target, 1 if the camera moves
+    /// target, 1 if there is a second camera (with the shutter shut, for the motion image alone)
     CAM2_TARGET,
     /// up, 0
     CAM2_UP,
-    /// shutter, motion time, 0, 0
+    /// shutter, motion time, 0, first index of the sample sequence
     TIMES,
     /// max bounces, max volume bounces, clamp (f32), pixel (f32)
     LIMITS,
@@ -473,12 +473,13 @@ impl Packed {
         }
 
         let shutter = settings.shutter.max(0.0);
-        camera_slots(
-            &mut globals,
-            camera,
-            settings.camera_close.as_ref().filter(|_| shutter > 0.0),
-        );
-        globals[Slot::TIMES as usize] = [f(shutter), f(if shutter > 0.0 { shutter } else { 1.0 / 24.0 }), 0, 0];
+        camera_slots(&mut globals, camera, settings.camera_close.as_ref());
+        globals[Slot::TIMES as usize] = [
+            f(shutter),
+            f(if shutter > 0.0 { shutter } else { 1.0 / 24.0 }),
+            0,
+            settings.sample_offset,
+        ];
         globals[Slot::LIMITS as usize] = [
             world.max_bounces,
             world.max_volume_bounces,

@@ -1175,7 +1175,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var sum2 = 0.0;
     for (var k = 0u; k < count; k++) {
         let index = frame.z + k;
-        sampler_start(frame.w, pixel, index);
+        sampler_start(frame.w, pixel, index + G.v[S_TIMES].w);
         var jitter = next2();
         let lens_sample = next2();
         let shutter_sample = next1();
@@ -1186,7 +1186,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let sx = (f32(x) + jitter.x) / size.x * 2.0 - 1.0;
         let sy = 1.0 - (f32(y) + jitter.y) / size.y * 2.0;
         var lens = open;
-        if moving && shutter_sample > 0.0 {
+        // With the shutter shut the second camera is only for the motion image.
+        if moving && shutter > 0.0 && shutter_sample > 0.0 {
             lens = lens_at(shutter_sample, aspect);
         }
         let ray = lens_ray(lens, sx, sy, lens_sample);

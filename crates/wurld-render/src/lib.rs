@@ -22,6 +22,7 @@ pub mod pack;
 mod sampler;
 pub mod skin;
 mod sky;
+mod temporal;
 pub mod text;
 pub mod tiles;
 
@@ -32,6 +33,7 @@ use sampler::Sampler;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::Arc;
+pub use temporal::{TemporalFrame, accumulate};
 use wurld_core::math::{cos, sin, tan};
 use wurld_core::{Camera, Image, Material, Scene, Vec3};
 
@@ -54,7 +56,8 @@ pub struct RenderSettings {
     /// Seconds the shutter stays open from `time`. 0 turns motion blur off.
     /// Geometry moves by its `v` attribute (points and instances).
     pub shutter: f32,
-    /// The camera when the shutter closes, for blur from camera movement.
+    /// The camera when the shutter closes, for blur from camera movement. With the shutter
+    /// shut (`shutter` 0) it is the camera 1/24 s later and only the motion image uses it.
     pub camera_close: Option<Camera>,
     /// Most scatterings inside fog, cloud and smoke on one path.
     pub max_volume_bounces: u32,
@@ -63,6 +66,10 @@ pub struct RenderSettings {
     pub clamp: f32,
     /// Skip the cloud layer (for fast previews).
     pub no_clouds: bool,
+    /// Where in each pixel's sample sequence this render starts. The frames of a shot share
+    /// a `seed` and give each frame the next stretch of the sequence, so that what
+    /// neighbouring frames sample is spread evenly over time as well as over the pixel.
+    pub sample_offset: u32,
 }
 
 impl Default for RenderSettings {
@@ -81,6 +88,7 @@ impl Default for RenderSettings {
             max_volume_bounces: 12,
             clamp: 24.0,
             no_clouds: false,
+            sample_offset: 0,
         }
     }
 }
@@ -319,6 +327,7 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
     let aspect = width as f32 / height as f32;
     let open = Lens::new(&camera, aspect);
     let shutter = settings.shutter.max(0.0);
+    let later = settings.camera_close.as_ref().map(|c| Lens::new(c, aspect));
     let close_camera = settings.camera_close.clone().filter(|_| shutter > 0.0);
     let close = close_camera.as_ref().map(|c| Lens::new(c, aspect));
     let camera_water = world.water_at(camera.position);
@@ -354,7 +363,7 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
                 }
             }
             taken = s + 1;
-            let mut sampler = Sampler::new(settings.seed, y * width + x, s);
+            let mut sampler = Sampler::new(settings.seed, y * width + x, settings.sample_offset.wrapping_add(s));
             let jitter = sampler.next2();
             let lens_sample = sampler.next2();
             let shutter_sample = sampler.next1();
@@ -406,7 +415,7 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
         material_id: Vec::with_capacity(count),
         variance: pixels.iter().map(|p| p.variance).collect(),
     };
-    let then = close.as_ref().unwrap_or(&open);
+    let then = later.as_ref().unwrap_or(&open);
     for (i, p) in pixels.iter().enumerate() {
         frame.beauty.pixels[i] = [p.beauty.x, p.beauty.y, p.beauty.z, 1.0];
         frame.albedo.pixels[i] = [p.albedo.x, p.albedo.y, p.albedo.z, 1.0];

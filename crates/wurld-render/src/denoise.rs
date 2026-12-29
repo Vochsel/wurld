@@ -24,6 +24,11 @@ impl Default for DenoiseSettings {
     }
 }
 
+/// The length of a pixel's averaged normal under which what it shows is unresolved (leaves
+/// smaller than the pixel), and over which it is one surface.
+const UNRESOLVED_BELOW: f32 = 0.55;
+const RESOLVED_ABOVE: f32 = 0.85;
+
 fn rgb(p: [f32; 4]) -> Vec3 {
     Vec3::new(p[0], p[1], p[2])
 }
@@ -155,6 +160,21 @@ fn filter(
         }
     }
 
+    // A pixel's normal is the average over its samples: where it comes out short, the pixel
+    // holds many small things facing all ways (far leaves, grass), and its normal and depth
+    // are as much a matter of chance as its colour. Between two such pixels they stop nothing.
+    let unresolved: Vec<f32> = normals
+        .iter()
+        .zip(depth)
+        .map(|(n, d)| {
+            if d.is_finite() {
+                1.0 - ((n.length() - UNRESOLVED_BELOW) / (RESOLVED_ABOVE - UNRESOLVED_BELOW)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+
     const KERNEL: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
     let mut next = light.clone();
     let mut next_noise = noise.clone();
@@ -192,10 +212,12 @@ fn filter(
                                 let facing = n0.dot(n1).max(0.0);
                                 let facing = facing * facing;
                                 let facing = facing * facing;
-                                weight *= facing * facing * facing * facing;
+                                let facing = facing * facing * facing * facing;
                                 // Depth may change with slope; allow more for neighbours further away.
                                 let allowed = 0.02 * d0.min(d1) * (1.0 + 0.5 * step as f32);
-                                weight *= exp(-(d0 - d1).abs() / allowed.max(1e-4));
+                                let shape = facing * exp(-(d0 - d1).abs() / allowed.max(1e-4));
+                                let loose = unresolved[centre].min(unresolved[i]);
+                                weight *= shape + (1.0 - shape) * loose;
                             }
                             let da = a0 - albedos[i];
                             weight *= exp(-da.length_squared() / 0.02);

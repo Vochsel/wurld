@@ -604,6 +604,12 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
         leaf.subsurface = 0.5;
         leaf.subsurface_color = Vec3::new(0.85, 1.0, 0.3);
     }
+    // A species' leaf colour is what the leaf turns back (its reflectance: a green leaf
+    // measures about 0.05 in red and blue and 0.10 to 0.15 in green). The surface shares
+    // its base colour between turning back and letting through, so the base is that much
+    // more; left as the colour itself, a leaf reflected half of what it should, a crown
+    // lost most of the light that scatters about inside it, and shaded foliage went black.
+    leaf.base_color = (sp.leaf.color / (1.0 - leaf.subsurface)).min(Vec3::splat(0.95));
     let leaf = named_by_content(&p.prefix, "leaf", leaf);
     let variants = if lod >= 2 { 3 } else { 6 };
     let cluster_length = sp.internode * 0.9;

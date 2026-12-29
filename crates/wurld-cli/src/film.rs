@@ -1,9 +1,10 @@
 //! Rendering a story to a film.
 //!
 //! Every picture a film needs is one *take*: a shot at a moment. A take is
-//! cooked, rendered, denoised and stored as a linear EXR under a key hashed
+//! cooked, rendered and stored raw as a linear EXR under a key hashed
 //! from everything that decides its pixels, so a film that is interrupted or
-//! edited only renders what is new. Frames are then graded, joined across
+//! edited only renders what is new. Frames are then finished: each shares the
+//! samples of the takes around it in its shot, is denoised, graded, joined across
 //! transitions, captioned and piped to ffmpeg.
 
 use crate::device::Device;
@@ -14,22 +15,23 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use wurld_anim::Story;
 use wurld_anim::story::{Shot, Transition};
-use wurld_core::{Camera, Image, Scene, StableHasher, Vec3};
+use wurld_core::{Image, Scene, StableHasher, Vec3};
 use wurld_graph::{Evaluator, Graph};
 use wurld_render::comp::{self, Grade, Lut};
 use wurld_render::text::{Font, Title};
-use wurld_render::{History, RenderSettings};
+use wurld_render::{Frame, RenderSettings, TemporalFrame};
 
 /// Bump when the renderer's pictures change, so old takes are not reused.
-const RENDER_VERSION: u64 = 6;
+const RENDER_VERSION: u64 = 7;
 /// Mixed into the key of takes made on the GPU; raise it when `wurld_gpu::pt` changes its pictures.
-const GPU_VERSION: u64 = 0x6770_7502;
+const GPU_VERSION: u64 = 0x6770_7503;
 
 /// The grades of a film: a default and overrides per shot id. Stored as JSON
 /// beside the story (`<story>.look.json`) or given by path.
@@ -227,11 +229,19 @@ impl Shooting<'_> {
         let scene = places.scene(shot, take.local, fps)?;
         let camera = shot.camera(&scene, take.local)?;
         let shutter = self.shutter / fps as f32;
-        let camera_close: Option<Camera> = if shutter > 0.0 {
-            Some(shot.camera(&scene, take.local + shutter as f64)?)
-        } else {
-            None
+        // The camera when the shutter closes; with no shutter, the camera 1/24 s on, which
+        // only the motion image uses (finishing needs to know where things go).
+        let ahead = if shutter > 0.0 { shutter as f64 } else { 1.0 / 24.0 };
+        let camera_close = Some(shot.camera(&scene, take.local + ahead)?);
+        // Every frame of a shot draws the next stretch of one sample sequence per pixel, so
+        // the frames that are averaged when a frame is finished sample evenly between them.
+        let seed = {
+            let mut hasher = StableHasher::new();
+            hasher.bytes(self.story.id.as_bytes()).bytes(shot.id.as_bytes());
+            hasher.finish() as u32
         };
+        let sample_offset = ((take.local * fps).round().max(0.0) as u32)
+            .wrapping_mul(self.samples.max(1).saturating_mul(self.adaptive.max(1)));
         let time = ((shot.time + take.local * shot.speed) as f32).max(0.0);
         // A take is keyed by the device that makes it: the GPU's picture matches the CPU's
         // to within noise, not to the bit. A scene the GPU cannot hold is made on the CPU,
@@ -248,11 +258,9 @@ impl Shooting<'_> {
                 .u64(self.samples as u64)
                 .u64(self.adaptive as u64)
                 .u64(self.max_bounces as u64)
-                .u64(
-                    self.denoise as u64
-                        + 2 * self.draft as u64
-                        + 4 * (self.denoise && crate::clean::oidn().is_some()) as u64,
-                )
+                .u64(2 * self.draft as u64)
+                .u64(seed as u64)
+                .u64(sample_offset as u64)
                 .f64(shutter as f64)
                 .f64(time as f64);
             if on == Device::Gpu {
@@ -274,8 +282,8 @@ impl Shooting<'_> {
                 camera_close: camera_close.clone(),
                 shutter,
                 time,
-                // Noise differs between different pictures and repeats for identical ones.
-                seed: key as u32,
+                seed,
+                sample_offset,
                 ..Default::default()
             };
             let asked = if on == Device::Cpu { Device::Cpu } else { self.device };
@@ -286,9 +294,6 @@ impl Shooting<'_> {
             }
         }
         let (mut frame, path) = made.expect("the CPU renders what it is asked to");
-        if self.denoise {
-            crate::clean::denoise(&mut frame)?;
-        }
         // The scene's exposure travels with the picture, in the alpha-free fourth channel of nothing:
         // it is baked in here so the grade stage needs no scene.
         let gain = wurld_core::math::pow(2.0, scene.environment.exposure);
@@ -297,8 +302,15 @@ impl Shooting<'_> {
             p[1] *= gain;
             p[2] *= gain;
         }
-        let bytes =
-            wurld_io::exr::encode(frame.width, frame.height, &frame_channels(&frame)).map_err(|e| e.to_string())?;
+        // Takes are kept raw, with the noise the renderer measured: finishing a frame shares
+        // samples between takes before it denoises.
+        let mut channels = frame_channels(&frame);
+        channels.push(wurld_io::exr::Channel {
+            name: "noise.V".to_owned(),
+            sample: wurld_io::exr::Sample::Float,
+            data: frame.variance.iter().map(|&v| v * gain * gain).collect(),
+        });
+        let bytes = wurld_io::exr::encode(frame.width, frame.height, &channels).map_err(|e| e.to_string())?;
         // Write beside, then rename: an interrupted run never leaves half a take.
         let partial = path.with_extension("partial");
         std::fs::write(&partial, bytes).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
@@ -307,30 +319,46 @@ impl Shooting<'_> {
     }
 }
 
-/// A take read back from the cache: its linear picture, and the depth and motion images
-/// that steadying it against the frame before needs.
-struct Loaded {
-    beauty: Image,
-    depth: Vec<f32>,
-    motion: Vec<[f32; 2]>,
-}
-
-fn load_take(path: &Path) -> Result<Loaded, String> {
+/// A take read back from the cache, as the raw frame it was.
+fn load_take(path: &Path) -> Result<Frame, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let exr = wurld_io::exr::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let beauty = exr
         .image("")
         .ok_or_else(|| format!("{}: no colour channels", path.display()))?;
-    let depth = exr.channels.get("depth.Z").cloned().unwrap_or_default();
-    let motion = match (exr.channels.get("motion.X"), exr.channels.get("motion.Y")) {
-        (Some(x), Some(y)) => x.iter().zip(y).map(|(&x, &y)| [x, y]).collect(),
-        _ => Vec::new(),
+    let count = (exr.width * exr.height) as usize;
+    let channel = |name: &str, fill: f32| exr.channels.get(name).cloned().unwrap_or_else(|| vec![fill; count]);
+    let blank = || Image::new(exr.width, exr.height);
+    let normal = match ["X", "Y", "Z"].map(|axis| exr.channels.get(&format!("normal.{axis}"))) {
+        [Some(x), Some(y), Some(z)] => {
+            let mut image = blank();
+            for (i, p) in image.pixels.iter_mut().enumerate() {
+                *p = [x[i], y[i], z[i], 1.0];
+            }
+            image
+        }
+        _ => blank(),
     };
-    Ok(Loaded { beauty, depth, motion })
+    Ok(Frame {
+        width: exr.width,
+        height: exr.height,
+        albedo: exr.image("albedo").unwrap_or_else(|| beauty.clone()),
+        beauty,
+        normal,
+        depth: channel("depth.Z", f32::INFINITY),
+        motion: channel("motion.X", 0.0)
+            .into_iter()
+            .zip(channel("motion.Y", 0.0))
+            .map(|(x, y)| [x, y])
+            .collect(),
+        object_id: channel("id.object", -1.0).into_iter().map(|v| v as i32).collect(),
+        material_id: channel("id.material", -1.0).into_iter().map(|v| v as i32).collect(),
+        variance: channel("noise.V", 0.0),
+    })
 }
 
-/// How much of the steadied frame before goes into each frame of a shot.
-const TEMPORAL_BLEND: f32 = 0.6;
+/// How many takes before and after a frame, in its shot, share their samples with it.
+const TEMPORAL_REACH: u64 = 6;
 /// How many takes of a shot the meter reads to set the shot's exposure.
 const METERED_TAKES: usize = 5;
 
@@ -646,49 +674,68 @@ pub fn film(
     }
     drop(by_shot);
 
-    // Stage 2: finish frames in order.
+    // Stage 2: finish frames in order. A frame is its own take and the takes around it in
+    // its shot, averaged where they show the same thing, then denoised.
     let mut luts: BTreeMap<String, Option<Lut>> = BTreeMap::new();
-    // The steadied picture before this one, of the same shot one frame earlier.
-    let mut history: Option<(usize, u64, History)> = None;
-    let steady = shooting.denoise && shooting.shutter > 0.0;
+    let frame_of = |take: &Take| (take.local * story.fps).round() as u64;
+    let mut paths: BTreeMap<(usize, u64), &Path> = BTreeMap::new();
+    {
+        let mut cursor = 0;
+        for frame in &frames {
+            paths.insert((frame.main.shot, frame_of(&frame.main)), &results[cursor].0);
+            cursor += 1;
+            if let Some((take, _)) = &frame.from {
+                paths.insert((take.shot, frame_of(take)), &results[cursor].0);
+                cursor += 1;
+            }
+        }
+    }
+    // The frame interval over the time a take's motion image covers.
     let motion_scale = if shooting.shutter > 0.0 {
         1.0 / shooting.shutter
     } else {
-        1.0
+        (24.0 / story.fps) as f32
     };
-    let mut graded = |take: &Take, path: &Path, frame: u64, main: bool| -> Result<Image, String> {
+    let mut open: BTreeMap<(usize, u64), Rc<TemporalFrame>> = BTreeMap::new();
+    let mut graded = |take: &Take, path: &Path, frame: u64| -> Result<Image, String> {
         let grade = look.for_shot(&shots[take.shot].id);
         let key = grade.lut.clone().unwrap_or_default();
         if !luts.contains_key(&key) {
             luts.insert(key.clone(), crate::shoot::load_lut(grade, &luts_beside)?);
         }
-        let mut loaded = load_take(path)?;
-        if main && steady {
-            let local = (take.local * story.fps).round() as u64;
-            if let Some((shot, at, before)) = &history
-                && *shot == take.shot
-                && at + 1 == local
-            {
-                wurld_render::reproject(
-                    &mut loaded.beauty,
-                    &loaded.depth,
-                    &loaded.motion,
-                    before,
-                    motion_scale,
-                    TEMPORAL_BLEND,
-                );
+        let beauty = if shooting.denoise {
+            let at = frame_of(take);
+            let near = |shot: usize, other: u64| {
+                shot == take.shot && other + TEMPORAL_REACH >= at && other <= at + TEMPORAL_REACH
+            };
+            // Takes of the shots on either side stay open across a dissolve.
+            open.retain(|&(shot, other), _| near(shot, other) || shot + 1 == take.shot || shot == take.shot + 1);
+            let around: Vec<(usize, u64)> = paths
+                .range((take.shot, at.saturating_sub(TEMPORAL_REACH))..=(take.shot, at + TEMPORAL_REACH))
+                .map(|(&key, _)| key)
+                .collect();
+            for key in &around {
+                if !open.contains_key(key) {
+                    open.insert(*key, Rc::new(TemporalFrame::new(load_take(paths[key])?)));
+                }
             }
-            history = Some((
-                take.shot,
-                local,
-                History {
-                    beauty: loaded.beauty.clone(),
-                    depth: loaded.depth,
-                },
-            ));
-        }
+            let centre = match open.get(&(take.shot, at)) {
+                Some(centre) => centre.clone(),
+                None => Rc::new(TemporalFrame::new(load_take(path)?)),
+            };
+            let others: Vec<(i32, &TemporalFrame)> = around
+                .iter()
+                .filter(|key| key.1 != at)
+                .map(|key| ((key.1 as i64 - at as i64) as i32, &*open[key]))
+                .collect();
+            let mut finished = wurld_render::accumulate(&centre, &others, TEMPORAL_REACH as u32, motion_scale);
+            crate::clean::denoise(&mut finished)?;
+            finished.beauty
+        } else {
+            load_take(path)?.beauty
+        };
         let stops = exposures.get(&take.shot).copied().unwrap_or(0.0);
-        Ok(grade.apply(&loaded.beauty, stops, luts[&key].as_ref(), frame as u32))
+        Ok(grade.apply(&beauty, stops, luts[&key].as_ref(), frame as u32))
     };
     let mut child = match &options.output {
         Some(output) => Some(encoder(
@@ -705,10 +752,10 @@ pub fn film(
     }
     let mut cursor = 0;
     for frame in &frames {
-        let mut picture = graded(&frame.main, &results[cursor].0, frame.index, true)?;
+        let mut picture = graded(&frame.main, &results[cursor].0, frame.index)?;
         cursor += 1;
         if let Some((take, progress)) = &frame.from {
-            let before = graded(take, &results[cursor].0, frame.index, false)?;
+            let before = graded(take, &results[cursor].0, frame.index)?;
             cursor += 1;
             picture = comp::dissolve(&before, &picture, *progress);
         }
