@@ -4139,6 +4139,10 @@ export interface TreeGrowParams {
   lean?: Num
   /** Fraction of the leaves kept. 0 is a bare winter tree. Default 1. Range 0 to 1. */
   foliage?: Num
+  /** Fraction of the sunlit sprays in flower: a poinciana in its summer flush is 0.7. Broadleaves only. Default 0. Range 0 to 1. */
+  bloom?: Num
+  /** Colour of the flowers. Default [0.78, 0.11, 0.02]. */
+  bloom_color?: Vec3
   /** Fineness of the bark mesh at `lod` 0. Default 1. Range 0.25 to 3. */
   detail?: Num
   /** Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far (small twigs dropped, a third of the leaf clusters, enlarged), 3 distant (a few thousand polygons). All share one silhouette and colour. Default 0. Range 0 to 3. */

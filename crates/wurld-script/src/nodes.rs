@@ -6734,6 +6734,14 @@ impl TreeGrow {
     pub fn foliage(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("foliage", value.into().0))
     }
+    /// Fraction of the sunlit sprays in flower: a poinciana in its summer flush is 0.7. Broadleaves only. Default 0. Range 0 to 1.
+    pub fn bloom(self, value: impl Into<Num>) -> Self {
+        Self(self.0.set("bloom", value.into().0))
+    }
+    /// Colour of the flowers. Default \[0.78, 0.11, 0.02\].
+    pub fn bloom_color(self, value: impl Into<Vec3Arg>) -> Self {
+        Self(self.0.set("bloom_color", value.into().0))
+    }
     /// Fineness of the bark mesh at `lod` 0. Default 1. Range 0.25 to 3.
     pub fn detail(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("detail", value.into().0))

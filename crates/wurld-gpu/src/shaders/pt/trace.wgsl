@@ -15,6 +15,10 @@ const FOG_G: f32 = 0.55;
 // A shadow ray is always traced when what it could add to the pixel is at least this
 // (on the scale where a white card in the sun is 1); below, in proportion.
 const SHADOW_WORTH: f32 = 0.02;
+// Banks above water: how high they are wet, and the colour and roughness wetness takes.
+const WET_REACH: f32 = 0.28;
+const WET_DARKENING: f32 = 0.5;
+const WET_SMOOTHING: f32 = 0.45;
 // Roughness (GGX alpha) of the sun's glitter on water.
 const WATER_GLINT: f32 = 0.035;
 const WATER_IOR: f32 = 1.333;
@@ -384,6 +388,23 @@ fn roulette(throughput: ptr<function, vec3<f32>>, depth: u32) -> bool {
     }
     *throughput /= keep;
     return true;
+}
+
+// How wet a point is, 0 to 1: 1 under water, fading out over WET_REACH metres above a
+// water surface that lies below it.
+fn wetness(p: vec3<f32>, water: u32) -> f32 {
+    if water != NONE {
+        return 1.0;
+    }
+    var wet = 0.0;
+    for (var r = 0u; r < G.v[S_COUNTS].y; r++) {
+        var below = hit_none(WET_REACH);
+        if intersect(Q(BASE3.y + WATER_QUADS * r).x, p, vec3<f32>(0.0, -1.0, 0.0), 0.0, 0u, false, &below) {
+            let dry = below.t / WET_REACH;
+            wet = max(wet, 1.0 - dry * dry);
+        }
+    }
+    return wet;
 }
 
 // Clear-air haze over a stretch of path: dims what is behind and returns the horizon's glow.
@@ -915,7 +936,12 @@ fn trace(o0: vec3<f32>, d0: vec3<f32>, time: f32, water0: u32) -> vec3<f32> {
         if dot(normal, wo) < 0.02 {
             normal = normalize(normal + wo * (0.02 - dot(normal, wo)));
         }
-        let base = clamp(pattern.base_color * s.color, vec3<f32>(0.0), vec3<f32>(1.0));
+        // Ground and stones at the water's edge are wet: darker and smoother.
+        var wet = 0.0;
+        if m2.w <= 0.0 && m3.w <= 0.0 && !s.curve {
+            wet = wetness(s.position, water);
+        }
+        let base = clamp(pattern.base_color * s.color, vec3<f32>(0.0), vec3<f32>(1.0)) * (1.0 - WET_DARKENING * wet);
         let transmission = clamp(m3.w, 0.0, 1.0);
         if mirror_open {
             mirror_open = false;
@@ -934,7 +960,7 @@ fn trace(o0: vec3<f32>, d0: vec3<f32>, time: f32, water0: u32) -> vec3<f32> {
         }
         bounces++;
         let ior = max(m4.x, 1.0001);
-        let roughness = clamp(pattern.roughness, 0.02, 1.0);
+        let roughness = clamp(pattern.roughness * (1.0 - WET_SMOOTHING * wet), 0.02, 1.0);
         let coat_roughness = clamp(m4.z, 0.02, 1.0);
         let scatter = max3(m3.xyz);
         var bsdf: Bsdf;

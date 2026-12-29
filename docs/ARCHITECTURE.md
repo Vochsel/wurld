@@ -597,6 +597,8 @@ All of it is library code in `wurld_cli` (`shoot`, `studio`, `thumbs`, `film`); 
 
 ### GPU path tracing (`wurld_gpu::pt`)
 
+The GPU takes the same number of samples in every pixel: `adaptive` has no effect there, and the CLI says so. A picture that changes on one device must change on the other; the tests in `crates/wurld-gpu/tests/pt.rs` compare them feature by feature.
+
 The same integrator as a WGSL compute shader, for `wurld render`, `film`, `make` and the browser. The CPU renderer is the reference; the GPU one is a port of it, function for function (`shaders/pt/*.wgsl`: `common`, `accel`, `shade`, `media`, `trace`), fed by the CPU renderer's own scene.
 
 - **`wurld_render::pack::Packed`** runs the CPU's `prepare` (the same BVHs, baking, lights, sky table, cloud grids) and flattens the result into 32-bit words in quads (`vec4<u32>`): BVH nodes (2 quads), triangles (1), vertices (1: position and an octahedral normal), velocities, instances (8, nested to 8 levels), curves and spheres (3), lights, waters, volumes, the sky and cloud tables. `Slot` names the globals the shader reads; `shader.rs` writes the same names into the WGSL. `wurld_render::tiles` and `pack` are additions: the CPU pictures did not change.

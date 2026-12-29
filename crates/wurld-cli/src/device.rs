@@ -106,7 +106,12 @@ pub fn render(device: Device, scene: &Scene, settings: &RenderSettings) -> Resul
             pollster::block_on(wurld_gpu::pt::render_frame(tracer, scene, settings)).map_err(|e| e.to_string())
         });
         match traced {
-            Ok(Ok((frame, stats))) => return Ok((frame, stats, Device::Gpu)),
+            Ok(Ok((frame, stats))) => {
+                if settings.adaptive > 1 {
+                    eprintln!("the GPU takes the same samples everywhere: `adaptive` has no effect there");
+                }
+                return Ok((frame, stats, Device::Gpu));
+            }
             Ok(Err(reason)) | Err(reason) if device == Device::Gpu => return Err(reason),
             Ok(Err(reason)) => eprintln!("the GPU cannot render this ({reason}); using the CPU"),
             Err(_) => {}

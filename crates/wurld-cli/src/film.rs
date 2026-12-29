@@ -29,7 +29,7 @@ use wurld_render::{History, RenderSettings};
 /// Bump when the renderer's pictures change, so old takes are not reused.
 const RENDER_VERSION: u64 = 6;
 /// Mixed into the key of takes made on the GPU; raise it when `wurld_gpu::pt` changes its pictures.
-const GPU_VERSION: u64 = 0x6770_7501;
+const GPU_VERSION: u64 = 0x6770_7502;
 
 /// The grades of a film: a default and overrides per shot id. Stored as JSON
 /// beside the story (`<story>.look.json`) or given by path.
