@@ -552,7 +552,11 @@ impl Kit {
         let at = |i: usize| {
             let u = i as f32 / steps as f32;
             let a = from + (to - from) * u;
-            let r = if lobes == 0 { r1 } else { r0 + (r1 - r0) * (sin(u * lobes as f32 * std::f32::consts::PI)).abs() };
+            let r = if lobes == 0 {
+                r1
+            } else {
+                r0 + (r1 - r0) * (sin(u * lobes as f32 * std::f32::consts::PI)).abs()
+            };
             v3(centre + Vec2::new(cos(a), sin(a)) * r, y)
         };
         let c = v3(centre, y);

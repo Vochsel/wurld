@@ -456,7 +456,14 @@ fn run_op(venue: &Venue, kit: &mut Kit, fitout: &mut Fitout, kind: &str, op: &Va
                 .map(|c| c.iter().filter_map(Value::as_str).map(str::to_owned).collect())
                 .filter(|c: &Vec<String>| !c.is_empty())
                 .unwrap_or_else(|| vec!["#5d7078".into(), "#3a2a2a".into(), "#a5523c".into(), "#d8cfb8".into()]);
-            rug(kit, Vec2::new(r[0], r[1]), Vec2::new(r[2], r[3]), or(op, "y", 0.03) + y, &colours, or(op, "seed", 1.0) as u32);
+            rug(
+                kit,
+                Vec2::new(r[0], r[1]),
+                Vec2::new(r[2], r[3]),
+                or(op, "y", 0.03) + y,
+                &colours,
+                or(op, "seed", 1.0) as u32,
+            );
             Ok(())
         }
         "level" => {
@@ -1218,15 +1225,42 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
         for i in 0..n {
             let (u, v) = (r(40, i) - 0.5, r(41, i) - 0.5);
             let size = m * (0.012 + 0.02 * r(42, i));
-            kit.blob(run, cx + u * (w - 4.0 * size), cy + v * (h - 4.0 * size), size, size * (0.6 + r(43, i)), r(44, i) * 3.0, out, ink(i as usize + 2));
+            kit.blob(
+                run,
+                cx + u * (w - 4.0 * size),
+                cy + v * (h - 4.0 * size),
+                size,
+                size * (0.6 + r(43, i)),
+                r(44, i) * 3.0,
+                out,
+                ink(i as usize + 2),
+            );
         }
     };
     let bloom = |kit: &mut Kit, u: f32, v: f32, size: f32, petal: &str, heart: &str, o: f32| {
         for k in 0..6 {
             let a = k as f32 / 6.0 * std::f32::consts::TAU + u * 3.0;
-            kit.blob(run, cx + u * w + cos(a) * size * 0.55, cy + v * h + sin(a) * size * 0.55, size * 0.5, size * 0.3, a, o, petal);
+            kit.blob(
+                run,
+                cx + u * w + cos(a) * size * 0.55,
+                cy + v * h + sin(a) * size * 0.55,
+                size * 0.5,
+                size * 0.3,
+                a,
+                o,
+                petal,
+            );
         }
-        kit.blob(run, cx + u * w, cy + v * h, size * 0.3, size * 0.3, 0.0, o + 0.0003, heart);
+        kit.blob(
+            run,
+            cx + u * w,
+            cy + v * h,
+            size * 0.3,
+            size * 0.3,
+            0.0,
+            o + 0.0003,
+            heart,
+        );
     };
     match motif {
         "bird" => {
@@ -1238,7 +1272,16 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
             // The crest: feathers fanned back from the crown.
             for k in 0..6 {
                 let a = 1.35 + k as f32 * 0.3;
-                kit.blob(run, bx + cos(a) * s * 0.7, by + s * 0.95 + sin(a) * s * 0.62, s * 0.42, s * 0.085, a, o, yellow);
+                kit.blob(
+                    run,
+                    bx + cos(a) * s * 0.7,
+                    by + s * 0.95 + sin(a) * s * 0.62,
+                    s * 0.42,
+                    s * 0.085,
+                    a,
+                    o,
+                    yellow,
+                );
             }
             let o = next();
             kit.blob(run, bx - s * 0.12, by - s * 0.25, s * 0.62, s * 1.0, 0.25, o, white);
@@ -1249,7 +1292,15 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
             kit.blob(run, bx + s * 0.24, by + s * 0.8, s * 0.055, s * 0.055, 0.0, o, dark);
             kit.blob(run, bx - s * 0.2, by - s * 0.3, s * 0.3, s * 0.62, 0.3, o, "#d9d6cc");
             let o = next();
-            for (i, (u, v, size)) in [(0.27, 0.24, 0.2), (-0.26, -0.3, 0.17), (0.2, -0.27, 0.19), (0.36, -0.02, 0.12)].into_iter().enumerate() {
+            for (i, (u, v, size)) in [
+                (0.27, 0.24, 0.2),
+                (-0.26, -0.3, 0.17),
+                (0.2, -0.27, 0.19),
+                (0.36, -0.02, 0.12),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 bloom(kit, u, v, m * size, ink(i * 2), yellow, o);
             }
         }
@@ -1260,8 +1311,26 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
             for (side, tilt) in [(-1.0f32, -0.25f32), (1.0, 0.12)] {
                 let (sx, sy) = (cx + side * w * 0.17, cy + h * 0.02);
                 kit.blob(run, sx, sy, m * 0.12, m * 0.34, tilt, o, ink(1));
-                kit.blob(run, sx + sin(tilt) * m * 0.2, sy - cos(tilt) * m * 0.2, m * 0.15, m * 0.17, tilt, o, ink(1));
-                kit.blob(run, sx - sin(tilt) * m * 0.12, sy + cos(tilt) * m * 0.12, m * 0.07, m * 0.14, tilt, o + 0.0003, colours[0]);
+                kit.blob(
+                    run,
+                    sx + sin(tilt) * m * 0.2,
+                    sy - cos(tilt) * m * 0.2,
+                    m * 0.15,
+                    m * 0.17,
+                    tilt,
+                    o,
+                    ink(1),
+                );
+                kit.blob(
+                    run,
+                    sx - sin(tilt) * m * 0.12,
+                    sy + cos(tilt) * m * 0.12,
+                    m * 0.07,
+                    m * 0.14,
+                    tilt,
+                    o + 0.0003,
+                    colours[0],
+                );
             }
         }
         "rays" => {
@@ -1276,7 +1345,16 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
             let o = next();
             kit.blob(run, cx, cy + h * 0.02, m * 0.22, m * 0.22, 0.0, o, ink(2));
             for k in 0..3 {
-                kit.piece(run, cx, cy - h * 0.42 + k as f32 * h * 0.045, w * (0.7 - 0.12 * k as f32), h * 0.022, o, o + 0.0003, ink(1));
+                kit.piece(
+                    run,
+                    cx,
+                    cy - h * 0.42 + k as f32 * h * 0.045,
+                    w * (0.7 - 0.12 * k as f32),
+                    h * 0.022,
+                    o,
+                    o + 0.0003,
+                    ink(1),
+                );
             }
         }
         "glass" => {
@@ -1286,24 +1364,72 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
             kit.piece(run, cx, cy - h * 0.26, w * 0.34, h * 0.5, o, o + 0.0003, ink(1));
             kit.blob(run, cx, cy - h * 0.26, w * 0.17, h * 0.03, 0.0, o, ink(1));
             let o = next();
-            kit.piece(run, cx, cy + h * 0.24, w * 0.36, h * 0.1, o, o + 0.0003, colours.last().copied().unwrap_or("#f1eee4"));
-            kit.blob(run, cx - w * 0.07, cy + h * 0.33, w * 0.12, h * 0.05, 0.0, o, colours.last().copied().unwrap_or("#f1eee4"));
-            kit.blob(run, cx + w * 0.08, cy + h * 0.34, w * 0.1, h * 0.045, 0.0, o, colours.last().copied().unwrap_or("#f1eee4"));
+            kit.piece(
+                run,
+                cx,
+                cy + h * 0.24,
+                w * 0.36,
+                h * 0.1,
+                o,
+                o + 0.0003,
+                colours.last().copied().unwrap_or("#f1eee4"),
+            );
+            kit.blob(
+                run,
+                cx - w * 0.07,
+                cy + h * 0.33,
+                w * 0.12,
+                h * 0.05,
+                0.0,
+                o,
+                colours.last().copied().unwrap_or("#f1eee4"),
+            );
+            kit.blob(
+                run,
+                cx + w * 0.08,
+                cy + h * 0.34,
+                w * 0.1,
+                h * 0.045,
+                0.0,
+                o,
+                colours.last().copied().unwrap_or("#f1eee4"),
+            );
         }
         "words" => {
             let o = next();
             speckle(kit, 24, o);
             let o = next();
-            kit.piece(run, cx - w * 0.2, cy + h * 0.14, w * 0.5, h * 0.26, o, o + 0.0003, "#101215");
+            kit.piece(
+                run,
+                cx - w * 0.2,
+                cy + h * 0.14,
+                w * 0.5,
+                h * 0.26,
+                o,
+                o + 0.0003,
+                "#101215",
+            );
             let o = next();
             // Lettering stood in for by blocks: no words are copied.
             for (row, tone) in [(0.21f32, colours.last().copied().unwrap_or("#f3efe6")), (0.09, ink(1))] {
                 for k in 0..7 {
                     let bw = w * (0.03 + 0.03 * r(60 + k, 1));
-                    kit.piece(run, cx - w * 0.41 + k as f32 * w * 0.062, cy + h * row, bw, h * 0.08, o, o + 0.0003, tone);
+                    kit.piece(
+                        run,
+                        cx - w * 0.41 + k as f32 * w * 0.062,
+                        cy + h * row,
+                        bw,
+                        h * 0.08,
+                        o,
+                        o + 0.0003,
+                        tone,
+                    );
                 }
             }
-            for (i, (u, v, size)) in [(0.3, 0.18, 0.2), (0.22, -0.26, 0.22), (-0.28, -0.27, 0.18)].into_iter().enumerate() {
+            for (i, (u, v, size)) in [(0.3, 0.18, 0.2), (0.22, -0.26, 0.22), (-0.28, -0.27, 0.18)]
+                .into_iter()
+                .enumerate()
+            {
                 bloom(kit, u, v, m * size, ink(i * 2), ink(1), o);
             }
         }
@@ -1315,7 +1441,15 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
             let n = 4 + (r(1, 0) * 3.0) as u32;
             for i in 0..n {
                 let (u, v) = ((r(2, i) - 0.5) * 0.66, (r(3, i) - 0.5) * 0.66);
-                bloom(kit, u, v, m * (0.13 + 0.12 * r(4, i)), ink(i as usize * 2), ink(i as usize * 2 + 1), o + 0.0006 * i as f32);
+                bloom(
+                    kit,
+                    u,
+                    v,
+                    m * (0.13 + 0.12 * r(4, i)),
+                    ink(i as usize * 2),
+                    ink(i as usize * 2 + 1),
+                    o + 0.0006 * i as f32,
+                );
             }
         }
     }
@@ -1324,7 +1458,12 @@ fn painted(kit: &mut Kit, run: &Run, cx: f32, cy: f32, w: f32, h: f32, colours: 
 /// A patterned rug on the floor: a dark border with a pale stripe and a row of diamonds, a field of small diamonds,
 /// a scalloped medallion in the middle and a quarter of one in each corner. `colours` are field, border, accent, pale.
 fn rug(kit: &mut Kit, lo: Vec2, hi: Vec2, y: f32, colours: &[String], seed: u32) {
-    let fin = |i: usize| format!("{}|carpet", colours[i % colours.len()].split('|').next().unwrap_or("#6f7f80"));
+    let fin = |i: usize| {
+        format!(
+            "{}|carpet",
+            colours[i % colours.len()].split('|').next().unwrap_or("#6f7f80")
+        )
+    };
     let (field, border, accent, pale) = (fin(0), fin(1), fin(2), fin(3));
     let (lo, hi) = (lo.min(hi), lo.max(hi));
     let size = hi - lo;
@@ -1333,22 +1472,62 @@ fn rug(kit: &mut Kit, lo: Vec2, hi: Vec2, y: f32, colours: &[String], seed: u32)
     let mm = 0.0007;
     kit.block(lo, hi, y, y + 0.008, &border);
     let (flo, fhi) = (lo + Vec2::splat(b), hi - Vec2::splat(b));
-    kit.level(&[flo - 0.035, Vec2::new(fhi.x + 0.035, flo.y - 0.035), fhi + 0.035, Vec2::new(flo.x - 0.035, fhi.y + 0.035)], y + 0.008 + mm, false, &pale);
-    kit.level(&[flo, Vec2::new(fhi.x, flo.y), fhi, Vec2::new(flo.x, fhi.y)], y + 0.008 + 2.0 * mm, false, &field);
+    kit.level(
+        &[
+            flo - 0.035,
+            Vec2::new(fhi.x + 0.035, flo.y - 0.035),
+            fhi + 0.035,
+            Vec2::new(flo.x - 0.035, fhi.y + 0.035),
+        ],
+        y + 0.008 + mm,
+        false,
+        &pale,
+    );
+    kit.level(
+        &[flo, Vec2::new(fhi.x, flo.y), fhi, Vec2::new(flo.x, fhi.y)],
+        y + 0.008 + 2.0 * mm,
+        false,
+        &field,
+    );
     let diamond = |kit: &mut Kit, c: Vec2, r: Vec2, yy: f32, spec: &str| {
-        kit.level(&[c - Vec2::new(r.x, 0.0), c - Vec2::new(0.0, r.y), c + Vec2::new(r.x, 0.0), c + Vec2::new(0.0, r.y)], yy, false, spec);
+        kit.level(
+            &[
+                c - Vec2::new(r.x, 0.0),
+                c - Vec2::new(0.0, r.y),
+                c + Vec2::new(r.x, 0.0),
+                c + Vec2::new(0.0, r.y),
+            ],
+            yy,
+            false,
+            spec,
+        );
     };
     // Diamonds along the border.
-    for (axis, n) in [(0usize, (size.x / 0.3).round() as usize), (1, (size.y / 0.3).round() as usize)] {
+    for (axis, n) in [
+        (0usize, (size.x / 0.3).round() as usize),
+        (1, (size.y / 0.3).round() as usize),
+    ] {
         for i in 0..n {
             let u = (i as f32 + 0.5) / n as f32;
             for edge in [0.0, 1.0] {
                 let c = if axis == 0 {
-                    Vec2::new(lo.x + size.x * u, if edge == 0.0 { lo.y + b * 0.45 } else { hi.y - b * 0.45 })
+                    Vec2::new(
+                        lo.x + size.x * u,
+                        if edge == 0.0 { lo.y + b * 0.45 } else { hi.y - b * 0.45 },
+                    )
                 } else {
-                    Vec2::new(if edge == 0.0 { lo.x + b * 0.45 } else { hi.x - b * 0.45 }, lo.y + size.y * u)
+                    Vec2::new(
+                        if edge == 0.0 { lo.x + b * 0.45 } else { hi.x - b * 0.45 },
+                        lo.y + size.y * u,
+                    )
                 };
-                diamond(kit, c, Vec2::splat(b * 0.27), y + 0.008 + mm, if i % 2 == 0 { &accent } else { &pale });
+                diamond(
+                    kit,
+                    c,
+                    Vec2::splat(b * 0.27),
+                    y + 0.008 + mm,
+                    if i % 2 == 0 { &accent } else { &pale },
+                );
             }
         }
     }
@@ -1359,7 +1538,9 @@ fn rug(kit: &mut Kit, lo: Vec2, hi: Vec2, y: f32, colours: &[String], seed: u32)
     for i in 0..nx {
         for j in 0..ny {
             let c = flo + Vec2::new((i as f32 + 0.5) / nx as f32, (j as f32 + 0.5) / ny as f32) * (fhi - flo);
-            let corner = [flo, fhi, Vec2::new(flo.x, fhi.y), Vec2::new(fhi.x, flo.y)].iter().any(|k| k.distance(c) < big * 0.62);
+            let corner = [flo, fhi, Vec2::new(flo.x, fhi.y), Vec2::new(fhi.x, flo.y)]
+                .iter()
+                .any(|k| k.distance(c) < big * 0.62);
             if c.distance(centre) < big * 1.04 || corner {
                 continue;
             }
@@ -1370,12 +1551,33 @@ fn rug(kit: &mut Kit, lo: Vec2, hi: Vec2, y: f32, colours: &[String], seed: u32)
     }
     // The medallion, ring inside ring, and a quarter of it in each corner.
     let tau = std::f32::consts::TAU;
-    let rings: [(f32, f32, usize, &str); 6] = [(0.9, 1.0, 16, &border), (0.82, 0.9, 16, &pale), (0.62, 0.8, 12, &accent), (0.5, 0.6, 12, &field), (0.3, 0.46, 8, &pale), (0.12, 0.2, 8, &border)];
+    let rings: [(f32, f32, usize, &str); 6] = [
+        (0.9, 1.0, 16, &border),
+        (0.82, 0.9, 16, &pale),
+        (0.62, 0.8, 12, &accent),
+        (0.5, 0.6, 12, &field),
+        (0.3, 0.46, 8, &pale),
+        (0.12, 0.2, 8, &border),
+    ];
     for (k, (r0, r1, lobes, spec)) in rings.into_iter().enumerate() {
         let yy = y + 0.008 + (4 + k) as f32 * mm;
         kit.rosette(centre, yy, big * r0, big * r1, lobes, 0.0, tau, spec);
-        for (c, from) in [(flo, 0.0), (Vec2::new(fhi.x, flo.y), tau * 0.25), (fhi, tau * 0.5), (Vec2::new(flo.x, fhi.y), tau * 0.75)] {
-            kit.rosette(c, yy, big * 0.6 * r0, big * 0.6 * r1, (lobes / 4).max(2), from, from + tau * 0.25, spec);
+        for (c, from) in [
+            (flo, 0.0),
+            (Vec2::new(fhi.x, flo.y), tau * 0.25),
+            (fhi, tau * 0.5),
+            (Vec2::new(flo.x, fhi.y), tau * 0.75),
+        ] {
+            kit.rosette(
+                c,
+                yy,
+                big * 0.6 * r0,
+                big * 0.6 * r1,
+                (lobes / 4).max(2),
+                from,
+                from + tau * 0.25,
+                spec,
+            );
         }
     }
 }

@@ -739,15 +739,20 @@ fn rounded(ring: &[Vec2; 12]) -> [Vec2; RING] {
         let reach = p1.distance(p2);
         let tangent = |before: Vec2, at: Vec2, after: Vec2| {
             let m = (after - before) * 0.5;
-            let limit = [before.distance(at), at.distance(after)].into_iter().filter(|d| *d > 1e-5).fold(reach, f32::min);
+            let limit = [before.distance(at), at.distance(after)]
+                .into_iter()
+                .filter(|d| *d > 1e-5)
+                .fold(reach, f32::min);
             m.clamp_length_max(limit)
         };
         let (m1, m2) = (tangent(p0, p1, p2), tangent(p1, p2, p3));
         for k in 0..ROUND {
             let u = k as f32 / ROUND as f32;
             let (u2, u3) = (u * u, u * u * u);
-            out[3 + span * ROUND + k] =
-                p1 * (2.0 * u3 - 3.0 * u2 + 1.0) + m1 * (u3 - 2.0 * u2 + u) + p2 * (-2.0 * u3 + 3.0 * u2) + m2 * (u3 - u2);
+            out[3 + span * ROUND + k] = p1 * (2.0 * u3 - 3.0 * u2 + 1.0)
+                + m1 * (u3 - 2.0 * u2 + u)
+                + p2 * (-2.0 * u3 + 3.0 * u2)
+                + m2 * (u3 - u2);
         }
     }
     out[RING - 1] = ring[11];
@@ -820,7 +825,11 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
         let t = inner as f32 / stations as f32;
         let (ring, glazed) = section(t);
         let mut ring = rounded(&ring);
-        let past = if k < CAP { CAP - k } else { k.saturating_sub(CAP + stations) };
+        let past = if k < CAP {
+            CAP - k
+        } else {
+            k.saturating_sub(CAP + stations)
+        };
         let mut z = z_of(t);
         if past > 0 {
             let u = past as f32 / CAP as f32;
@@ -939,7 +948,10 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
             8,
         );
         // A strip of running light under each.
-        kit.ink(if lights > 0.0 { "#ffffff|glow" } else { "#e9edf0|glaze" }, TilePlane::Xy);
+        kit.ink(
+            if lights > 0.0 { "#ffffff|glow" } else { "#e9edf0|glaze" },
+            TilePlane::Xy,
+        );
         kit.mesh.ellipsoid(
             at(1.0, side * 0.66, top_n - 0.245) + Vec3::Z * 0.105,
             Vec3::new(0.2, 0.016, 0.1),
