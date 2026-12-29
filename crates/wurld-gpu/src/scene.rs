@@ -1,6 +1,7 @@
 //! The GPU copy of a [`Scene`]: meshes keyed by the identity of their
 //! geometry, instances grouped by mesh, materials, water, particles and ribbons.
 
+use crate::lod::{Mesh, Spray};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -172,6 +173,10 @@ pub(crate) struct GpuMesh {
     pub centre: Vec3,
     pub radius: f32,
     pub triangles: u32,
+    /// Whether this is a plant that is placed whole.
+    whole: bool,
+    /// Whether its buffers wait until a view wants them: see [`GpuScene::fetch`].
+    later: bool,
     /// Simpler copies for when it is small on screen, each for a smaller size than the last.
     pub levels: Vec<crate::lod::Level>,
     sprites: Vec<LocalSprite>,
@@ -229,7 +234,7 @@ pub(crate) const FADE: f32 = 1.12;
 
 /// The pixels per metre from which an instance is drawn: [`keep`] solved for its place in the
 /// random order.
-fn turn([rank, size]: [f32; 2]) -> f32 {
+pub(crate) fn turn([rank, size]: [f32; 2]) -> f32 {
     let share = rank / FADE;
     if size == 0.0 || share < if size < 0.0 { GROUND } else { CROWN } {
         0.0
@@ -258,6 +263,50 @@ fn thinning(mesh: &GpuMesh, placed: usize, anchor: &[f32; 4], scale: f32) -> f32
     }
 }
 
+/// A plant that is placed whole. Its mesh is only the simpler copies; near the camera a view
+/// draws its wood and lists its leaves, from the geometry itself.
+pub(crate) struct Plant {
+    /// Its geometry in each gust, with the draw of the wood. An instance has the number of its
+    /// pose in the last place of its tint.
+    pub poses: Vec<(Arc<Geometry>, Option<u32>)>,
+    /// The draw of each of its instance prototypes, and that mesh's radius.
+    pub sprays: Vec<(u32, f32)>,
+}
+
+/// The size on screen below which the leaves of a plant start to thin.
+pub(crate) const SPRAY_PIXELS: f32 = 7.0;
+
+impl Plant {
+    pub fn pose(&self, at: &InstanceRaw) -> &(Arc<Geometry>, Option<u32>) {
+        &self.poses[at.tint[3] as usize]
+    }
+
+    /// The instances of its leaves for the plant at `at`: for each the draw, and the radius.
+    pub fn leaves(&self, at: &InstanceRaw) -> impl Iterator<Item = (u32, f32, InstanceRaw)> {
+        let [x, y, z] = at.rows.map(Vec4::from_array);
+        let place = Mat4::from_cols(x, y, z, Vec4::W).transpose();
+        let instances = &self.pose(at).0.instances;
+        let tints = instances.attribs.get::<Vec3>(names::CD);
+        let each = instances.prototype_ids().iter().zip(instances.transforms());
+        let (tint, anchor) = (at.tint, at.anchor);
+        each.enumerate().map(move |(i, (&prototype, transform))| {
+            let (draw, radius) = self.sprays[prototype as usize];
+            let world = place * *transform;
+            let radius = radius * world.x_axis.truncate().length();
+            let t = world.transpose();
+            let own = tints.map_or(Vec3::ONE, |t| t[i]);
+            let raw = InstanceRaw {
+                rows: [t.x_axis.to_array(), t.y_axis.to_array(), t.z_axis.to_array()],
+                tint: [tint[0] * own.x, tint[1] * own.y, tint[2] * own.z, tint[3]],
+                anchor,
+                // Leaves are listed limb by limb, so this thins every limb alike.
+                detail: [reversed(i as u32), 2.0 * radius / SPRAY_PIXELS],
+            };
+            (draw, radius, raw)
+        })
+    }
+}
+
 /// All instances of one mesh.
 pub(crate) struct MeshDraw {
     pub mesh: usize,
@@ -271,6 +320,8 @@ pub(crate) struct MeshDraw {
     pub chunks: Vec<Chunk>,
     /// The chunks that are not part of a larger one.
     pub roots: Vec<u32>,
+    /// What to draw instead where it is too near for its simpler copies: see [`Plant`].
+    pub plant: Option<Plant>,
     /// Hash of the instances.
     hash: u64,
 }
@@ -306,6 +357,8 @@ pub(crate) struct GpuScene {
     material_stride: u32,
     material_data: Vec<u8>,
     material_buffer: wgpu::Buffer,
+    /// Where each material is in the buffer, and whether it is double sided.
+    slots: HashMap<String, (u32, bool)>,
     pub material_bind_group: wgpu::BindGroup,
     pub water: Vec<GpuWater>,
     /// Particles: instance buffers and their counts. Split so none passes [`CHUNK_BYTES`].
@@ -353,6 +406,7 @@ impl GpuScene {
         let material_bind_group = material_bind_group(device, material_layout, &material_buffer);
         Self {
             meshes: HashMap::new(),
+            slots: HashMap::new(),
             generation: 0,
             draws: Vec::new(),
             bounds: Aabb::EMPTY,
@@ -368,6 +422,49 @@ impl GpuScene {
             instance_version: 0,
             stats: UploadStats::default(),
         }
+    }
+
+    /// Uploads what of `draws` has been waiting for a view to want it. Returns whether anything
+    /// had. `keep` says which draws other views still use, for when there is too much.
+    pub fn fetch(
+        &mut self,
+        device: &wgpu::Device,
+        draws: impl Iterator<Item = u32>,
+        keep: impl Fn(u32) -> bool,
+    ) -> bool {
+        let mut any = false;
+        for d in draws {
+            let mesh = self
+                .meshes
+                .get_mut(&self.draws[d as usize].mesh)
+                .expect("a draw's mesh");
+            if mesh.later && mesh.buffers.is_none() {
+                let last_used = mesh.last_used;
+                *mesh = GpuMesh {
+                    later: true,
+                    last_used,
+                    ..upload_mesh(device, &mesh.geometry.clone(), &crate::lod::WOOD)
+                };
+                self.draws[d as usize].parts = draw_parts(&self.slots, mesh);
+                any = true;
+            }
+        }
+        const MOST: usize = 48;
+        if any && self.meshes.values().filter(|m| m.later && m.buffers.is_some()).count() > MOST {
+            for d in 0..self.draws.len() as u32 {
+                let mesh = self
+                    .meshes
+                    .get_mut(&self.draws[d as usize].mesh)
+                    .expect("a draw's mesh");
+                if mesh.later && mesh.buffers.is_some() && !keep(d) {
+                    *mesh = GpuMesh {
+                        last_used: mesh.last_used,
+                        ..wood_for_later(&mesh.geometry.clone())
+                    };
+                }
+            }
+        }
+        any
     }
 
     pub fn mesh(&self, key: usize) -> &GpuMesh {
@@ -390,7 +487,7 @@ impl GpuScene {
 
         // Materials: slot 0 is the default, then the scene's in name order.
         let stride = self.material_stride as usize;
-        let mut slots: HashMap<&str, (u32, bool)> = HashMap::new();
+        self.slots.clear();
         let mut data = vec![0u8; stride * (scene.materials.len() + 1)];
         let default = Material::default();
         let all = std::iter::once(("", &default)).chain(scene.materials.iter().map(|(k, v)| (k.as_str(), &**v)));
@@ -398,7 +495,8 @@ impl GpuScene {
             let bytes = material_uniform(material);
             data[slot * stride..slot * stride + size_of::<MaterialUniform>()]
                 .copy_from_slice(bytemuck::bytes_of(&bytes));
-            slots.insert(name, ((slot * stride) as u32, material.double_sided));
+            self.slots
+                .insert(name.to_string(), ((slot * stride) as u32, material.double_sided));
         }
         stats.materials = scene.materials.len();
         if data != self.material_data {
@@ -422,7 +520,12 @@ impl GpuScene {
         let mut keys = Vec::with_capacity(flat.meshes.len());
         // Meshes that are gone leave before new ones arrive, so that changing from one large
         // scene to another does not hold both.
-        let wanted: std::collections::HashSet<usize> = flat.meshes.iter().map(|g| Arc::as_ptr(g) as usize).collect();
+        let wanted: std::collections::HashSet<usize> = flat
+            .meshes
+            .iter()
+            .map(|g| Arc::as_ptr(g) as usize)
+            .chain(flat.plants.iter().map(|p| plant_key(&p.poses[0].geometry)))
+            .collect();
         let before = self.meshes.len();
         self.meshes.retain(|key, _| wanted.contains(key));
         if self.meshes.len() < before {
@@ -430,16 +533,47 @@ impl GpuScene {
             #[cfg(not(target_arch = "wasm32"))]
             let _ = device.poll(wgpu::PollType::Poll);
         }
-        let mut placed = vec![0u32; flat.meshes.len()];
+        let mut placed = vec![0u32; flat.meshes.len() + flat.plants.len()];
         for instance in &flat.instances {
             placed[instance.mesh as usize] += 1;
         }
-        for (geometry, placed) in flat.meshes.iter().zip(placed) {
+        // The parts of plants are drawn too, though none is placed on its own.
+        let mut sizes: Vec<&[f32]> = vec![&[]; flat.meshes.len()];
+        for plant in &flat.plants {
+            for &spray in &plant.sprays {
+                sizes[spray as usize] = &crate::lod::MESH;
+            }
+            for wood in plant.poses.iter().filter_map(|p| p.wood) {
+                sizes[wood as usize] = &crate::lod::WOOD;
+            }
+        }
+        for ((geometry, placed), mut sizes) in flat.meshes.iter().zip(&placed).zip(sizes) {
             let key = Arc::as_ptr(geometry) as usize;
+            let generation = self.generation;
+            if *placed > 2 {
+                sizes = &crate::lod::MESH;
+            }
+            let later = *placed == 0 && std::ptr::eq(sizes, &crate::lod::WOOD);
+            let mesh = self.meshes.entry(key).or_insert_with(|| {
+                if later {
+                    return wood_for_later(geometry);
+                }
+                stats.meshes_uploaded += 1;
+                upload_mesh(device, geometry, sizes)
+            });
+            if mesh.buffers.is_none() && !later && mesh.later {
+                *mesh = upload_mesh(device, geometry, sizes);
+            }
+            mesh.last_used = generation;
+            keys.push(key);
+        }
+        for plant in &flat.plants {
+            let geometry = &plant.poses[0].geometry;
+            let key = plant_key(geometry);
             let generation = self.generation;
             let mesh = self.meshes.entry(key).or_insert_with(|| {
                 stats.meshes_uploaded += 1;
-                upload_mesh(device, geometry, placed > 2)
+                upload_plant(device, geometry)
             });
             mesh.last_used = generation;
             keys.push(key);
@@ -453,6 +587,8 @@ impl GpuScene {
         order.sort_by_key(|&i| flat.instances[i as usize].mesh);
         let mut old: HashMap<usize, MeshDraw> = self.draws.drain(..).map(|d| (d.mesh, d)).collect();
         let mut draws: Vec<MeshDraw> = Vec::new();
+        let mut draw_of = vec![u32::MAX; keys.len()];
+        let draw_parts = |mesh: &GpuMesh| draw_parts(&self.slots, mesh);
         let mut bounds = Aabb::EMPTY;
         let mut sprites: Vec<SpriteRaw> = Vec::new();
         // Curves over the budget are thinned, every mesh's by the same fraction.
@@ -529,22 +665,10 @@ impl GpuScene {
                 changed = true;
                 stats.instance_buffers_uploaded += 1;
             }
-            let parts = mesh
-                .parts
-                .iter()
-                .map(|part| {
-                    let (material_offset, double_sided) =
-                        slots.get(part.material.as_str()).copied().unwrap_or((0, false));
-                    DrawPart {
-                        indices: part.indices.clone(),
-                        material_offset,
-                        double_sided,
-                    }
-                })
-                .collect();
+            draw_of[mesh_index as usize] = draws.len() as u32;
             draws.push(MeshDraw {
                 mesh: key,
-                parts,
+                parts: draw_parts(mesh),
                 triangles: mesh.triangles,
                 places: raw
                     .iter()
@@ -553,8 +677,51 @@ impl GpuScene {
                 instances: raw,
                 chunks,
                 roots,
+                plant: None,
                 hash,
             });
+        }
+        // Draws for the wood and the leaves of plants, and where to find them.
+        for plant in &flat.plants {
+            let woods = plant.poses.iter().filter_map(|p| p.wood);
+            for index in plant.sprays.iter().copied().chain(woods).map(|i| i as usize) {
+                let mesh = &self.meshes[&keys[index]];
+                if draw_of[index] == u32::MAX && mesh.triangles > 0 {
+                    draw_of[index] = draws.len() as u32;
+                    old.remove(&keys[index]);
+                    draws.push(MeshDraw {
+                        mesh: keys[index],
+                        parts: draw_parts(mesh),
+                        triangles: mesh.triangles,
+                        instances: Vec::new(),
+                        places: Vec::new(),
+                        chunks: Vec::new(),
+                        roots: Vec::new(),
+                        plant: None,
+                        hash: 0,
+                    });
+                }
+            }
+        }
+        for (i, plant) in flat.plants.iter().enumerate() {
+            let draw = draw_of[flat.meshes.len() + i];
+            if draw != u32::MAX {
+                draws[draw as usize].plant = Some(Plant {
+                    poses: plant
+                        .poses
+                        .iter()
+                        .map(|pose| {
+                            let wood = pose.wood.map(|w| draw_of[w as usize]);
+                            (pose.geometry.clone(), wood.filter(|d| *d != u32::MAX))
+                        })
+                        .collect(),
+                    sprays: plant
+                        .sprays
+                        .iter()
+                        .map(|&s| (draw_of[s as usize], self.meshes[&keys[s as usize]].radius))
+                        .collect(),
+                });
+            }
         }
         if changed || !old.is_empty() {
             self.instance_version += 1;
@@ -719,6 +886,7 @@ fn build_chunks(
     };
     // A heavy mesh, such as a whole tree, is a chunk of its own.
     let smallest = match mesh.triangles {
+        _ if mesh.whole => 1,
         2000.. => 1,
         500.. => 8,
         _ => 64,
@@ -798,10 +966,29 @@ fn build_chunks(
     (raw, chunks, roots)
 }
 
-/// `many` makes simpler copies too, for a mesh placed often enough to be worth them.
-fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, many: bool) -> GpuMesh {
+/// The parts of a mesh with their materials found in `slots`.
+fn draw_parts(slots: &HashMap<String, (u32, bool)>, mesh: &GpuMesh) -> Vec<DrawPart> {
+    mesh.parts
+        .iter()
+        .map(|part| {
+            let (material_offset, double_sided) = slots.get(&part.material).copied().unwrap_or((0, false));
+            DrawPart {
+                indices: part.indices.clone(),
+                material_offset,
+                double_sided,
+            }
+        })
+        .collect()
+}
+
+/// The key of a plant that is placed whole, next to that of its geometry's own mesh.
+fn plant_key(geometry: &Arc<Geometry>) -> usize {
+    Arc::as_ptr(geometry) as usize | 1
+}
+
+/// Vertices and indices, with the triangles sorted by material so each material is one draw.
+fn vertices_and_indices(geometry: &Geometry) -> (Vec<Vertex>, Vec<u32>, Vec<Part>) {
     let mesh = geometry.tri_mesh();
-    // Sort triangles by material so each material is one draw.
     let mut order: Vec<u32> = (0..mesh.indices.len() as u32).collect();
     order.sort_by_key(|&t| mesh.tri_material[t as usize]);
     let mut indices: Vec<u32> = Vec::with_capacity(order.len() * 3);
@@ -819,13 +1006,132 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, many: bool) -> G
         indices.extend_from_slice(&mesh.indices[t as usize]);
         parts.last_mut().expect("a part was just pushed").indices.end = indices.len() as u32;
     }
-    let mut vertices: Vec<Vertex> = (0..mesh.positions.len())
+    let vertices = (0..mesh.positions.len())
         .map(|i| Vertex {
             position: mesh.positions[i].to_array(),
             normal: mesh.normals[i].to_array(),
             color: mesh.colors.as_ref().map_or([1.0; 3], |c| c[i].to_array()),
         })
         .collect();
+    (vertices, indices, parts)
+}
+
+fn mesh_buffers(device: &wgpu::Device, vertices: &[Vertex], indices: &[u32]) -> Option<(wgpu::Buffer, wgpu::Buffer)> {
+    (!indices.is_empty()).then(|| {
+        (
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("mesh vertices"),
+                contents: bytemuck::cast_slice(vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("mesh indices"),
+                contents: bytemuck::cast_slice(indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+        )
+    })
+}
+
+/// A mesh whose buffers wait: the wood of a plant is only wanted while the camera is near, and
+/// that of a whole forest is hundreds of megabytes.
+fn wood_for_later(geometry: &Arc<Geometry>) -> GpuMesh {
+    let bounds = Aabb::from_points(geometry.positions());
+    let centre = if bounds.is_empty() { Vec3::ZERO } else { bounds.centre() };
+    GpuMesh {
+        geometry: geometry.clone(),
+        buffers: None,
+        parts: Vec::new(),
+        centre,
+        radius: 0.5 * bounds.size().length(),
+        triangles: geometry.tri_mesh().indices.len() as u32,
+        whole: false,
+        later: true,
+        levels: Vec::new(),
+        sprites: Vec::new(),
+        curve_vertices: 0,
+        last_used: 0,
+    }
+}
+
+/// The simpler copies of a plant that is placed whole: see [`crate::lod::plant`].
+fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
+    let wood = vertices_and_indices(geometry);
+    let sprays: Vec<_> = geometry
+        .instances
+        .prototypes()
+        .iter()
+        .map(|p| vertices_and_indices(p))
+        .collect();
+    let mut materials: Vec<String> = Vec::new();
+    let mut numbered = |parts: &[Part]| -> Vec<(Range<u32>, usize)> {
+        parts
+            .iter()
+            .map(|part| {
+                let known = materials.iter().position(|m| *m == part.material);
+                let number = known.unwrap_or_else(|| {
+                    materials.push(part.material.clone());
+                    materials.len() - 1
+                });
+                (part.indices.clone(), number)
+            })
+            .collect()
+    };
+    let wood_parts = numbered(&wood.2);
+    let sprays: Vec<Spray> = sprays
+        .iter()
+        .map(|spray| {
+            Spray::new(&Mesh {
+                parts: numbered(&spray.2),
+                vertices: &spray.0,
+                indices: &spray.1,
+            })
+        })
+        .collect();
+    let wood = Mesh {
+        vertices: &wood.0,
+        indices: &wood.1,
+        parts: wood_parts,
+    };
+    let instances = &geometry.instances;
+    let tints = instances.attribs.get::<Vec3>(names::CD);
+    let leaves = instances
+        .prototype_ids()
+        .iter()
+        .zip(instances.transforms())
+        .enumerate()
+        .map(|(i, (id, transform))| (*id as usize, *transform, tints.map_or(Vec3::ONE, |t| t[i])));
+    let bounds = geometry.bounds();
+    let centre = if bounds.is_empty() { Vec3::ZERO } else { bounds.centre() };
+    // Not the corner of the box: a crown is round.
+    let radius = bounds.size().max_element() * 0.6;
+    let (vertices, indices, levels) = crate::lod::plant(&wood, &sprays, leaves, materials.len(), radius);
+    GpuMesh {
+        geometry: geometry.clone(),
+        buffers: mesh_buffers(device, &vertices, &indices),
+        parts: materials
+            .into_iter()
+            .map(|material| Part {
+                indices: 0..0,
+                material,
+            })
+            .collect(),
+        centre,
+        radius,
+        triangles: levels.first().map_or(0, |l| l.triangles()),
+        whole: true,
+        later: false,
+        levels,
+        sprites: Vec::new(),
+        curve_vertices: 0,
+        last_used: 0,
+    }
+}
+
+/// `sizes` are the sizes on screen to make simpler copies for, in pixels.
+fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32]) -> GpuMesh {
+    let (mut vertices, mut indices, parts) = vertices_and_indices(geometry);
+    let mesh = geometry.tri_mesh();
     let bounds = Aabb::from_points(&mesh.positions);
     let centre = if bounds.is_empty() { Vec3::ZERO } else { bounds.centre() };
     let radius = mesh
@@ -835,26 +1141,9 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, many: bool) -> G
         .fold(0.0, f32::max)
         .sqrt();
     let triangles = indices.len() as u32 / 3;
-    let levels = if many {
-        let ranges: Vec<Range<u32>> = parts.iter().map(|p| p.indices.clone()).collect();
-        crate::lod::levels(&mut vertices, &mut indices, &ranges, radius)
-    } else {
-        Vec::new()
-    };
-    let buffers = (!indices.is_empty()).then(|| {
-        (
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("mesh vertices"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            }),
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("mesh indices"),
-                contents: bytemuck::cast_slice(&indices),
-                usage: wgpu::BufferUsages::INDEX,
-            }),
-        )
-    });
+    let ranges: Vec<Range<u32>> = parts.iter().map(|p| p.indices.clone()).collect();
+    let levels = crate::lod::levels(&mut vertices, &mut indices, &ranges, radius, sizes);
+    let buffers = mesh_buffers(device, &vertices, &indices);
     let mut curve_vertices = 0;
     let sprites = points_and_curves(geometry, 1.0, |curve| curve_vertices += curve.len() as u64);
     GpuMesh {
@@ -864,6 +1153,8 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, many: bool) -> G
         centre,
         radius,
         triangles,
+        whole: false,
+        later: false,
         levels,
         sprites,
         curve_vertices,

@@ -7,15 +7,52 @@
 //! are kept whole; the ones placed most often share what is left evenly and
 //! are thinned at random. A thinned placement is enlarged so that the mesh
 //! covers the same area in total: half the leaves, each twice the area.
+//!
+//! A plant that a place has several of, with leaves that are plain meshes, is not taken apart:
+//! it is one placement (see [`Plant`]), and its leaves are only listed where it is near.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use wurld_core::{AttribClass, FlatInstance, Geometry, Mat4, Vec3, names};
+use wurld_core::{AttribClass, FlatInstance, Geometry, Mat4, PrimKind, Vec3, names};
+
+/// A tree or a bush placed as a whole. Places have the same tree in several poses of the wind;
+/// they are one plant, and an instance's `id` is the number of its pose.
+#[derive(Clone, Debug)]
+pub struct Plant {
+    pub poses: Vec<Pose>,
+    /// The mesh of each of its instance prototypes.
+    pub sprays: Vec<u32>,
+}
+
+/// A plant as it stands in one gust.
+#[derive(Clone, Debug)]
+pub struct Pose {
+    pub geometry: Arc<Geometry>,
+    /// The mesh of its wood, if it has any.
+    pub wood: Option<u32>,
+}
+
+/// What two poses of one plant have in common: the same leaves on as much wood.
+fn stature(geo: &Geometry) -> u64 {
+    let mut hasher = wurld_core::StableHasher::new();
+    for n in [geo.num_points(), geo.num_prims(), geo.instances.len()] {
+        hasher.bytes(&(n as u64).to_le_bytes());
+    }
+    for prototype in geo.instances.prototypes() {
+        hasher.bytes(&(Arc::as_ptr(prototype) as u64).to_le_bytes());
+    }
+    for id in geo.instances.prototype_ids() {
+        hasher.bytes(&id.to_le_bytes());
+    }
+    hasher.finish()
+}
 
 /// A scene's meshes and where they go, thinned to a budget.
 #[derive(Clone, Debug, Default)]
 pub struct Flat {
     pub meshes: Vec<Arc<Geometry>>,
+    /// Plants placed whole: an instance whose `mesh` is `meshes.len() + n` is plant `n`.
+    pub plants: Vec<Plant>,
     pub instances: Vec<FlatInstance>,
     /// For each instance, the plant it is part of: where the plant stands (xyz) and its
     /// height (w). 0 for what is not part of a plant; the wind moves the rest.
@@ -53,8 +90,77 @@ pub(crate) fn mix(mut x: u32) -> u32 {
     x ^ (x >> 16)
 }
 
+/// A plant is placed whole if a place has at least this many of it, and it at least so many
+/// leaves.
+const PLANT_USES: u64 = 3;
+const PLANT_LEAVES: usize = 32;
+
+/// Whether a geometry is triangles alone: no curves, which are drawn as ribbons, and no
+/// particles.
+fn solid(geo: &Geometry) -> bool {
+    geo.num_points() > 0
+        && geo.num_prims() > 0
+        && !geo.points().has(names::PSCALE)
+        && (0..geo.num_prims()).all(|p| geo.prim_kind(p) == PrimKind::Polygon)
+}
+
+/// How often each mesh is placed on its own, and each plant whole.
+#[derive(Default)]
+struct Count {
+    meshes: HashMap<*const Geometry, u64>,
+    plants: Vec<(Arc<Geometry>, u64)>,
+    whole: HashMap<*const Geometry, Option<usize>>,
+}
+
+impl Count {
+    /// The number of a geometry that can be placed whole.
+    fn plant(&mut self, geo: &Arc<Geometry>) -> Option<usize> {
+        if let Some(plant) = self.whole.get(&Arc::as_ptr(geo)) {
+            return *plant;
+        }
+        let whole = sways(geo)
+            && geo.instances.len() >= PLANT_LEAVES
+            && (geo.num_points() == 0 || solid(geo))
+            && geo
+                .instances
+                .prototypes()
+                .iter()
+                .all(|p| p.instances.is_empty() && solid(p));
+        let plant = whole.then(|| {
+            self.plants.push((geo.clone(), 0));
+            self.plants.len() - 1
+        });
+        self.whole.insert(Arc::as_ptr(geo), plant);
+        plant
+    }
+
+    fn visit(&mut self, geo: &Arc<Geometry>, uses: u64, split: &HashSet<*const Geometry>) {
+        if !split.contains(&Arc::as_ptr(geo))
+            && let Some(plant) = self.plant(geo)
+        {
+            self.plants[plant].1 = self.plants[plant].1.saturating_add(uses);
+            return;
+        }
+        if geo.num_points() > 0 {
+            let count = self.meshes.entry(Arc::as_ptr(geo)).or_default();
+            *count = count.saturating_add(uses);
+        }
+        let mut each = vec![0u64; geo.instances.prototypes().len()];
+        for id in geo.instances.prototype_ids() {
+            each[*id as usize] += 1;
+        }
+        for (prototype, n) in geo.instances.prototypes().iter().zip(each) {
+            if n > 0 {
+                self.visit(prototype, uses.saturating_mul(n), split);
+            }
+        }
+    }
+}
+
 struct Walk<'a> {
     index: &'a HashMap<*const Geometry, u32>,
+    /// The mesh and pose numbers of plants placed whole.
+    whole: &'a HashMap<*const Geometry, (u32, i32)>,
     /// Per mesh: placements are kept when their hash is below this.
     keep: &'a [u32],
     /// Per mesh: how much a kept placement grows.
@@ -106,6 +212,16 @@ impl Walk<'_> {
                 let scale = transform.transform_vector3(Vec3::Y).length();
                 anchor = [base.x, base.y, base.z, height * scale];
             }
+        }
+        if let Some(&(mesh, pose)) = self.whole.get(&Arc::as_ptr(geo)) {
+            self.out.push(FlatInstance {
+                mesh,
+                transform,
+                tint,
+                id: pose,
+            });
+            self.anchors.push(anchor);
+            return;
         }
         if geo.num_points() > 0 {
             let mesh = self.index[&Arc::as_ptr(geo)];
@@ -164,7 +280,26 @@ impl Walk<'_> {
 /// same every time for the same scene and budget.
 pub fn flatten(root: &Arc<Geometry>, budget: usize) -> Flat {
     let census = root.census();
-    let counts: Vec<u64> = census.meshes.iter().map(|(_, n)| *n).collect();
+    // Plants that a place has only one or two of are taken apart like everything else.
+    let mut split = HashSet::from([Arc::as_ptr(root)]);
+    let mut count = Count::default();
+    count.visit(root, 1, &split);
+    let mut uses: HashMap<u64, u64> = HashMap::new();
+    for (geo, n) in &count.plants {
+        *uses.entry(stature(geo)).or_default() += n;
+    }
+    let few = count.plants.iter().filter(|(geo, _)| uses[&stature(geo)] < PLANT_USES);
+    let rare: Vec<*const Geometry> = few.map(|(geo, _)| Arc::as_ptr(geo)).collect();
+    if !rare.is_empty() {
+        split.extend(rare);
+        count = Count::default();
+        count.visit(root, 1, &split);
+    }
+    let counts: Vec<u64> = census
+        .meshes
+        .iter()
+        .map(|(mesh, _)| count.meshes.get(&Arc::as_ptr(mesh)).copied().unwrap_or(0))
+        .collect();
     let cap = water_fill(&counts, budget.max(1) as u64);
     let mut index = HashMap::new();
     let mut keep = Vec::with_capacity(counts.len());
@@ -180,9 +315,34 @@ pub fn flatten(root: &Arc<Geometry>, budget: usize) -> Flat {
             growth.push(((1.0 / fraction).sqrt() as f32).min(MAX_GROWTH));
         }
     }
+    let mut plants: Vec<Plant> = Vec::new();
+    let mut whole = HashMap::new();
+    let mut by_stature: HashMap<u64, usize> = HashMap::new();
+    for (geo, _) in &count.plants {
+        let plant = *by_stature.entry(stature(geo)).or_insert_with(|| {
+            plants.push(Plant {
+                poses: Vec::new(),
+                sprays: geo
+                    .instances
+                    .prototypes()
+                    .iter()
+                    .map(|p| index[&Arc::as_ptr(p)])
+                    .collect(),
+            });
+            plants.len() - 1
+        });
+        let poses = &mut plants[plant].poses;
+        whole.insert(Arc::as_ptr(geo), ((counts.len() + plant) as u32, poses.len() as i32));
+        poses.push(Pose {
+            geometry: geo.clone(),
+            wood: (geo.num_points() > 0).then(|| index[&Arc::as_ptr(geo)]),
+        });
+    }
+    let placed = census.meshes.iter().fold(0, |s: u64, (_, c)| s.saturating_add(*c));
     let kept: u64 = counts.iter().map(|c| (*c).min(cap)).sum();
     let mut walk = Walk {
         index: &index,
+        whole: &whole,
         keep: &keep,
         growth: &growth,
         out: Vec::with_capacity(kept as usize + kept as usize / 64 + 16),
@@ -194,9 +354,10 @@ pub fn flatten(root: &Arc<Geometry>, budget: usize) -> Flat {
     walk.visit(root, Mat4::IDENTITY, Vec3::ONE, -1, 0x5eed, 1.0, [0.0; 4]);
     Flat {
         meshes: census.meshes.into_iter().map(|(mesh, _)| mesh).collect(),
+        plants,
         instances: walk.out,
         anchors: walk.anchors,
-        placed: counts.iter().fold(0, |s, c| s.saturating_add(*c)),
+        placed,
     }
 }
 

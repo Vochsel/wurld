@@ -5,7 +5,7 @@
 //! level of detail, so a wood is a few hundred draw calls however its trees stand.
 
 use crate::lod::Level;
-use crate::scene::{FADE, InstanceRaw, MeshDraw, keep};
+use crate::scene::{FADE, InstanceRaw, MeshDraw, keep, turn};
 use wurld_core::{Mat4, Vec3, Vec4};
 
 /// Instances of one mesh, all with the same detail.
@@ -85,6 +85,7 @@ impl Stock<'_> {
         }
     }
 
+    /// The level for a size on screen. 0 is the mesh itself; of a plant, leaf by leaf.
     fn level(&self, pixels: f32) -> usize {
         self.levels.iter().take_while(|l| l.pixels >= pixels).count()
     }
@@ -101,11 +102,21 @@ struct Seen {
     whole: bool,
 }
 
-/// One instance to draw.
+/// One instance to draw. Its number is that in its draw, or with [`LISTED`] that among the
+/// leaves and wood listed for this view.
 #[derive(Clone, Copy)]
 struct Pick {
     instance: u32,
     pixels: f32,
+}
+
+const LISTED: u32 = 1 << 31;
+
+fn raw_of<'a>(draw: &'a MeshDraw, listed: &'a [InstanceRaw], instance: u32) -> &'a InstanceRaw {
+    match instance & LISTED {
+        0 => &draw.instances[instance as usize],
+        _ => &listed[(instance ^ LISTED) as usize],
+    }
 }
 
 /// What was chosen.
@@ -181,7 +192,25 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 if pixels < gone {
                     return 0.0;
                 }
-                count as f64 * stock.weight(stock.level(pixels * detail)) as f64
+                let level = stock.level(pixels * detail);
+                let Some(plant) = stock.draw.plant.as_ref().filter(|_| level == 0) else {
+                    return count as f64 * stock.weight(level) as f64;
+                };
+                // Leaf by leaf: as if all were as far as the middle, and as large.
+                let (geometry, wood) = &plant.poses[0];
+                let wood = wood.map_or(0, |w| {
+                    let wood = &stocks[w as usize];
+                    wood.weight(wood.level(pixels * detail))
+                });
+                let (spray, radius) = plant.sprays[0];
+                let spray = &stocks[spray as usize];
+                let share = keep(
+                    2.0 * radius / crate::scene::SPRAY_PIXELS,
+                    culling.pixels * detail / distance,
+                );
+                let level = spray.level(size(radius, distance) / share.sqrt() * detail);
+                let leaves = geometry.instances.len() as f64 * share as f64;
+                count as f64 * (wood as f64 + leaves * spray.weight(level) as f64)
             })
             .sum()
     };
@@ -208,12 +237,65 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
     out.triangles = 0;
     out.runs.clear();
     out.instances.clear();
+    // Plants that are too near for a simpler copy: their wood and their leaves, each for the
+    // draw it belongs to.
+    let mut listed: Vec<InstanceRaw> = Vec::new();
+    let mut extra: Vec<Vec<(usize, Pick)>> = Vec::new();
+    extra.resize_with(stocks.len(), Vec::new);
+    let in_view = |at: Vec3, margin: f32| planes.iter().all(|p| p.dot(at.extend(1.0)) > -margin);
+    for s in &seen {
+        let stock = &stocks[s.draw as usize];
+        let Some(plant) = &stock.draw.plant else {
+            continue;
+        };
+        let chunk = &stock.draw.chunks[s.chunk as usize];
+        let pixels = size(chunk.instance_radius, s.near);
+        if stock.level(pixels * detail) > 0 {
+            continue;
+        }
+        for at in &stock.draw.instances[chunk.first as usize..][..chunk.count as usize] {
+            if let Some(wood) = plant.pose(at).1 {
+                let instance = listed.len() as u32 | LISTED;
+                listed.push(InstanceRaw {
+                    detail: [0.0; 2],
+                    ..*at
+                });
+                let level = stocks[wood as usize].level(pixels * detail);
+                extra[wood as usize].push((level, Pick { instance, pixels }));
+            }
+            for (spray, radius, raw) in plant.leaves(at) {
+                let at = Vec3::new(raw.rows[0][3], raw.rows[1][3], raw.rows[2][3]);
+                let distance = at.distance(culling.eye).max(1e-3);
+                let per_metre = culling.pixels * detail / distance;
+                if spray == u32::MAX || per_metre < turn(raw.detail) {
+                    continue;
+                }
+                let pixels = size(radius, distance) / keep(raw.detail[1], per_metre).sqrt();
+                let margin = 5.0 * radius + culling.margin[0] + culling.margin[1] * distance;
+                if pixels < gone || !in_view(at, margin) {
+                    continue;
+                }
+                let instance = listed.len() as u32 | LISTED;
+                listed.push(raw);
+                let level = stocks[spray as usize].level(pixels * detail);
+                extra[spray as usize].push((level, Pick { instance, pixels }));
+            }
+        }
+    }
+
     let mut lists: Vec<Vec<Pick>> = Vec::new();
     let mut picked: Vec<(Run, Vec<Pick>)> = Vec::new();
-    for group in seen.chunk_by(|a, b| a.draw == b.draw) {
-        let d = group[0].draw;
-        let stock = &stocks[d as usize];
+    let mut groups = seen.chunk_by(|a, b| a.draw == b.draw).peekable();
+    for (d, (stock, extra)) in stocks.iter().zip(extra).enumerate() {
+        let d = d as u32;
+        let group = groups.next_if(|g| g[0].draw == d).unwrap_or(&[]);
+        if group.is_empty() && extra.is_empty() {
+            continue;
+        }
         lists.resize_with(lists.len().max(stock.levels.len() + 1), Vec::new);
+        for (level, pick) in extra {
+            lists[level].push(pick);
+        }
         for s in group {
             let chunk = &stock.draw.chunks[s.chunk as usize];
             let radius = chunk.instance_radius;
@@ -229,7 +311,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 0.0 => 1.0,
                 thin => keep(thin, culling.pixels * detail / distance),
             };
-            if chunk.count > 1 && chunk.sphere.w > 0.12 * s.from {
+            if chunk.count > 1 && chunk.sphere.w > 0.12 * s.from && stock.draw.plant.is_none() {
                 // Each by its own distance, as the shader will see it.
                 for (instance, &[x, y, z, turn]) in numbered {
                     let distance = Vec3::new(x, y, z).distance(culling.eye).max(1e-3);
@@ -254,9 +336,14 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 list.extend(kept.map(|(instance, _)| Pick { instance, pixels }));
             }
         }
+        // A plant that is drawn leaf by leaf has been seen to, and has no mesh of its own.
+        let finest = stock.draw.plant.is_some() as usize;
+        if finest > 0 {
+            lists[0].clear();
+        }
         // A few at one level go with the next finer one.
-        for level in (1..=stock.levels.len()).rev() {
-            let finer = (0..level).rev().find(|&l| !lists[l].is_empty());
+        for level in (finest + 1..=stock.levels.len()).rev() {
+            let finer = (finest..level).rev().find(|&l| !lists[l].is_empty());
             if let Some(finer) = finer
                 && lists[level].len() * stock.weight(finer) <= JOIN
             {
@@ -276,14 +363,15 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
         }
     }
     if culling.limit > 0 && out.triangles > culling.limit {
-        out.triangles = bound(stocks, &mut picked, culling.limit);
+        out.triangles = bound(stocks, &listed, &mut picked, culling.limit);
     }
     for (mut run, list) in picked {
-        let from = &stocks[run.draw as usize].draw.instances;
+        let draw = stocks[run.draw as usize].draw;
         run.first = out.instances.len() as u32;
         run.count = list.len() as u32;
         if run.count > 0 {
-            out.instances.extend(list.iter().map(|p| from[p.instance as usize]));
+            out.instances
+                .extend(list.iter().map(|p| *raw_of(draw, &listed, p.instance)));
             out.runs.push(run);
         }
     }
@@ -292,13 +380,13 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
 /// Leaves instances out until there are at most `limit` triangles, and returns how many. Every
 /// kind of thing is thinned, the small on screen the most: a wood keeps its near trees and
 /// loses some of the far ones. The largest thing in view is drawn whatever it weighs.
-fn bound(stocks: &[Stock], picked: &mut [(Run, Vec<Pick>)], limit: usize) -> usize {
+fn bound(stocks: &[Stock], listed: &[InstanceRaw], picked: &mut [(Run, Vec<Pick>)], limit: usize) -> usize {
     // (when it goes, run, place in the run)
     let mut order: Vec<(f32, u32, u32)> = Vec::new();
     for (r, (run, list)) in picked.iter().enumerate() {
-        let from = &stocks[run.draw as usize].draw.instances;
+        let draw = stocks[run.draw as usize].draw;
         order.extend(list.iter().enumerate().map(|(i, pick)| {
-            let rank = from[pick.instance as usize].detail[0];
+            let rank = raw_of(draw, listed, pick.instance).detail[0];
             // The first in the order counts for a little, or one of each kind would always stay.
             ((rank + 1e-3) / pick.pixels.max(1e-3), r as u32, i as u32)
         }));

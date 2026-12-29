@@ -34,6 +34,8 @@ struct VertexOut {
     // Where the point is on screen without jitter (x, y, w), now and in the last frame.
     @location(4) now: vec3<f32>,
     @location(5) before: vec3<f32>,
+    // How much rougher than its material: a card that stands for many leaves has no one glint.
+    @location(6) rougher: f32,
 }
 
 struct Lit {
@@ -59,6 +61,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     // The cofactor matrix keeps normals perpendicular under any scale.
     out.normal = vec3<f32>(dot(cross(r1, r2), in.normal), dot(cross(r2, r0), in.normal), dot(cross(r0, r1), in.normal));
     out.color = in.color * in.tint.rgb;
+    out.rougher = clamp(1.0 - length(in.normal), 0.0, 1.0);
     out.now = (frame.plain_view_proj * vec4<f32>(world, 1.0)).xyw;
     out.before = (frame.prev_view_proj * vec4<f32>(was, 1.0)).xyw;
     // A tree far enough away is drawn as its impostor instead.
@@ -134,7 +137,7 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
         n = -n;
     }
     var base = material.base_color.rgb;
-    var roughness = material.params.x;
+    var roughness = mix(material.params.x, 1.0, in.rougher);
     if material.pattern_i.x != 0u {
         var p = in.object;
         if material.pattern_b.z > 0.5 {

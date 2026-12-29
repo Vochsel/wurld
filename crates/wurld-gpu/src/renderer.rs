@@ -9,6 +9,7 @@ use crate::scene::{
 use crate::sky::SkyDome;
 use crate::{GpuError, GpuSettings, PassTimes, Quality, RenderStats, Wind};
 use bytemuck::{Pod, Zeroable};
+use std::collections::HashSet;
 use wgpu::util::DeviceExt;
 use wurld_core::math::{cos, pow, sin, tan};
 use wurld_core::{Camera, Image, LightKind, Mat4, Pattern, Scene, Vec3, Vec4};
@@ -152,17 +153,35 @@ impl View {
         }
     }
 
-    fn cull(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, culling: Culling) {
+    /// Chooses anew. `others` are the draws that other views have in them.
+    fn cull(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &mut GpuScene,
+        culling: Culling,
+        others: &HashSet<u32>,
+    ) {
         self.key = Some((culling, scene.instance_version));
-        let stocks: Vec<Stock> = scene
-            .draws
-            .iter()
-            .map(|draw| Stock {
-                draw,
-                levels: &scene.mesh(draw.mesh).levels,
-            })
-            .collect();
-        select(&stocks, &culling, &mut self.chosen);
+        loop {
+            let stocks: Vec<Stock> = scene
+                .draws
+                .iter()
+                .map(|draw| Stock {
+                    draw,
+                    levels: &scene.mesh(draw.mesh).levels,
+                })
+                .collect();
+            select(&stocks, &culling, &mut self.chosen);
+            // Wood seen from near for the first time comes with simpler copies: choose again.
+            let runs = &self.chosen.runs;
+            let mine: HashSet<u32> = runs.iter().map(|r| r.draw).collect();
+            if !scene.fetch(device, runs.iter().map(|r| r.draw), |d| {
+                mine.contains(&d) || others.contains(&d)
+            }) {
+                break;
+            }
+        }
         let bytes: &[u8] = bytemuck::cast_slice(&self.chosen.instances);
         if bytes.is_empty() {
             return;
@@ -2068,8 +2087,17 @@ impl Inner {
             }
             age >= 0.4 && std::mem::replace(&mut spare, false)
         };
+        let others = |views: &[View], except: usize| -> HashSet<u32> {
+            let current = |v: &&View| v.key.is_some_and(|(_, of)| of == version);
+            let others = views.iter().enumerate().filter(|(i, _)| *i != except).map(|(_, v)| v);
+            others
+                .filter(current)
+                .flat_map(|v| v.chosen.runs.iter().map(|r| r.draw))
+                .collect()
+        };
         if renew(&self.views[0], &culling) {
-            self.views[0].cull(&self.device, &self.queue, &self.scene, culling);
+            let others = others(&self.views, 0);
+            self.views[0].cull(&self.device, &self.queue, &mut self.scene, culling, &others);
         }
         // Leaves thin out in the shaders by the detail the view settled for.
         let small = culling.pixels * self.views[0].chosen.detail;
@@ -2087,9 +2115,9 @@ impl Inner {
                 coarsest: 0.1,
                 ..culling
             };
-            let view = &mut self.views[1 + i];
-            if renew(view, &culling) {
-                view.cull(&self.device, &self.queue, &self.scene, culling);
+            if renew(&self.views[1 + i], &culling) {
+                let others = others(&self.views, 1 + i);
+                self.views[1 + i].cull(&self.device, &self.queue, &mut self.scene, culling, &others);
             }
             let shadow = ShadowUniform {
                 view_proj: cascades.matrices[i].to_cols_array_2d(),

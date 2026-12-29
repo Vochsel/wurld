@@ -15,15 +15,23 @@ use crate::scene::Vertex;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
-use wurld_core::Vec3;
 use wurld_core::hash::mix32;
+use wurld_core::{Mat4, Vec3};
 
-/// Each level is for things at most this many pixels across.
-const PIXELS: [f32; 6] = [256.0, 128.0, 64.0, 32.0, 16.0, 8.0];
+/// The sizes on screen, in pixels across, that a mesh gets simpler copies for.
+pub(crate) const MESH: [f32; 6] = [256.0, 128.0, 64.0, 32.0, 16.0, 8.0];
+/// Those of a whole plant. Larger than the first it is drawn leaf by leaf.
+const PLANT: [f32; 6] = [384.0, 192.0, 96.0, 48.0, 24.0, 12.0];
+/// Those of the wood of a plant that is drawn leaf by leaf.
+pub(crate) const WOOD: [f32; 2] = [768.0, 512.0];
 /// Triangles a level aims for, for each pixel of the square round the thing.
 const DENSITY: f32 = 0.12;
+const DENSITY_PLANT: f32 = 0.2;
+/// How much of the area of its leaves a crown keeps: they hide one another many deep, and
+/// smaller leaves look more like leaves.
+const THICK: f32 = 0.5;
 /// A piece shorter than this many pixels is a card.
-const CARD: f32 = 7.0;
+const CARD: f32 = 6.0;
 /// A card grows at most this much at one level, in length and in width.
 const GROWTH: f32 = 3.0;
 
@@ -319,91 +327,119 @@ fn thin(cards: &mut Vec<Card>, budget: usize, pixel: f32) {
     });
 }
 
-/// Appends simpler copies of a mesh to its vertices and indices, and returns where they are.
-/// `parts` are the index ranges of its materials, and `radius` that of the whole mesh.
-pub(crate) fn levels(
-    vertices: &mut Vec<Vertex>,
-    indices: &mut Vec<u32>,
-    parts: &[Range<u32>],
-    radius: f32,
-) -> Vec<Level> {
-    let mut levels: Vec<Level> = Vec::new();
-    let mut last = indices.len() / 3;
-    if last < 24 || radius <= 0.0 {
-        return levels;
-    }
-    let mut triangles: Vec<[u32; 3]> = Vec::new();
-    let mut shapes: Vec<Shape> = Vec::new();
-    let mut cards: Vec<Card> = Vec::new();
-    for (part, range) in parts.iter().enumerate() {
-        let of_part: Vec<[u32; 3]> = indices[range.start as usize..range.end as usize]
-            .as_chunks::<3>()
-            .0
-            .to_vec();
-        let (sorted, ranges) = pieces(vertices, &of_part);
-        let start = triangles.len();
-        triangles.extend(sorted);
-        shapes.extend(ranges.into_iter().map(|r| Shape {
+/// A mesh on its way down through the levels.
+#[derive(Default)]
+struct State {
+    triangles: Vec<[u32; 3]>,
+    shapes: Vec<Shape>,
+    cards: Vec<Card>,
+}
+
+impl State {
+    /// Adds the pieces of a list of triangles.
+    fn add(&mut self, vertices: &[Vertex], indices: &[u32], part: usize) {
+        let (sorted, ranges) = pieces(vertices, indices.as_chunks::<3>().0);
+        let start = self.triangles.len();
+        self.triangles.extend(sorted);
+        self.shapes.extend(ranges.into_iter().map(|r| Shape {
             part,
             triangles: start + r.start..start + r.end,
         }));
     }
-    let original = vertices.len();
-    for pixels in PIXELS {
-        let target = (DENSITY * pixels * pixels) as usize;
-        if target * 3 > last * 2 {
-            continue;
-        }
-        let pixel = 2.0 * radius / pixels;
-        let mut kept: Vec<[u32; 3]> = Vec::new();
-        let mut next: Vec<Shape> = Vec::new();
-        for shape in &shapes {
-            let piece = &triangles[shape.triangles.clone()];
-            let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-            for &i in piece.iter().flatten() {
-                let p = v(vertices[i as usize].position);
-                low = low.min(p);
-                high = high.max(p);
-            }
-            let start = kept.len();
-            let before: f32 = piece.iter().map(|t| cross(vertices, t).length() * 0.5).sum();
-            let stays =
-                (high - low).max_element() > CARD * pixel && gather(vertices, piece, pixel, &mut kept) > 0.3 * before;
-            if stays {
-                next.push(Shape {
-                    part: shape.part,
-                    triangles: start..kept.len(),
-                });
-            } else {
-                kept.truncate(start);
-                cards.extend(card(vertices, piece, shape.part));
-            }
-        }
-        triangles = kept;
-        shapes = next;
-        let budget = target.saturating_sub(triangles.len()).max(target / 3) / 2;
-        thin(&mut cards, budget.max(1), pixel);
 
-        let total = triangles.len() + cards.len() * 2;
-        if total * 4 > last * 3 || total == 0 {
-            continue;
-        }
-        last = total;
-        let first = indices.len() as u32;
-        let mut ranges = Vec::with_capacity(parts.len());
-        for part in 0..parts.len() {
-            let start = indices.len() as u32;
-            for shape in shapes.iter().filter(|s| s.part == part) {
-                indices.extend(triangles[shape.triangles.clone()].iter().flatten());
+    /// Simplifies step by step to each of `sizes`, and appends the result where it is worth it.
+    /// `last` is how many triangles there are now.
+    fn levels(
+        mut self,
+        vertices: &mut Vec<Vertex>,
+        indices: &mut Vec<u32>,
+        parts: usize,
+        radius: f32,
+        mut last: usize,
+        (density, sizes): (f32, &[f32]),
+    ) -> Vec<Level> {
+        let mut levels = Vec::new();
+        for &pixels in sizes {
+            let target = (density * pixels * pixels) as usize;
+            if target * 3 > last * 2 {
+                continue;
             }
-            for card in cards.iter().filter(|c| c.part == part) {
+            let pixel = 2.0 * radius / pixels;
+            self.step(vertices, target, pixel);
+            let total = self.triangles.len() + self.cards.len() * 2;
+            if total * 4 > last * 3 || total == 0 {
+                continue;
+            }
+            last = total;
+            levels.push(self.write(vertices, indices, parts, pixels));
+        }
+        levels
+    }
+
+    /// Simplifies to about `target` triangles, for a size on screen of `pixel` metres a pixel.
+    fn step(&mut self, vertices: &mut Vec<Vertex>, target: usize, pixel: f32) {
+        let original = vertices.len();
+        let already = self.cards.len();
+        // Cells of a pixel leave a smooth stone far more triangles than it needs, so where the
+        // shapes alone are over the target the cells grow.
+        let mut cell = pixel;
+        loop {
+            let mut kept: Vec<[u32; 3]> = Vec::new();
+            let mut next: Vec<Shape> = Vec::new();
+            for shape in &self.shapes {
+                let piece = &self.triangles[shape.triangles.clone()];
+                let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+                for &i in piece.iter().flatten() {
+                    let p = v(vertices[i as usize].position);
+                    low = low.min(p);
+                    high = high.max(p);
+                }
+                let start = kept.len();
+                let before: f32 = piece.iter().map(|t| cross(vertices, t).length() * 0.5).sum();
+                let long = (high - low).max_element();
+                let stays =
+                    long > CARD * pixel && gather(vertices, piece, cell.min(long / 2.5), &mut kept) > 0.3 * before;
+                if stays {
+                    next.push(Shape {
+                        part: shape.part,
+                        triangles: start..kept.len(),
+                    });
+                } else {
+                    kept.truncate(start);
+                    self.cards.extend(card(vertices, piece, shape.part));
+                }
+            }
+            cell *= 1.5;
+            if kept.len() <= target || cell > pixel * 8.0 {
+                self.triangles = kept;
+                self.shapes = next;
+                break;
+            }
+            // Again from the start with larger cells.
+            vertices.truncate(original);
+            self.cards.truncate(already);
+        }
+        let budget = target.saturating_sub(self.triangles.len()).max(target / 3) / 2;
+        thin(&mut self.cards, budget.max(1), pixel);
+    }
+
+    fn write(&self, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, parts: usize, pixels: f32) -> Level {
+        let first = indices.len() as u32;
+        let mut ranges = Vec::with_capacity(parts);
+        for part in 0..parts {
+            let start = indices.len() as u32;
+            for shape in self.shapes.iter().filter(|s| s.part == part) {
+                indices.extend(self.triangles[shape.triangles.clone()].iter().flatten());
+            }
+            for card in self.cards.iter().filter(|c| c.part == part) {
                 let base = vertices.len() as u32;
                 let side = card.normal.cross(card.along) * (card.area / card.length.max(1e-9));
                 let half = card.along * (card.length * 0.5);
                 for at in [-half, side, half, -side] {
                     vertices.push(Vertex {
                         position: (card.centre + at).to_array(),
-                        normal: card.normal.to_array(),
+                        // Short normals are rough: see `rougher` in `shaders/mesh.wgsl`.
+                        normal: (card.normal * 0.45).to_array(),
                         color: card.color.to_array(),
                     });
                 }
@@ -412,14 +448,129 @@ pub(crate) fn levels(
             }
             ranges.push(start..indices.len() as u32);
         }
-        levels.push(Level {
+        Level {
             pixels,
             indices: first..indices.len() as u32,
             parts: ranges,
-        });
+        }
     }
+}
+
+/// Appends simpler copies of a mesh to its vertices and indices, one for each of `sizes` that
+/// is worth having, and returns where they are. `parts` are the index ranges of its materials,
+/// and `radius` that of the whole mesh.
+pub(crate) fn levels(
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    parts: &[Range<u32>],
+    radius: f32,
+    sizes: &[f32],
+) -> Vec<Level> {
+    let last = indices.len() / 3;
+    if last < 24 || radius <= 0.0 {
+        return Vec::new();
+    }
+    let original = vertices.len();
+    let mut state = State::default();
+    for (part, range) in parts.iter().enumerate() {
+        state.add(vertices, &indices[range.start as usize..range.end as usize], part);
+    }
+    let levels = state.levels(vertices, indices, parts.len(), radius, last, (DENSITY, sizes));
     drop_unused(vertices, indices, original);
     levels
+}
+
+/// A mesh as triangles sorted by material.
+pub(crate) struct Mesh<'a> {
+    pub vertices: &'a [Vertex],
+    pub indices: &'a [u32],
+    /// The index range of each material, and its number in the plant.
+    pub parts: Vec<(Range<u32>, usize)>,
+}
+
+/// The pieces of a spray as cards, for standing in for all of it.
+pub(crate) struct Spray {
+    cards: Vec<Card>,
+    area: f32,
+    triangles: usize,
+}
+
+impl Spray {
+    pub fn new(mesh: &Mesh) -> Self {
+        let mut cards = Vec::new();
+        for (range, part) in &mesh.parts {
+            let part_indices = &mesh.indices[range.start as usize..range.end as usize];
+            let (sorted, ranges) = pieces(mesh.vertices, part_indices.as_chunks::<3>().0);
+            cards.extend(
+                ranges
+                    .into_iter()
+                    .filter_map(|r| card(mesh.vertices, &sorted[r], *part)),
+            );
+        }
+        Self {
+            area: cards.iter().map(|c| c.area).sum(),
+            triangles: mesh.indices.len() / 3,
+            cards,
+        }
+    }
+}
+
+/// Simpler copies of a whole plant: its wood, and one leaf for each of its sprays, as large as
+/// the spray. Leaves that stand for others keep the way they face, so a crown is as rough and
+/// as deep as it was. `leaves` are the sprays by number with their transforms and tints.
+/// Returns vertices, indices and levels.
+pub(crate) fn plant(
+    wood: &Mesh,
+    sprays: &[Spray],
+    leaves: impl Iterator<Item = (usize, Mat4, Vec3)>,
+    parts: usize,
+    radius: f32,
+) -> (Vec<Vertex>, Vec<u32>, Vec<Level>) {
+    let mut state = State::default();
+    let mut vertices = wood.vertices.to_vec();
+    for (range, part) in &wood.parts {
+        state.add(
+            &vertices,
+            &wood.indices[range.start as usize..range.end as usize],
+            *part,
+        );
+    }
+    let mut last = wood.indices.len() / 3;
+    for (i, (spray, transform, tint)) in leaves.enumerate() {
+        let spray = &sprays[spray];
+        last += spray.triangles;
+        if spray.cards.is_empty() {
+            continue;
+        }
+        let card = spray.cards[mix32(i as u32 ^ 0x51ab) as usize % spray.cards.len()];
+        let along = transform.transform_vector3(card.along);
+        let scale = along.length();
+        let along = along / scale.max(1e-9);
+        // The shape of the leaf, with the area of the spray.
+        let grow = scale * (THICK * spray.area / card.area.max(1e-12)).sqrt();
+        let normal = transform.transform_vector3(card.normal);
+        let normal = (normal - along * normal.dot(along)).normalize_or(along.any_orthonormal_vector());
+        state.cards.push(Card {
+            part: card.part,
+            centre: transform.transform_point3(card.centre),
+            along,
+            normal,
+            length: card.length * grow,
+            area: card.area * grow * grow,
+            color: card.color * tint,
+        });
+    }
+    let mut indices = Vec::new();
+    let levels = state.levels(
+        &mut vertices,
+        &mut indices,
+        parts,
+        radius,
+        last,
+        (DENSITY_PLANT, &PLANT),
+    );
+    drop_unused(&mut vertices, &mut indices, 0);
+    (vertices, indices, levels)
 }
 
 /// Removes the vertices after `original` that no triangle uses: those of shapes that went on
