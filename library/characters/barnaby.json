@@ -1,0 +1,108 @@
+{
+  "name": "barnaby",
+  "face": {
+    "skull": [9.2, 8.6, 9.8],
+    "skull_lift": 4.0,
+    "taper": 0.1,
+    "jaw": [8.6, 7.4, 7.6],
+    "jaw_drop": 5.2,
+    "cheek": 3.9,
+    "cheek_out": 5.2,
+    "cheek_drop": 4.0,
+    "chin": 2.6,
+    "chin_drop": 11.0,
+    "eye_radius": 1.95,
+    "eye_spacing": 3.15,
+    "eye_height": 0.4,
+    "upper_lid": 30,
+    "lower_lid": 24,
+    "eye_tilt": -5,
+    "nose_length": 4.1,
+    "nose_width": 1.75,
+    "nose_tip": 2.25,
+    "nose_bridge": 0.9,
+    "nose_droop": 0.3,
+    "mouth_width": 2.6,
+    "mouth_drop": 8.4,
+    "ear": 1.45,
+    "ear_flare": 0.55,
+    "neck": 3.9,
+    "age": 0.75
+  },
+  "complexion": {
+    "base": [0.74, 0.4, 0.27],
+    "flush": [0.72, 0.2, 0.13],
+    "lips": [0.58, 0.22, 0.17],
+    "freckles": 0
+  },
+  "eyes": {
+    "iris": 38,
+    "pupil": 0.4,
+    "color": [0.07, 0.17, 0.3],
+    "inner_color": [0.16, 0.27, 0.36],
+    "veins": 0.6
+  },
+  "hair": {
+    "strands": 38000,
+    "locks": 650,
+    "bald": 1,
+    "sides": 4.6,
+    "nape": 4,
+    "top": 5,
+    "lift": 1.9,
+    "wave": 0.38,
+    "wave_length": 4.5,
+    "mess": 0.9,
+    "clump": 0.7
+  },
+  "hair_pigment": {
+    "melanin": 0.0,
+    "dye": [0.8, 0.78, 0.74]
+  },
+  "brows": {
+    "hairs": 1500,
+    "thickness": 0.75,
+    "height": 0.85,
+    "arch": 0.5,
+    "length": 1.9
+  },
+  "brow_pigment": {
+    "melanin": 0.0,
+    "dye": [0.82, 0.8, 0.77]
+  },
+  "lash_length": 0.4,
+  "pelts": [
+    {
+      "region": "beard",
+      "strands": 42000,
+      "tufts": 1100,
+      "length": 5.2,
+      "radius": 0.0055,
+      "clump": 0.75,
+      "curl": 0.3,
+      "lift": 0.35,
+      "melanin": 0.0,
+      "redness": 0.1,
+      "dye": [0.8, 0.77, 0.72]
+    },
+    {
+      "region": "moustache",
+      "strands": 16000,
+      "tufts": 260,
+      "length": 5.4,
+      "radius": 0.006,
+      "clump": 0.7,
+      "curl": 0.16,
+      "lift": 0.55,
+      "melanin": 0.0,
+      "redness": 0.1,
+      "dye": [0.8, 0.77, 0.72]
+    }
+  ],
+  "build": [1.35, 1.12, 1.45],
+  "sweater": {
+    "color": [0.02, 0.036, 0.085],
+    "accent": [0.55, 0.5, 0.42],
+    "pattern": "plain"
+  }
+}

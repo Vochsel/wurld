@@ -18,6 +18,8 @@ use wurld_core::{Geometry, Vec3};
 #[serde(default, deny_unknown_fields)]
 pub struct HairStyle {
     pub strands: usize,
+    /// Points along each strand. Tight curls need more.
+    pub points: usize,
     /// Number of locks.
     pub locks: usize,
     /// Length on top, over the forehead, at the sides and at the nape.
@@ -27,6 +29,16 @@ pub struct HairStyle {
     pub nape: f32,
     /// Which way the fringe is swept: 1 to the character's left, -1 to the right.
     pub sweep: f32,
+    /// Combs the front back over the head, 0 to 1.
+    pub back: f32,
+    /// Stands the hair straight out, as an afro does, 0 to 1.
+    pub stand: f32,
+    /// Raises the hairline over the forehead, in centimetres.
+    pub hairline: f32,
+    /// Clears the top of the head, 0 to 1.
+    pub bald: f32,
+    /// Radius of a bun that all the hair is drawn up into. 0 is none.
+    pub bun: f32,
     /// How far the hair stands off the head.
     pub lift: f32,
     /// Size and tightness of the waves.
@@ -45,12 +57,18 @@ impl Default for HairStyle {
     fn default() -> Self {
         Self {
             strands: 90_000,
+            points: 15,
             locks: 1500,
             top: 10.5,
             fringe: 7.5,
             sides: 7.5,
             nape: 5.0,
             sweep: 1.0,
+            back: 0.0,
+            stand: 0.0,
+            hairline: 0.0,
+            bald: 0.0,
+            bun: 0.0,
             lift: 1.5,
             wave: 0.30,
             wave_length: 7.0,
@@ -112,24 +130,8 @@ impl Strands {
     }
 }
 
-/// How much hair grows at a point of the scalp, 0 to 1.
-pub fn hairline(p: Vec3) -> f32 {
-    let wobble = 0.35 * perlin3(p * 0.9, 41);
-    // High over the forehead, down in front of the ears, low at the nape.
-    let front = 7.3 - 0.018 * p.x * p.x;
-    let nape = -6.5;
-    let sideburn = -1.2;
-    let a = smoothstep(4.6, 2.2, p.z);
-    let b = smoothstep(-2.0, -4.5, p.z);
-    let line = (front + (sideburn - front) * a) * (1.0 - b) + nape * b;
-    // Leave the ears clear.
-    let ear = (p - Vec3::new(p.x.signum() * 9.0, -1.2, -1.4)) / Vec3::new(4.0, 3.6, 2.6);
-    let clear = smoothstep(0.75, 1.0, ear.length());
-    smoothstep(-0.25, 0.45, p.y + wobble - line) * clear
-}
-
 /// Roots spread evenly over the triangles of a mesh, where `density` allows.
-fn roots(skin: &Geometry, count: usize, seed: u32, density: impl Fn(Vec3) -> f32) -> Vec<Vec3> {
+pub(crate) fn roots(skin: &Geometry, count: usize, seed: u32, density: impl Fn(Vec3) -> f32) -> Vec<Vec3> {
     let tri = skin.tri_mesh();
     let mut total = 0.0f64;
     let cumulative: Vec<f64> = tri
@@ -158,9 +160,35 @@ fn roots(skin: &Geometry, count: usize, seed: u32, density: impl Fn(Vec3) -> f32
         .collect()
 }
 
-const HAIR_POINTS: usize = 15;
-
 impl HairStyle {
+    /// How much hair grows at a point of the scalp, 0 to 1.
+    fn density(&self, head: &Head, p: Vec3) -> f32 {
+        let wobble = 0.35 * perlin3(p * 0.9, 41);
+        // High over the forehead, down in front of the ears, low at the nape.
+        let front = head.shape.skull_lift + 3.1 + self.hairline - 0.018 * p.x * p.x;
+        let (nape, sideburn) = (-6.5, -1.2);
+        let a = smoothstep(4.6, 2.2, p.z);
+        let b = smoothstep(-2.0, -4.5, p.z);
+        let line = (front + (sideburn - front) * a) * (1.0 - b) + nape * b;
+        // Leave the ears clear.
+        let ear = (p - Vec3::new(p.x.signum() * head.side, -1.2, -1.4))
+            / (Vec3::new(4.0, 3.6, 2.6) * head.shape.ear.max(0.5));
+        let clear = smoothstep(0.75, 1.0, ear.length());
+        let crown = smoothstep(
+            head.shape.skull_lift + 1.5,
+            head.shape.skull_lift - 0.5,
+            p.y + wobble * 2.0,
+        );
+        smoothstep(-0.25, 0.45, p.y + wobble - line) * clear * (1.0 - self.bald * (1.0 - crown))
+    }
+
+    /// Where a bun sits: on the crown, towards the back.
+    fn bun_at(&self, head: &Head) -> Vec3 {
+        let s = &head.shape;
+        let d = Vec3::new(0.0, 0.80, -0.60);
+        Vec3::new(0.0, s.skull_lift, -1.3) + d * s.skull + d * self.bun * 0.62
+    }
+
     fn length_at(&self, p: Vec3) -> f32 {
         let front = smoothstep(1.5, 6.0, p.z) * smoothstep(5.0, 8.0, p.y);
         let side = smoothstep(5.5, 1.0, p.y);
@@ -171,12 +199,17 @@ impl HairStyle {
     }
 
     /// Grows one guide from the scalp.
-    fn guide(&self, head: &Head, root: Vec3, id: u32) -> [Vec3; HAIR_POINTS] {
+    fn guide(&self, head: &Head, root: Vec3, id: u32) -> Vec<Vec3> {
         let r = |k: u32| rand01(self.seed * 97 + k, id);
         let sd = |p: Vec3| head.scalp(p);
         let crown = Vec3::new(-1.6 * self.sweep, 13.0, -3.6);
         let length = self.length_at(root) * (0.78 + 0.44 * r(0));
-        let step = length / (HAIR_POINTS - 1) as f32;
+        let length = if self.bun > 0.0 {
+            (self.bun_at(head) - root).length() * 1.22
+        } else {
+            length
+        };
+        let step = length / (self.points - 1) as f32;
         let normal = gradient(&sd, root, 0.1).normalize_or(Vec3::Y);
         let away = root - crown;
         // Away from the crown with a slight swirl; the front goes forwards and sideways.
@@ -185,14 +218,23 @@ impl HairStyle {
         comb = comb
             .normalize_or(Vec3::Z)
             .lerp(Vec3::new(0.95 * self.sweep, -0.10, 0.62), front * 0.72);
+        comb = comb.lerp(
+            Vec3::new(root.x * 0.05, 0.75, -0.75),
+            self.back * smoothstep(-3.0, 2.0, root.z),
+        );
+        let bun = self.bun_at(head);
+        if self.bun > 0.0 {
+            comb = (bun - root).normalize_or(Vec3::Y);
+        }
         comb += (Vec3::new(r(1), r(2), r(3)) - 0.5) * 1.3 * self.mess;
         let flat = |v: Vec3, n: Vec3| (v - n * v.dot(n)).normalize_or(v);
+        let up = (root - Vec3::new(0.0, head.shape.skull_lift - 3.0, -1.3)).normalize_or(Vec3::Y);
         let mut dir = (flat(comb, normal) + normal * (0.55 + 0.5 * self.lift * r(4))).normalize();
         let layer = 0.25 + self.lift * (0.25 + 0.75 * r(5)) * smoothstep(-6.0, 6.0, root.y);
         let mut p = root - normal * 0.05;
-        let mut out = [p; HAIR_POINTS];
+        let mut out = vec![p; self.points];
         for (i, slot) in out.iter_mut().enumerate().skip(1) {
-            let t = i as f32 / (HAIR_POINTS - 1) as f32;
+            let t = i as f32 / (self.points - 1) as f32;
             p += dir * step;
             let n = gradient(&sd, p, 0.1).normalize_or(Vec3::Y);
             let keep = layer * smoothstep(0.0, 0.35, t) * (1.0 - 0.35 * t);
@@ -205,17 +247,26 @@ impl HairStyle {
                 perlin3(root * 0.35 + Vec3::Y * t * 1.6, 52),
                 perlin3(root * 0.35 + Vec3::Y * t * 1.6, 53),
             );
-            let goal = flat(comb, n) * 0.55 + Vec3::NEG_Y * (0.30 + 0.85 * t) + bend * 0.9 * self.mess;
-            dir = (dir + goal * 0.42).normalize();
+            if self.bun > 0.0 {
+                comb = (bun - p).normalize_or(Vec3::Y);
+                dir = flat(comb, n * smoothstep(0.75, 0.2, t));
+                if p.distance(bun) < self.bun * 0.6 {
+                    dir *= 0.05;
+                }
+            } else {
+                let falling = flat(comb, n) * 0.55 + Vec3::NEG_Y * (0.30 + 0.85 * t) * (1.0 - 0.7 * self.back);
+                let goal = falling.lerp(up * 1.6, self.stand) + bend * 0.9 * self.mess;
+                dir = (dir + goal * 0.42).normalize();
+            }
             *slot = p;
         }
         // Waves: a slow helix that opens towards the tip.
         let phase = r(6) * std::f32::consts::TAU;
         let turn = std::f32::consts::TAU / (self.wave_length * (0.8 + 0.4 * r(7)));
         let hand = if r(8) < 0.5 { -1.0 } else { 1.0 };
-        let straight = out;
-        for i in 1..HAIR_POINTS {
-            let t = i as f32 / (HAIR_POINTS - 1) as f32;
+        let straight = out.clone();
+        for i in 1..self.points {
+            let t = i as f32 / (self.points - 1) as f32;
             let along = (straight[i] - straight[i - 1]).normalize_or(Vec3::Y);
             let u = along.cross(Vec3::new(0.3, 0.2, 0.93)).normalize_or(Vec3::X);
             let v = along.cross(u);
@@ -228,9 +279,9 @@ impl HairStyle {
 
     /// Grows the whole head of hair on a skin mesh in head space.
     pub fn grow(&self, head: &Head, skin: &Geometry) -> Strands {
-        let guide_roots = roots(skin, self.locks, self.seed * 1000, hairline);
+        let guide_roots = roots(skin, self.locks, self.seed * 1000, |p| self.density(head, p));
         let guides = par_map(guide_roots.len(), |i| self.guide(head, guide_roots[i], i as u32));
-        let child_roots = roots(skin, self.strands, self.seed * 1000 + 50, hairline);
+        let child_roots = roots(skin, self.strands, self.seed * 1000 + 50, |p| self.density(head, p));
         let strands = par_map(child_roots.len(), |i| {
             let r = |k: u32| rand01(self.seed * 31 + 7 + k, i as u32);
             let root = child_roots[i];
@@ -245,11 +296,11 @@ impl HairStyle {
             let stray = pow(r(3), 14.0);
             let clump = self.clump * (0.75 + 0.35 * r(4)) * (1.0 - 0.8 * stray);
             let cut = 0.80 + 0.20 * r(5);
-            let mut out = [Vec3::ZERO; HAIR_POINTS];
+            let mut out = vec![Vec3::ZERO; self.points];
             for (k, slot) in out.iter_mut().enumerate() {
-                let t = k as f32 / (HAIR_POINTS - 1) as f32;
-                let at = t * cut * (HAIR_POINTS - 1) as f32;
-                let j = (at as usize).min(HAIR_POINTS - 2);
+                let t = k as f32 / (self.points - 1) as f32;
+                let at = t * cut * (self.points - 1) as f32;
+                let j = (at as usize).min(self.points - 2);
                 let spine = guide[j].lerp(guide[j + 1], at - j as f32);
                 let hold = 1.0 - clump * pow(t, 0.75);
                 let own = Vec3::new(rand01(61, i as u32), rand01(62, i as u32), rand01(63, i as u32)) * 40.0;
@@ -261,11 +312,31 @@ impl HairStyle {
             }
             (out, self.radius * (0.75 + 0.5 * r(6)))
         });
+        let bun = par_map(if self.bun > 0.0 { self.strands / 5 } else { 0 }, |i| {
+            // Strands wound round a ball, mostly the same way.
+            let r = |k: u32| rand01(self.seed * 53 + 80 + k, i as u32);
+            let centre = self.bun_at(head);
+            let lock = (r(0) * 26.0).floor();
+            let q = |k: u32| rand01(self.seed * 53 + 90 + k, lock as u32) - 0.5;
+            let axis = Vec3::new(1.1 * q(0), 0.80 + 0.6 * q(1), -0.6 + 1.1 * q(2)).normalize();
+            let (u, v) = axis.any_orthonormal_pair();
+            let tilt = 1.5 * q(3) + 0.32 * (r(1) - 0.5);
+            let size = self.bun * (0.93 + 0.10 * r(2) + 0.10 * q(4) - 0.5 * (r(1) - 0.5) * (r(1) - 0.5));
+            let (start, sweep) = (std::f32::consts::TAU * r(3), 2.4);
+            let line = (0..self.points)
+                .map(|k| {
+                    let a = start + sweep * k as f32 / (self.points - 1) as f32;
+                    let ring = (u * cos(a) + v * sin(a)) * (1.0 - 0.5 * tilt * tilt).max(0.2) + axis * tilt;
+                    centre + ring.normalize() * size
+                })
+                .collect::<Vec<_>>();
+            (line, self.radius * (0.75 + 0.5 * r(6)))
+        });
         let mut all = Strands {
-            per_strand: HAIR_POINTS,
+            per_strand: self.points,
             ..Default::default()
         };
-        for (points, radius) in strands {
+        for (points, radius) in strands.into_iter().chain(bun) {
             all.points.extend(points);
             all.radius.push(radius);
         }

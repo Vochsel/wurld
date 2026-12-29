@@ -20,6 +20,9 @@ pub struct Sweater {
     pub color: Vec3,
     /// Colour of the pattern round the yoke.
     pub accent: Vec3,
+    pub pattern: KnitPattern,
+    /// Height of the rolled neck, 0 (low) to 1.
+    pub collar: f32,
     /// Stitches round the body.
     pub stitches: usize,
     /// Loose fibres standing off the yarn.
@@ -31,10 +34,22 @@ impl Default for Sweater {
         Self {
             color: Vec3::new(0.022, 0.125, 0.150),
             accent: Vec3::new(0.68, 0.55, 0.37),
+            pattern: KnitPattern::Stars,
+            collar: 1.0,
             stitches: 120,
             fuzz: 90_000,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnitPattern {
+    /// A band of eight-pointed stars round the yoke.
+    #[default]
+    Stars,
+    Stripes,
+    Plain,
 }
 
 /// A grid of points and normals; columns run round, rows run along.
@@ -71,6 +86,13 @@ fn torso(p: Vec3) -> f32 {
     let shoulder = cone(m, Vec3::new(0.0, -17.6, -3.2), Vec3::new(9.2, -20.4, -3.2), 3.4, 3.5);
     let folds = 0.28 * perlin3(Vec3::new(p.x * 0.16, p.y * 0.30, p.z * 0.16), 71);
     smin(chest, shoulder, 5.0) + folds
+}
+
+/// Distance to the clothed upper body with its arms and collar.
+pub(crate) fn body(p: Vec3) -> f32 {
+    let m = Vec3::new(p.x.abs(), p.y, p.z);
+    let neck = cone(p, Vec3::new(0.0, -15.0, -2.8), Vec3::new(0.0, -18.0, -3.0), 3.95, 4.2);
+    torso(p).min(sleeve(m)).min(neck)
 }
 
 const SHOULDER: Vec3 = Vec3::new(9.6, -20.6, -3.1);
@@ -162,7 +184,8 @@ impl Sweater {
         let profile = |t: f32| {
             let over = smoothstep(0.30, 0.62, t);
             let turn = over * std::f32::consts::PI;
-            let up = -15.6 + 3.3 * smoothstep(0.0, 0.42, t) - 3.0 * smoothstep(0.52, 1.0, t);
+            let tall = 0.35 + 0.65 * self.collar;
+            let up = -15.6 + 3.3 * tall * smoothstep(0.0, 0.42, t) - 3.0 * tall * smoothstep(0.52, 1.0, t);
             (
                 4.05 + 0.62 * (1.0 - cos(turn)) + 0.35 * smoothstep(0.7, 1.0, t),
                 up + 0.35 * sin(turn),
@@ -199,6 +222,11 @@ impl Sweater {
 
     /// Colour of the stitch at a column and row of the yoke.
     fn stitch_color(&self, i: usize, j: usize) -> Vec3 {
+        match self.pattern {
+            KnitPattern::Plain => return self.color,
+            KnitPattern::Stripes => return if j / 7 % 2 == 1 { self.accent } else { self.color },
+            KnitPattern::Stars => {}
+        }
         let k = i % 8;
         let d = k.min(8 - k);
         let light = match j {
@@ -241,7 +269,7 @@ impl Sweater {
                     let z = -face * radius * 1.05 * cos(2.0 * TAU * f);
                     let slack = Vec3::new(rand01(501, seed), rand01(502, seed), rand01(503, seed)) - 0.5;
                     path.push(panel.at(x, y, z + radius * 0.6) + slack * 0.030 * sin(TAU * 0.5 * f));
-                    let c = if panel.pattern {
+                    let c = if panel.pattern || self.pattern == KnitPattern::Stripes {
                         self.stitch_color(i, j)
                     } else {
                         self.color
@@ -305,11 +333,7 @@ impl Sweater {
             fuzz_colors.extend([c * 1.25; LOOSE]);
         }
 
-        let body = |p: Vec3| {
-            let m = Vec3::new(p.x.abs(), p.y, p.z);
-            let neck = cone(p, Vec3::new(0.0, -13.6, -2.8), Vec3::new(0.0, -18.0, -3.0), 3.95, 4.2);
-            torso(p).min(sleeve(m)).min(neck) + 0.10
-        };
+        let body = |p: Vec3| body(p) + 0.10;
         let mut lining = mesh(
             &body,
             Aabb::new(Vec3::new(-20.0, -46.0, -14.0), Vec3::new(20.0, -13.0, 8.0)),

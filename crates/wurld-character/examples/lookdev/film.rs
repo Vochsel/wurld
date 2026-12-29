@@ -10,21 +10,32 @@ pub fn run(out: &str, get: &dyn Fn(&str, f32) -> f32) {
     let who = Character::build(&CharacterSpec::default(), get("-d", 0.11));
     let h = get("-h", 540.0) as usize;
     let w = h * 16 / 9;
-    let (first, last, step) = (get("-from", 0.0) as u32, get("-to", 0.0) as u32, get("-step", 1.0) as usize);
+    let (first, last, step) = (
+        get("-from", 0.0) as u32,
+        get("-to", 0.0) as u32,
+        get("-step", 1.0) as usize,
+    );
     for f in (first..=last).step_by(step) {
         let path = format!("{out}.{f:04}.ppm");
-        if std::path::Path::new(&path).exists() { continue; }
+        if std::path::Path::new(&path).exists() {
+            continue;
+        }
         let clock = std::time::Instant::now();
         let t = f as f32 / FPS;
         // Half the frame's time with the shutter open.
-        let (a, b) = (who.pose(&acting.pose(&who, t)), who.pose(&acting.pose(&who, t + 0.5 / FPS)));
+        let (a, b) = (
+            who.pose(&acting.pose(&who, t)),
+            who.pose(&acting.pose(&who, t + 0.5 / FPS)),
+        );
         let stage = stage(&a, Some(&b));
         // A slow push in, with the lantern's glow growing as it rises.
         let ease = wurld_core::math::smoothstep(0.0, 6.0, t);
         let view = View {
             from: Vec3::new(20.0 - 8.0 * ease, -1.0, 120.0 - 16.0 * ease),
             to: Vec3::new(1.5 - 1.5 * ease, -4.4 + 1.2 * ease, 0.0),
-            fov: 20.0, lens: 1.2, focus: 112.0 - 16.0 * ease,
+            fov: 20.0,
+            lens: 1.2,
+            focus: 112.0 - 16.0 * ease,
         };
         let mut look = shots::evening();
         let glow = wurld_core::math::smoothstep(1.3, 3.4, t);

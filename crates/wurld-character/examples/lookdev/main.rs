@@ -27,7 +27,7 @@ pub struct Look {
     pub lights: Vec<Rect>,
     pub env: fn(Vec3) -> Vec3,
     /// What the camera sees behind the character.
-    pub backdrop: fn(Vec3) -> Vec3,
+    pub backdrop: Box<dyn Fn(Vec3) -> Vec3 + Sync>,
     pub exposure: f32,
 }
 
@@ -327,11 +327,11 @@ impl Tracer<'_> {
             depth += 1;
             if let Some(f) = m.fibre.as_ref().filter(|_| x.tangent.is_some()) {
                 if first {
-                    albedo = m.base_color;
+                    albedo = m.base_color * x.color;
                     normal = x.n;
                     first = false;
                 }
-                let shade = FibreShade::new(f, x.tangent.unwrap(), x.n, wo);
+                let shade = FibreShade::new(f, x.color, x.tangent.unwrap(), x.n, wo);
                 let inside = x.p - x.n * 2e-4;
                 if let Some((wi, glow, lp)) = self.light(inside, time, r) {
                     let (v, pdf) = shade.eval(wi);
@@ -612,5 +612,19 @@ fn main() {
     let get = |k: &str, d: f32| a.iter().position(|x| x == k).map_or(d, |i| a[i + 1].parse().unwrap());
     let shot = a.get(1).map_or("portrait", |s| s.as_str()).to_owned();
     let out = a.get(2).cloned().unwrap_or("/tmp/look.ppm".into());
-    if shot == "film" { film::run(&out, &get) } else { shots::run(&shot, &out, &get) }
+    if shot == "group" {
+        shots::group(&out, &get)
+    } else if shot == "cast" {
+        let names: Vec<&str> = a
+            .iter()
+            .skip_while(|x| *x != "-who")
+            .skip(1)
+            .map(|s| s.as_str())
+            .collect();
+        shots::cast(&out, &names, &get)
+    } else if shot == "film" {
+        film::run(&out, &get)
+    } else {
+        shots::run(&shot, &out, &get)
+    }
 }

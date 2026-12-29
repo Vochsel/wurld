@@ -110,10 +110,20 @@ fn absorption(f: &Fibre) -> Vec3 {
     Vec3::new(0.419, 0.697, 1.37) * (amount * (1.0 - f.redness)) + Vec3::new(0.187, 0.4, 1.05) * (amount * f.redness)
 }
 
+/// Absorption that makes a mass of fibres look `color`, by the paper's fit.
+fn dye(color: Vec3, bn: f32) -> Vec3 {
+    let k =
+        5.969 - 0.215 * bn + 2.532 * bn * bn - 10.73 * bn * bn * bn + 5.574 * sqr(bn * bn) + 0.245 * sqr(bn * bn) * bn;
+    let c = color.clamp(Vec3::splat(0.002), Vec3::ONE);
+    let s = Vec3::new(ln(c.x), ln(c.y), ln(c.z)) / k;
+    s * s
+}
+
 impl FibreShade {
+    /// `tint` dyes the fibre on top of its pigment; white leaves it as it is.
     /// `tangent` runs along the fibre, `normal` is the round surface's normal
     /// at the hit, and `wo` points back to the viewer. All are unit length.
-    pub fn new(f: &Fibre, tangent: Vec3, normal: Vec3, wo: Vec3) -> Self {
+    pub fn new(f: &Fibre, tint: Vec3, tangent: Vec3, normal: Vec3, wo: Vec3) -> Self {
         let sin_o = wo.dot(tangent).clamp(-1.0, 1.0);
         let cos_o = safe_sqrt(1.0 - sin_o * sin_o);
         let across = (wo - tangent * sin_o).normalize_or(tangent.any_orthonormal_vector());
@@ -125,7 +135,7 @@ impl FibreShade {
         };
         let cos_t = safe_sqrt(1.0 - sqr(sin_o / IOR));
         let t = {
-            let k = absorption(f) * (2.0 * cos(gamma_t) / cos_t.max(1e-4));
+            let k = (absorption(f) + dye(tint, f.radial_roughness)) * (2.0 * cos(gamma_t) / cos_t.max(1e-4));
             Vec3::new(exp(-k.x), exp(-k.y), exp(-k.z))
         };
         let fr = fresnel(cos_o * safe_sqrt(1.0 - h * h), IOR);
@@ -239,7 +249,7 @@ mod tests {
             // A normal somewhere on the side that faces the viewer.
             let g = (rng.f32() - 0.5) * 3.0;
             let normal = Vec3::new(0.0, cos(g), sin(g));
-            each(&FibreShade::new(&f, Vec3::X, normal, wo), &mut rng);
+            each(&FibreShade::new(&f, Vec3::ONE, Vec3::X, normal, wo), &mut rng);
         }
     }
 

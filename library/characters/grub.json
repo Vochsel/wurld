@@ -1,0 +1,93 @@
+{
+  "name": "grub",
+  "face": {
+    "skull": [7.8, 7.4, 8.8],
+    "skull_lift": 3.2,
+    "taper": 0.34,
+    "jaw": [9.6, 7.8, 8.2],
+    "jaw_drop": 6.4,
+    "cheek": 3.7,
+    "cheek_out": 4.6,
+    "cheek_drop": 4.2,
+    "muzzle": [4.4, 3.4, 4.2],
+    "chin": 3.9,
+    "chin_drop": 12.0,
+    "chin_out": 5.6,
+    "eye_radius": 1.45,
+    "eye_spacing": 2.35,
+    "eye_height": 0.0,
+    "upper_lid": 28,
+    "lower_lid": 22,
+    "eye_tilt": -3,
+    "nose_length": 3.3,
+    "nose_width": 1.5,
+    "nose_tip": 1.45,
+    "nose_bridge": 1.8,
+    "mouth_width": 3.7,
+    "mouth_drop": 8.2,
+    "upper_lip": 0.24,
+    "lower_lip": 0.42,
+    "ear": 0.8,
+    "ear_flare": 0.7,
+    "neck": 5.6,
+    "age": 0.35
+  },
+  "complexion": {
+    "base": [0.72, 0.38, 0.25],
+    "flush": [0.7, 0.2, 0.13],
+    "lips": [0.56, 0.12, 0.085],
+    "freckles": 0.7
+  },
+  "eyes": {
+    "iris": 40,
+    "pupil": 0.42,
+    "color": [0.1, 0.2, 0.24],
+    "inner_color": [0.22, 0.24, 0.16]
+  },
+  "hair": {
+    "strands": 60000,
+    "locks": 1300,
+    "top": 3.4,
+    "fringe": 2.6,
+    "sides": 1.6,
+    "nape": 1.6,
+    "lift": 1.2,
+    "stand": 0.7,
+    "wave": 0.08,
+    "mess": 0.6,
+    "clump": 0.7
+  },
+  "hair_pigment": {
+    "melanin": 0.42,
+    "redness": 0.92
+  },
+  "brows": {
+    "hairs": 1700,
+    "thickness": 0.72,
+    "height": 0.75,
+    "arch": 0.12,
+    "length": 1.1
+  },
+  "lash_length": 0.45,
+  "pelts": [
+    {
+      "region": "beard",
+      "strands": 80000,
+      "tufts": 2300,
+      "length": 1.9,
+      "radius": 0.0055,
+      "clump": 0.62,
+      "curl": 0.14,
+      "lift": 0.4,
+      "melanin": 0.4,
+      "redness": 0.95
+    }
+  ],
+  "build": [1.78, 1.25, 1.75],
+  "sweater": {
+    "color": [0.3, 0.055, 0.02],
+    "accent": [0.62, 0.5, 0.34],
+    "pattern": "stars",
+    "collar": 0.3
+  }
+}
