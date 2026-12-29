@@ -248,9 +248,50 @@ fn feather(out: &mut Soup, base: Vec3, along: Vec3, face: Vec3, b: &Blade, pairs
     }
 }
 
+/// A twiglet: a thin three-sided stem from `base` that lifts a little
+/// towards +Z, the sky side of the spray.
+fn twiglet(out: &mut Soup, base: Vec3, dir: Vec3, length: f32, radius: f32, colour: Vec3) -> Vec3 {
+    let side = dir.cross(Vec3::Z).normalize_or(dir.any_orthonormal_vector());
+    let up = side.cross(dir);
+    let mid = base + dir * (length * 0.5) - Vec3::Z * (length * 0.04);
+    let tip = base + (dir + Vec3::Z * 0.12).normalize() * length;
+    let mut rings = [[0u32; 3]; 2];
+    for (ring, (at, r)) in rings.iter_mut().zip([(base, radius), (mid, radius * 0.72)]) {
+        for (k, slot) in ring.iter_mut().enumerate() {
+            let a = k as f32 / 3.0 * TAU;
+            *slot = out.point(at + (side * cos(a) + up * sin(a)) * r, colour, 0.5);
+        }
+    }
+    let end = out.point(tip, colour * 1.1, 0.7);
+    for k in 0..3 {
+        let j = (k + 1) % 3;
+        out.quad(rings[0][k], rings[0][j], rings[1][j], rings[1][k]);
+        out.tri(rings[1][k], rings[1][j], end);
+    }
+    tip
+}
+
+/// The wood a spray of leaves is built on: its twiglets are added to
+/// `wood` in this colour and thickness.
+pub struct Sprig<'a> {
+    pub wood: &'a mut Soup,
+    pub colour: Vec3,
+    pub radius: f32,
+}
+
 /// The leaves of one length of shoot. `length` is the length of the shoot
 /// they sit on; `lod` 0 is every leaf in full, 3 a few flat blades.
+#[cfg(test)]
 pub fn cluster(leaf: &LeafSpec, length: f32, lod: usize, seed: u64) -> Soup {
+    spray(leaf, length, lod, seed, None)
+}
+
+/// The same, with the twiglets the leaves sit on: a shoot does not carry
+/// its leaves in a line but on short side twigs, gathered towards their
+/// ends, which is what masses a crown into boughs. The leaves are placed
+/// alike with or without `sprig`, so far trees keep the shape and lose only
+/// the wood.
+pub fn spray(leaf: &LeafSpec, length: f32, lod: usize, seed: u64, mut sprig: Option<Sprig>) -> Soup {
     let mut out = Soup::default();
     let mut rng = Rng::new(seed ^ 0x1eaf_5eed);
     let needle = matches!(leaf.kind, LeafKind::Needle | LeafKind::Bristle);
@@ -314,15 +355,42 @@ pub fn cluster(leaf: &LeafSpec, length: f32, lod: usize, seed: u64) -> Soup {
         2 => (0.6, 1.3),
         _ => (0.34, 1.75),
     };
-    let count = ((leaf.per_node as f32 * keep).ceil() as usize).max(1);
+    // The stems of the spray: the shoot itself, then its twiglets, which
+    // lie out to the sides more than above and below.
     let spin = rng.f32() * TAU;
+    let mut stems: Vec<(Vec3, Vec3, f32)> = vec![(Vec3::ZERO, Vec3::Y, length)];
+    for j in 0..leaf.sprigs {
+        let t = 0.2 + 0.75 * (j as f32 + rng.f32()) / leaf.sprigs as f32;
+        let turn = spin * 1.7 + j as f32 * 2.399_963 + rng.range(-0.5, 0.5);
+        let around = (Vec3::X * cos(turn) + Vec3::Z * (0.55 * sin(turn) + 0.15)).normalize();
+        let angle = rng.range(38.0f32, 68.0).to_radians();
+        let dir = (Vec3::Y * cos(angle) + around * sin(angle)).normalize();
+        let reach = length * rng.range(0.55, 1.25);
+        let base = Vec3::Y * (length * t);
+        let tip = match sprig.as_mut() {
+            Some(s) if lod <= 1 => twiglet(s.wood, base, dir, reach, s.radius, s.colour),
+            _ => base + (dir + Vec3::Z * 0.12).normalize() * reach,
+        };
+        stems.push((base, (tip - base).normalize_or(dir), reach));
+    }
+    let count = ((leaf.per_node as f32 * keep * (1.0 + 0.22 * leaf.sprigs as f32)).ceil() as usize).max(1);
     for i in 0..count {
-        let t = 0.2 + 0.8 * (i as f32 + rng.f32() * 0.7) / count as f32;
+        // The shoot keeps a little under its share of the leaves.
+        let (stem_base, stem, stem_length) = stems[if i % (stems.len() + 1) == 0 {
+            0
+        } else {
+            i % stems.len()
+        }];
+        let even = 0.2 + 0.8 * (i as f32 + rng.f32() * 0.7) / count as f32;
+        let tip = 1.0 - 0.55 * rng.f32() * rng.f32();
+        let t = even + (tip - even) * leaf.tufted;
         let turn = spin + i as f32 * 2.399_963 + rng.range(-0.4, 0.4);
-        let out_dir = Vec3::new(cos(turn), 0.0, sin(turn));
+        let across = stem.cross(Vec3::Z).normalize_or(Vec3::X);
+        let lift = across.cross(stem);
+        let out_dir = across * cos(turn) + lift * sin(turn);
         let angle = (leaf.angle + rng.range(-14.0, 14.0)).to_radians();
         // Leaves lie in layered sprays rather than a star about the shoot.
-        let mut dir = Vec3::Y * cos(angle) + Vec3::new(out_dir.x, 0.0, out_dir.z * 0.4) * sin(angle);
+        let mut dir = stem * cos(angle) + (across * cos(turn) + lift * (0.4 * sin(turn))) * sin(angle);
         // Leaves turn to the light or hang, by species.
         dir = (dir + Vec3::Z * (0.25 - 1.5 * leaf.droop)).normalize();
         let up = (Vec3::Z - dir * dir.z).normalize_or(out_dir);
@@ -333,10 +401,12 @@ pub fn cluster(leaf: &LeafSpec, length: f32, lod: usize, seed: u64) -> Soup {
         let tone = rng.range(0.8, 1.2);
         // A few leaves yellow or brown a little.
         let warm = pow(rng.f32(), 6.0) * 0.6;
+        // And no two are quite the same green.
+        let hue = rng.range(-0.5, 0.5) * leaf.vary;
         let colour = Vec3::new(
-            tone * (1.0 + 0.9 * warm),
+            tone * (1.0 + 0.9 * warm) * (1.0 + 0.3 * hue),
             tone * (1.0 + 0.25 * warm),
-            tone * (1.0 - 0.3 * warm),
+            tone * (1.0 - 0.3 * warm) * (1.0 - 0.35 * hue),
         );
         let rows = match (leaf.kind, lod) {
             (LeafKind::Lobed, 0) => 13,
@@ -367,7 +437,7 @@ pub fn cluster(leaf: &LeafSpec, length: f32, lod: usize, seed: u64) -> Soup {
             colour,
             phase: rng.f32() * TAU,
         };
-        let base = Vec3::Y * (length * t);
+        let base = stem_base + stem * (stem_length * t);
         match leaf.kind {
             LeafKind::Palmate if lod < 3 => palmate(&mut out, base, dir, face, &b, [23, 13, 9][lod]),
             LeafKind::Feather => feather(&mut out, base, dir, face, &b, [11, 7, 4, 3][lod.min(3)]),
