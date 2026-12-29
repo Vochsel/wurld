@@ -121,7 +121,8 @@ async function settled(page) {
     await page.waitForTimeout(400)
     const now = await V(page, 'v.snapshot()')
     // Water and cloud keep moving a little: wait for the large change to pass.
-    if (last && difference(last, now) < 1.2) {
+    // A frame drawn in the worker can take a moment to reach the page: black is not settled yet.
+    if (last && difference(last, now) < 1.2 && (contrast(now) > 5 || i > 60)) {
       if (++same >= 2) return now
     } else same = 0
     last = now
@@ -263,7 +264,8 @@ try {
 
   // A flight: play, scrub, pause, take control, rejoin, leave.
   await page.keyboard.press(' ')
-  await page.waitForTimeout(1200)
+  // Software GL draws a frame a second or slower, and a flight advances at most half a second a frame.
+  await page.waitForFunction(() => window.wurldViewer.tour?.time > 0.5, null, { timeout: 30_000 }).catch(() => {})
   let tour = await V(page, '({ phase: v.phase, time: v.tour.time, duration: v.tour.duration })')
   check(tour.phase === 'playing' && tour.time > 0.5 && (await page.locator('#transport').isVisible()), `Space starts the flight (${tour.duration.toFixed(0)} s long)`)
   check((await query(page)).fly === '1', 'the address says a flight is playing')

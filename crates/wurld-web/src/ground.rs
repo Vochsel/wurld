@@ -313,10 +313,10 @@ impl Grid {
         if !covered {
             let centre = (a + b + c) / 3.0;
             let (u, v) = self.cell(centre.x, centre.z);
-            if let Some(index) = self.index(u, v) {
-                if out[index].is_nan() {
-                    out[index] = centre.y;
-                }
+            if let Some(index) = self.index(u, v)
+                && out[index].is_nan()
+            {
+                out[index] = centre.y;
             }
         }
     }
@@ -343,12 +343,11 @@ impl Grid {
             }
             j += 1.0;
         }
-        if !any {
-            if let Some(index) = self.index(u, v) {
-                if out[index] >= 0.0 {
-                    out[index] = out[index].max(value);
-                }
-            }
+        if !any
+            && let Some(index) = self.index(u, v)
+            && out[index] >= 0.0
+        {
+            out[index] = out[index].max(value);
         }
     }
 

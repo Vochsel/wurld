@@ -177,7 +177,8 @@ export function build(ui: HTMLElement, t: Template) {
           <button data-quality="smooth">Smooth</button><button data-quality="auto">Auto</button><button data-quality="high">High</button>
         </div>
         <button id="hide" class="option">Hide controls <small>Tap scene to show</small></button>
-        <a class="option" href="./credits.html" target="_blank" rel="noopener">Sources and credits ${icon('next')}</a>`,
+        <a class="option" href="./credits.html" target="_blank" rel="noopener">Sources and credits ${icon('next')}</a>
+        <a id="about" class="option" href="./">About WURLD ${icon('next')}</a>`,
       )}
       ${panel('chooser', 'Views', '<div class="places" id="views"></div>')}
       <div id="notice" class="glass" role="status" hidden></div>

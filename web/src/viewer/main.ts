@@ -1002,7 +1002,7 @@ async function start() {
         el('distance').textContent = h > 2000 ? Math.round(h / 1000).toLocaleString('en-AU') + ' km' : Math.round(h) + ' m'
       }
       sound.scene?.frame(soundField())
-      if (!revealed && drawn > 0 && (onShow() || t - firstDrawn > 4000)) {
+      if (!revealed && drawn > 0 && (onShow() || performance.now() - firstDrawn > 20000)) {
         revealed = true
         veil.classList.add('gone')
         page.ready = true

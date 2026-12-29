@@ -729,6 +729,7 @@ Tests (`cargo test -p wurld-gpu`) render on any adapter; with no GPU they use Me
 | `setGraph(json)`, `updateGraph(json)`, `graphJson()` | Open a graph; replace it after an edit, keeping overrides and the cache |
 | `setParam(node, name, json)`, `setOverride(name, json)` | Edit one parameter of a node, or of the graph itself; `null` restores the default |
 | `check(frame, seed)` | Validate without cooking |
+| `groundMap(n, min_x, min_z, size_x, size_z)`, `routes(step)`, `subjects()` | For a viewer, from the last cook: the ground as three `n` by `n` grids (height; cover, positive for trees and negative for structures; water level or NaN) behind an 8-number header, over the whole scene or a window; every route sampled as poses; the bounds of every subject. `ground.rs` |
 | `cookOpen(frame, fps, seed, node)` | Cook the output, or any node: summary, type, per-node times, and what the scene holds (bounds, cameras, routes, counts) |
 | `loadStory(json)`, `storyFrame(time)`, `closeStory()` | A story's shots; cook the shot at a time and get its camera, captions and fade |
 | `toJs(json)`, `graphHash(json)`, `scriptMathNames()`, `scriptMath(op, a, b)` | Free functions for scripts: a graph as the script that makes it, a graph's hash, and the `libm` maths the script host installs |
@@ -797,6 +798,37 @@ Keys: `Ctrl+Space` complete, `Ctrl+Z` and `Ctrl+Shift+Z` in the editor, `Ctrl+S`
 URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a story, `?webgl` forces WebGL2, `?inline` runs the engine and scripts on the main thread, `?fresh` ignores the remembered session.
 
 `npm test` runs `web/test/parity.mjs` (see "Scripts") and then `web/test/smoke.mjs`, which drives the built app in headless Chromium with software GL: it waits for `pebble-flat` to open as code, cook and draw, checks the script's graph hash against the native one, moves a slider and edits a number in the code and checks the picture changes each time, checks completions for node names and parameters, checks a wrong parameter, a syntax error, an endless loop and a bad expression are each reported on their line while the viewport keeps its picture, looks at the graph tab and checks it refuses edits, renders a still, plays a story frame, opens a JSON asset as a script that makes the same graph, loads the phone layout, and fails on any console error. Screenshots go to `web/test/out/`. Playwright must be installed already; the script does not install it.
+
+### The viewer (`web/viewer.html`)
+
+A place full screen, to visit and not to edit: the controls of the previous Three.js viewer (`legacy/`) on the realtime renderer. `viewer.html?world=<place id>`; the studio's **View** button opens the place it has open, and the viewer's Places panel links back (`studio.html?open=<id>`) and to the landing page (`./`). Every URL in the site is relative, so it runs from a sub-path such as `/wurld/`. The code is `web/src/viewer/` (`main.ts` the app, `nav.ts` the camera, `ground.ts` walking and picking, `map.ts`, `ui.ts`, `sound.ts`, `globe.ts`, `viewer.css`), plain TypeScript on the same engine worker as the studio.
+
+How it stays cheap: the place is cooked once. The clock and weather are graph parameters (`hour`, `day`, `weather`; the date is the `sky` node's) set with `setOverride` or `setParam`, and the evaluator's cache then recooks only the `scene_*` nodes: about 13 ms for a new hour in Fernwater. Walking, picking, the map and the water sound read `groundMap` grids (256 cells over the place and 640 over its centre), not the meshes. Glides and flights follow the real clock, so a slow frame rate does not slow them.
+
+Parity with the previous viewer:
+
+| Feature | State |
+| --- | --- |
+| Orbit, zoom, pan, pinch and two-finger pan; `WASD`, `QE`, arrows, `Shift` to go faster | Done |
+| Walk (`T`): eye height 1.68 m over the ground and over water, kept out of the ground | Done |
+| Double-click, or click the map, to go there | Done |
+| Named views (the scene's cameras) with smooth moves and number keys; `R` and `Escape` return | Done; a glide, not a dissolve |
+| Flights along the scene's routes: timeline to scrub, pause (`Space`), take control, rejoin | Done; a place with no route gets a "Look around" orbit |
+| Follow a subject | Partly: places with a `subject` (Tiny Walk); moving subjects are recooked live only where a cook takes under 4 s |
+| Clock, date and weather | Done for the parameters a place promotes; the weather choices are the new sky's (no "passing showers") |
+| Map drawn from the scene, with views, routes and where you are | Done |
+| Place chooser; seed and "New landscape" | Done |
+| Share link (`world, view, hour, day, weather, seed, quality, ratio, fstop, still, fly, at, people`) | Done; `fstop` and `people` are kept in the link but nothing reads them yet (no depth of field in realtime, no place with a `people` parameter) |
+| Tap water to ripple and hear it | Partly: a ring drawn by the page and the splash sound; the water itself ripples once the viewport has `addRipple(x, z)` (looked for at start) |
+| Sound: the previous viewer's loops mixed by where you are (water, trees, rain, hour), footsteps; `M` | Done; `scripts/build-media.mjs` makes MP3s from `legacy/sound` at build time (needs ffmpeg; without it the viewer is silent) |
+| `H` hides the interface, `F` full screen, `?` the keys | Done |
+| Touch layout; reduced motion (cuts, no drift) | Done |
+| Quality smooth, auto, high with adaptive resolution | Done by the canvas's size; the viewport's own render scale is used when it has `setRenderScale` |
+| Loading screen with progress; a clear message without WebGPU or WebGL 2 | Done; the bar creeps during a cook, which reports no progress |
+| The Earth as intro and outro | Partly: a lazily loaded globe for places from a survey (Teven, Warren View), simpler than the old one (no atmosphere scattering or night lights) |
+| Golf: holes and tees, following a ball, stroke sounds | Missing: the new library has no course |
+
+Credits and licences of the sounds and Earth pictures are in `web/public/credits.html`, carried over from `legacy/`. `web/test/viewer.mjs` (part of `npm test`) drives the built viewer from a sub-path in headless Chromium, desktop and phone, with one check or more for each row above, and writes pictures to `web/test/out/viewer-*.png`; `--quick` uses the small places only.
 
 ### Known limits
 
