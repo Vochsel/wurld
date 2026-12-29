@@ -46,13 +46,18 @@ fn cloud_density(p: vec3<f32>) -> f32 {
     if coarse <= 0.0 {
         return 0.0;
     }
-    if coarse >= 0.999 {
+    let h = (p.y - frame.clouds.y) / (frame.clouds.z - frame.clouds.y);
+    if coarse >= 0.999 && h >= 0.20 {
         return 1.0;
     }
     // Carve the soft edge of the broad shape into small round puffs.
     let q = p - cloud_shift() + frame.cloud_more.yzw;
     let detail = 0.65 * puff(q / DETAIL_PERIOD) + 0.35 * puff(q / (DETAIL_PERIOD * 0.31) + vec3<f32>(0.37));
-    return clamp((coarse - (1.0 - coarse) * (0.92 - 1.55 * detail)) * 3.5, 0.0, 1.0);
+    let density = clamp((coarse - (1.0 - coarse) * (0.92 - 1.55 * detail)) * 3.5, 0.0, 1.0);
+    // A single coarse step can cross the whole condensation layer. Feather
+    // its underside with the same drifting puffs that shape its silhouette.
+    let base = smoothstep(0.0, 0.13, h + 0.14 * (detail - 0.5));
+    return density * base;
 }
 
 // Optical depth from a point in the layer towards the sun.
@@ -86,16 +91,32 @@ fn phase_hg(c: f32, g: f32) -> f32 {
     return (1.0 - g * g) / (12.566371 * d * sqrt(d));
 }
 
+fn four_orders(ratio: f32) -> vec4<f32> {
+    return vec4<f32>(1.0, ratio, ratio * ratio, ratio * ratio * ratio);
+}
+
+fn phase_orders(c: f32, g: vec4<f32>) -> vec4<f32> {
+    let d = 1.0 + g * g - 2.0 * g * c;
+    return (1.0 - g * g) / (12.566371 * d * sqrt(d));
+}
+
+// Forward scattering gives the silver lining. A smaller lobe sends some
+// sunlight back towards the sun. Both broaden with each order of scattering.
+fn cloud_phase(c: f32, spread: vec4<f32>) -> vec4<f32> {
+    return 0.82 * phase_orders(c, 0.8 * spread) + 0.18 * phase_orders(c, -0.3 * spread);
+}
+
 // What the eye sees of the layer along a ray: its light, and how much shows through.
 fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
     let base = frame.clouds.y;
     let top = frame.clouds.z;
-    if abs(d.y) < 1e-5 {
+    if abs(d.y) < 1e-5 && (o.y <= base || o.y >= top) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    let a = (base - o.y) / d.y;
-    let b = (top - o.y) / d.y;
-    var t0 = max(min(a, b), 0.0);
+    let slope = select(d.y, 1e-5, abs(d.y) < 1e-5);
+    let a = (base - o.y) / slope;
+    let b = (top - o.y) / slope;
+    let t0 = max(min(a, b), 0.0);
     var t1 = max(a, b);
     // Stop where the grid ends.
     let flat = length(d.xz);
@@ -107,10 +128,12 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
     let high = frame.proj.z > 1.5;
     let steps = i32(clamp(ceil((t1 - t0) / select(140.0, 70.0, high)), 8.0, select(28.0, 64.0, high)));
     let step = (t1 - t0) / f32(steps);
-    let cos_sun = dot(d, frame.sun_dir.xyz);
     let sigma = frame.cloud_more.x;
+    let shadow = four_orders(0.42);
+    let shadow_late = shadow * (0.42 * shadow.w);
     var through = 1.0;
-    var sun = 0.0;
+    var early = vec4<f32>(0.0);
+    var late = vec4<f32>(0.0);
     var ambient = 0.0;
     var above = 0.0;
     var far = 0.0;
@@ -123,23 +146,16 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
             continue;
         }
         let stays = exp(-density * sigma * step);
-        // A few "octaves" of single scattering stand for the hundreds of bounces in a cloud.
+        // Accumulate optical transmission for eight orders. The phase and
+        // energy of each order are constant over this ray, so apply them once.
         let depth = cloud_sun_depth(p, high);
-        var energy = 1.0;
-        var shadow = 1.0;
-        var spread = 1.0;
-        var lit = 0.0;
-        for (var k = 0; k < 8; k++) {
-            let phase = 0.82 * phase_hg(cos_sun, 0.8 * spread) + 0.18 * phase_hg(cos_sun, -0.3 * spread);
-            lit += energy * exp(-depth * shadow) * phase;
-            energy *= 0.64;
-            shadow *= 0.42;
-            spread *= 0.5;
-        }
         let h = clamp((p.y - base) / (top - base), 0.0, 1.0);
-        let sky = (0.3 + 0.7 * h) * (0.45 + 0.55 * exp(-depth * 0.06));
+        // The exposed base receives light bounced up from below. Thin
+        // pockets admit more of the sky than the dense core does.
+        let sky = (0.43 + 0.57 * h) * (0.52 + 0.48 * exp(-depth * 0.06)) * (1.2 - 0.2 * density);
         let share = through * (1.0 - stays);
-        sun += share * lit;
+        early += share * exp(-depth * shadow);
+        late += share * exp(-depth * shadow_late);
         ambient += share * sky * (1.0 - 0.6 * h * h);
         above += share * sky * 0.6 * h * h;
         far += share * t;
@@ -153,12 +169,25 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
     if weight <= 0.0 {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
+    let cos_sun = dot(d, frame.sun_dir.xyz);
+    let energy = four_orders(0.64);
+    let spread = four_orders(0.5);
+    let sun = dot(early, energy * cloud_phase(cos_sun, spread))
+            + dot(late, energy * (0.64 * energy.w) * cloud_phase(cos_sun, spread * 0.0625));
+    // The mean over the upper hemisphere from the first two SH bands.
+    let dome = max(frame.sh[0].rgb + 0.75 * frame.sh[1].rgb, vec3<f32>(0.0));
     // The sun's light on a white card is its irradiance over PI.
-    var light = frame.sun_color.rgb * (PI * sun) + frame.sh[0].rgb * ambient + sky_radiance(vec3<f32>(0.0, 1.0, 0.0)) * above;
-    // The air between here and the cloud hazes it like anything else far away.
+    let light = frame.sun_color.rgb * (PI * sun) + dome * ambient + sky_radiance(vec3<f32>(0.0, 1.0, 0.0)) * above;
+    // Blend the distant layer into the horizon before the baked field ends.
     let cover = 1.0 - through;
-    light = apply_fog(light / cover, o + d * (far / weight)) * cover;
-    return vec4<f32>(light, through);
+    let range = far / weight;
+    let opacity = cover * (1.0 - smoothstep(0.22, 0.46, range * flat * frame.cloud_field.z));
+    let colour = apply_fog(light / cover, o + d * range);
+    // The clear-air haze in apply_fog is blue. Under a closed layer,
+    // multiple scattering makes the light reaching that air much greyer.
+    let deck = smoothstep(0.6, 0.95, frame.clouds.x) * (1.0 - smoothstep(base, top, o.y));
+    let grey = vec3<f32>(dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    return vec4<f32>(mix(colour, grey, 0.72 * deck) * opacity, 1.0 - opacity);
 }
 
 // Sunlight in the mist between the eye and what it sees. The fog every surface already
@@ -175,7 +204,8 @@ fn sun_shafts(o: vec3<f32>, d: vec3<f32>, reach: f32, frag: vec2<f32>) -> vec3<f
     let cos_sun = dot(d, frame.sun_dir.xyz);
     // Mist throws light forwards: bright looking into the sun, plain away from it.
     let forwards = 0.55 + 7.0 * phase_hg(cos_sun, 0.72) + 1.2 * phase_hg(cos_sun, 0.2);
-    var sum = 0.0;
+    let eye_density = fog_at_eye();
+    var sunlit = 0.0;
     var before = 0.0;
     for (var i = 0; i < steps; i++) {
         // Steps crowd towards the eye, where the shadows of single trees can be told apart.
@@ -184,14 +214,19 @@ fn sun_shafts(o: vec3<f32>, d: vec3<f32>, reach: f32, frag: vec2<f32>) -> vec3<f
         let t1 = limit * f1 * f1;
         let t = limit * mix(f0 * f0, f1 * f1, jitter);
         let p = o + d * t;
-        let fogged = fog_amount(o + d * t1);
+        let fogged = fog_along(eye_density, t1, d.y * t1);
         let lit = sun_shadow_one(p) * cloud_shadow(p);
-        sum += (fogged - before) * (forwards * lit - 1.0);
+        sunlit += (fogged - before) * lit;
         before = fogged;
+        if before > 0.999 { break; }
     }
-    // Beyond the shadow maps everything is taken to be lit.
-    sum += (fog_amount(o + d * reach) - before) * (forwards - 1.0);
-    return frame.fog_sun.rgb * sum * frame.effects.y;
+    // Beyond the shadow maps the average cloud cover still dims the sun.
+    var total = before;
+    if reach > limit {
+        total = fog_along(eye_density, reach, d.y * reach);
+        sunlit += (total - before) * (1.0 - frame.clouds.x * frame.cloud_field.w);
+    }
+    return frame.fog_sun.rgb * (forwards * sunlit - total) * frame.effects.y;
 }
 
 @fragment
@@ -199,8 +234,10 @@ fn fs_air(in: ScreenOut) -> Air {
     let size = vec2<i32>(textureDimensions(scene_depth));
     let raw = textureLoad(scene_depth, min(vec2<i32>(in.clip.xy) * 2, size - 1), 0);
     let o = frame.camera.xyz;
-    let far = world_at(in.uv, 0.25);
-    let d = normalize(far - o);
+    let ndc = in.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let ray = (frame.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0)).xyz;
+    let metres = length(ray);
+    let d = ray / metres;
     var out: Air;
     out.cloud = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if raw <= 0.0 && frame.cloud_field.w > 0.5 {
@@ -208,7 +245,7 @@ fn fs_air(in: ScreenOut) -> Air {
     }
     var reach = 30000.0;
     if raw > 0.0 {
-        reach = distance(world_at(in.uv, raw), o);
+        reach = view_depth(raw) * metres;
     }
     out.shaft = vec4<f32>(sun_shafts(o, d, reach, in.clip.xy + vec2<f32>(17.0, 5.0)), 1.0);
     return out;

@@ -36,6 +36,8 @@ struct VertexOut {
     @location(5) before: vec3<f32>,
     // How much rougher than its material: a card that stands for many leaves has no one glint.
     @location(6) rougher: f32,
+    @location(7) @interpolate(flat) lod_fade: f32,
+    @location(8) @interpolate(flat) plant_height: f32,
 }
 
 struct Lit {
@@ -47,7 +49,8 @@ struct Lit {
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
     let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
-    let p = vec4<f32>(in.position * detail_scale(in.detail, origin, frame.camera.xyz, frame.wind_time.w), 1.0);
+    let scale = detail_scale(in.detail, origin, frame.camera.xyz, frame.wind_time.w, in.anchor.w);
+    let p = vec4<f32>(in.position * scale, 1.0);
     let rest = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
     let world = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.camera.w);
     let was = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.wind_time.y);
@@ -58,10 +61,14 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
     out.object = in.position;
-    // The cofactor matrix keeps normals perpendicular under any scale.
-    out.normal = vec3<f32>(dot(cross(r1, r2), in.normal), dot(cross(r2, r0), in.normal), dot(cross(r0, r1), in.normal));
+    // The cofactor matrix keeps normals perpendicular even when distant blades
+    // grow wider than they grow tall. The scale can be zero for a faded blade.
+    let normal = in.normal / max(scale, vec3<f32>(0.001));
+    out.normal = vec3<f32>(dot(cross(r1, r2), normal), dot(cross(r2, r0), normal), dot(cross(r0, r1), normal));
     out.color = in.color * in.tint.rgb;
     out.rougher = clamp(1.0 - length(in.normal), 0.0, 1.0);
+    out.lod_fade = tree_fade(in.tint.w, in.anchor, frame.camera.xyz);
+    out.plant_height = abs(in.anchor.w);
     out.now = (frame.plain_view_proj * vec4<f32>(world, 1.0)).xyw;
     out.before = (frame.prev_view_proj * vec4<f32>(was, 1.0)).xyw;
     // A tree far enough away is drawn as its impostor instead.
@@ -69,6 +76,78 @@ fn vs_main(in: VertexIn) -> VertexOut {
         out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     return out;
+}
+
+// A cheap band of zero-mean, non-repeating detail. Use physical space so the
+// same pores, tufts and fissures stay put across camera moves and LOD changes.
+fn grain_band(p: vec2<f32>, span: f32, seed: u32) -> f32 {
+    if span >= 1.0 { return 0.0; }
+    let cell = bitcast<vec2<u32>>(vec2<i32>(floor(p)));
+    let sx = 0x85EBCA6Bu;
+    let sy = 0xC2B2AE35u;
+    let h = cell.x * sx + cell.y * sy + seed;
+    let t = fract(p);
+    let w = t * t * (3.0 - 2.0 * t);
+    let a = mix(unit_f32(mix32(h)), unit_f32(mix32(h + sx)), w.x);
+    let b = mix(unit_f32(mix32(h + sy)), unit_f32(mix32(h + sx + sy)), w.x);
+    return (mix(a, b, w.y) - 0.5) * (1.0 - smooth01(0.28, 1.0, span));
+}
+
+// At grazing angles a pixel covers a much longer strip along the ground than
+// across it. Split that footprint in two instead of blurring both axes equally.
+fn ground_band(p: vec2<f32>, major: vec2<f32>, widths: vec2<f32>, scale: f32, seed: u32) -> f32 {
+    let span = widths * scale;
+    let half_width = max(0.5 * span.x, span.y);
+    if half_width >= 1.0 { return 0.0; }
+    let q = p * scale;
+    let split = smooth01(0.22, 0.6, span.x) * smooth01(0.0, 0.25, span.x - span.y);
+    if split <= 0.0 { return grain_band(q, span.x, seed); }
+    let offset = major * (scale * 0.25 * split);
+    let w = mix(span.x, half_width, split);
+    return 0.5 * (grain_band(q - offset, w, seed) + grain_band(q + offset, w, seed));
+}
+
+fn rotate_grain(p: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(0.8 * p.x + 0.6 * p.y, 0.8 * p.y - 0.6 * p.x);
+}
+
+// Extra relief on coarse matt materials. Returns relative colour and height in
+// metres. These bands share the authored pattern's surface-gradient calculation.
+fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32) -> vec2<f32> {
+    let kind = material.pattern_i.x;
+    let width = sqrt(max(dot(dx, dx), dot(dy, dy)));
+    if kind == 0u && plant_height > 1.0 {
+        // Opaque wood on a plant. Pull the grooves along the stem and give
+        // neighbouring grooves different meanders through a broader field.
+        let q = p.xz + p.y * vec2<f32>(0.09, -0.17);
+        let stain = grain_band(q * 3.8, width * 3.8, 37u);
+        let ridge = grain_band(q * 21.0 + stain * 1.6, width * 21.0, 41u);
+        let furrow = smooth01(0.08, 0.42, ridge);
+        return vec2<f32>(0.52 * stain - 0.4 * furrow, 0.008 * stain - 0.004 * furrow);
+    }
+    if kind == 2u || kind == 7u || (kind == 1u && material.pattern_b.z < 0.5) {
+        let q = p.xy + p.z * vec2<f32>(-0.71, 0.81);
+        let stain = grain_band(q * 4.3, width * 4.3, 13u);
+        let grit = grain_band(q * 51.0, width * 51.0, 17u);
+        let flecks = grain_band(rotate_grain(q) * 131.0, width * 131.0, 19u);
+        return vec2<f32>(0.36 * stain + 0.48 * grit + 0.58 * flecks, 0.008 * stain + 0.003 * grit + 0.0015 * flecks);
+    }
+    if (kind == 1u || kind == 6u) && material.pattern_b.z > 0.5 {
+        // World-space terrain. Rotate bands against one another so the grid is
+        // invisible along long paths and mown stripes. The finest is 14 mm wide.
+        let q = rotate_grain(p.xz);
+        let mottle = grain_band(q * 0.68, width * 0.68, 53u);
+        let x = length(dx.xz);
+        let y = length(dy.xz);
+        let widths = vec2<f32>(max(x, y), min(x, y));
+        let major = select(dx.xz, dy.xz, y > x);
+        let coarse = grain_band(p.xz * 3.7, width * 3.7, 59u);
+        let clump = ground_band(q, rotate_grain(major), widths, 12.0, 61u);
+        let fine = ground_band(p.xz, major, widths, 69.0, 67u);
+        let colour = 0.21 * mottle + 0.19 * coarse + 0.46 * clump + 0.55 * fine;
+        return vec2<f32>(colour, 0.005 * clump + 0.0016 * fine);
+    }
+    return vec2<f32>(0.0);
 }
 
 // How far round a corner light creeps under the surface, per colour. Skin is soft in red.
@@ -81,23 +160,48 @@ fn soft_diffuse(nl: f32, wrap: vec3<f32>) -> vec3<f32> {
     return max((nl + wrap) / (one * one), vec3<f32>(0.0));
 }
 
-// The clear coat and the fuzz of cloth, times the cosine.
-fn layer_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, size: f32) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
+// All the light sources, including the sky, share the same division of energy
+// between the coat, the glossy base and the two sides of a thin sheet.
+struct Surface {
+    albedo: vec3<f32>,
+    through: vec3<f32>,
+    f0: vec3<f32>,
+    specular_scale: vec3<f32>,
+    alpha2: f32,
+    coat_alpha2: f32,
+    under_coat: f32,
+    spread: f32,
+}
+
+fn direct_light(s: Surface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, size2: f32) -> vec3<f32> {
+    let nl = dot(n, l);
+    // A card standing in for a spray of leaves has a spread of orientations.
+    // The mean positive cosine over the sphere is 1/4, for either side.
+    let front = mix(soft_diffuse(nl, softness()), vec3<f32>(0.25), s.spread);
+    let back = mix(max(-nl, 0.0), 0.25, s.spread);
+    var sum = s.albedo * front + s.through * back;
+    if nl <= 0.0 { return sum; }
+    // Project a light's angular radius into half-vector space. Add widths in
+    // quadrature so a disc highlights the surface even under a very narrow lobe.
+    sum += s.specular_scale * ggx_lobe(n, v, l, min(1.0, s.alpha2 + size2), s.f0);
     let layers = material.layers;
     if layers.x > 0.0 {
-        let rough = clamp(layers.y + size * 0.4, 0.03, 1.0);
-        sum += layers.x * ggx_specular(n, v, l, rough, vec3<f32>(0.04));
+        sum += layers.x * ggx_lobe(n, v, l, min(1.0, s.coat_alpha2 + size2), vec3<f32>(0.04));
     }
-    let nl = dot(n, l);
-    if layers.z > 0.0 && nl > 0.0 {
+    if layers.z > 0.0 {
+        // Charlie cloth sheen with the same squared roughness as bsdf::fuzz.
         let nv = max(dot(n, v), 1e-3);
-        let nh = clamp(dot(n, normalize(v + l)), 0.0, 1.0);
-        let inv = 1.0 / clamp(layers.w, 0.1, 1.0);
-        let ndf = (2.0 + inv) * pow(max(1.0 - nh * nh, 0.0), inv * 0.5) / (2.0 * PI);
-        sum += vec3<f32>(layers.z * ndf * nl / (4.0 * (nl + nv - nl * nv)));
+        let nh = clamp(dot(n, v + l) * inverseSqrt(max(dot(v + l, v + l), 1e-10)), 0.0, 1.0);
+        let inv = 1.0 / max(layers.w * layers.w, 0.01);
+        let ndf = (2.0 + inv) * pow(max(1.0 - nh * nh, 0.0), inv * 0.5) * 0.5;
+        sum += vec3<f32>(s.under_coat * layers.z * ndf * nl / (4.0 * (nl + nv - nl * nv)));
     }
     return sum;
+}
+
+fn sun_width2() -> f32 {
+    // sin^2 of half the disc's angular radius.
+    return 0.5 * (1.0 - frame.sun_dir.w);
 }
 
 // How far the point moved on screen since the last frame, and the root of its depth for
@@ -108,22 +212,20 @@ fn motion_of(in: VertexOut) -> vec4<f32> {
 }
 
 // A thin clear shell, such as a cornea, shows only what it reflects.
-fn shell(in: VertexOut, n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec4<f32> {
+fn shell(in: VertexOut, n: vec3<f32>, v: vec3<f32>, a2: f32) -> vec4<f32> {
     let e = (material.params.w - 1.0) / (material.params.w + 1.0);
     let f0 = vec3<f32>(e * e);
-    var color = vec3<f32>(0.0);
+    let opacity = env_brdf(f0, sqrt(sqrt(a2)), clamp(dot(n, v), 0.0, 1.0)).x;
+    var color = sky_radiance(reflect(-v, n)) * opacity;
     for (var i = 0u; i < light_total(); i++) {
         let beam = light_beam(i, in.world);
-        color += beam.power * PI * ggx_specular(n, v, beam.dir, clamp(roughness + beam.size * 0.9, 0.03, 1.0), f0);
+        color += beam.power * ggx_lobe(n, v, beam.dir, min(1.0, a2 + 0.25 * beam.size * beam.size), f0);
     }
-    let sun = max(ggx_specular(n, v, frame.sun_dir.xyz, 0.06, f0), vec3<f32>(0.0));
-    color += frame.sun_color.rgb * sun * PI;
-    let bright = max(color.r, max(color.g, color.b));
-    // Opaque passes can't add light, so the rest of the shell is left out and the eye shows through.
-    if smooth01(0.04, 0.3, bright) <= dither(in.clip.xy) {
-        discard;
+    if dot(n, frame.sun_dir.xyz) > 0.0 {
+        let lit = sun_shadow(in.world, n, in.clip.xy) * cloud_shadow(in.world);
+        color += frame.sun_color.rgb * lit * ggx_lobe(n, v, frame.sun_dir.xyz, min(1.0, a2 + sun_width2()), f0);
     }
-    return vec4<f32>(apply_fog(color, in.world), 1.0);
+    return vec4<f32>(apply_fog_layer(color, in.world, opacity), opacity);
 }
 
 @fragment
@@ -131,31 +233,59 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
     return Lit(shade(in, front), motion_of(in));
 }
 
+@fragment
+fn fs_glass(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
+    let color = shade(in, front);
+    if !front && material.subsurface_color.w < 0.5 { discard; }
+    return Lit(color, vec4<f32>(0.0));
+}
+
 fn shade(in: VertexOut, front: bool) -> vec4<f32> {
-    var n = normalize(in.normal);
-    if !front {
-        n = -n;
-    }
+    let surface = normalize(select(-in.normal, in.normal, front));
+    // Tokuyoshi & Kaplanyan (2021), isotropic projected NDF filtering. Use
+    // the interpolated normal here, before any derivatives used for bump.
+    let nx = dpdx(surface);
+    let ny = dpdy(surface);
+    let variance = min(0.159155 * (dot(nx, nx) + dot(ny, ny)), 0.18);
+    var n = surface;
     var base = material.base_color.rgb;
     var roughness = mix(material.params.x, 1.0, in.rougher);
-    if material.pattern_i.x != 0u {
-        var p = in.object;
-        if material.pattern_b.z > 0.5 {
-            p = in.world;
+    let matt = material.params.x > 0.75 && material.emission.w == 0.0 && material.params.y + material.params.z == 0.0;
+    if material.pattern_i.x != 0u || matt {
+        let p = select(in.object, in.world, material.pattern_b.z > 0.5);
+        let dx = dpdx(p);
+        let dy = dpdy(p);
+        var height = 0.0;
+        if material.pattern_i.x != 0u {
+            let t = pattern_filtered(p, material.pattern_i, material.pattern_a, dx, dy);
+            base = mix(base, material.pattern_color.rgb, t);
+            roughness = mix(roughness, material.pattern_b.y, t);
+            height = material.pattern_b.x * t;
         }
-        let t = pattern_eval(p, material.pattern_i, material.pattern_a);
-        base = mix(base, material.pattern_color.rgb, t);
-        roughness = mix(roughness, material.pattern_b.y, t);
-        let bump = material.pattern_b.x;
-        if bump != 0.0 {
-            let height = bump * t;
+        if matt {
+            let grain = surface_grain(p, dx, dy, in.plant_height) * smooth01(0.75, 0.91, material.params.x);
+            base *= 1.0 + grain.x;
+            roughness -= 0.15 * grain.x;
+            height += grain.y;
+        }
+        if material.pattern_b.x != 0.0 || matt {
             let px = dpdx(in.world);
             let py = dpdy(in.world);
             let r1 = cross(py, n);
             let r2 = cross(n, px);
             let det = dot(px, r1);
             let grad = sign(det) * (dpdx(height) * r1 + dpdy(height) * r2);
-            n = normalize(abs(det) * n - grad);
+            // Bound slopes at discontinuities and preserve n on degenerate faces.
+            let scale = max(max(abs(det), 1e-12), 0.45 * length(grad));
+            n = normalize(scale * n - grad);
+        }
+    }
+    // Complementary samples for two copies of a tree crossing over in screen size.
+    // Do this after the last derivative so all four fragments of a quad take part.
+    if in.lod_fade != 0.0 {
+        let split = dither(in.clip.xy) < abs(in.lod_fade);
+        if split != (in.lod_fade > 0.0) {
+            discard;
         }
     }
     let alpha = material.base_color.a;
@@ -169,8 +299,10 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
         var wet = bank_wetness(in.world);
         if frame.effects.w > 0.0 {
             // Rain lies on what faces up, and gathers in the hollows as puddles.
-            let pool = 0.5 + 0.25 * (sin(in.world.x * 0.9 + 1.3 * sin(in.world.z * 0.7)) + sin(in.world.z * 1.3 + 1.7 * sin(in.world.x * 0.5)));
-            wet = max(wet, frame.effects.w * smooth01(0.2, 0.8, n.y) * mix(0.55, 1.0, smooth01(0.35, 0.75, pool)));
+            let span = view_depth(in.clip.z) / max(frame.proj.y, 1.0);
+            let pool = 0.5 + grain_band(in.world.xz * 0.54, span * 0.54, 73u)
+                + 0.34 * grain_band(rotate_grain(in.world.xz) * 3.1, span * 3.1, 79u);
+            wet = max(wet, frame.effects.w * smooth01(0.2, 0.8, surface.y) * mix(0.55, 1.0, smooth01(0.35, 0.75, pool)));
         }
         base *= 1.0 - 0.5 * wet;
         roughness *= 1.0 - 0.45 * wet;
@@ -178,55 +310,84 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
             roughness = mix(roughness, 0.06, smooth01(0.8, 1.0, wet) * frame.effects.w);
         }
     }
-    roughness = clamp(roughness, 0.03, 1.0);
+    let a2 = min(ggx_alpha2(clamp(roughness, 0.03, 1.0)) + variance, 1.0);
+    roughness = sqrt(sqrt(a2));
     let metallic = material.params.y;
     let transmission = material.params.z;
     let v = normalize(frame.camera.xyz - in.world);
-    let nv = max(dot(n, v), 0.0);
-    // What a thin surface lets through it does not reflect, as in the path tracer.
-    let albedo = base * (1.0 - metallic) * (1.0 - transmission) * (1.0 - material.emission.w);
-    let step = (material.params.w - 1.0) / (material.params.w + 1.0);
-    let f0 = mix(vec3<f32>(step * step), base, metallic);
-    // A surface that bends no light, such as an eyeball under its cornea, has no gloss at all.
-    let gloss = min(max(f0.r, max(f0.g, f0.b)) * 50.0, 1.0);
     if material.scatter.w > 0.5 {
-        return shell(in, n, v, roughness);
+        return shell(in, n, v, a2);
     }
+    let nv = clamp(dot(n, v), 0.0, 1.0);
+    let eta = (material.params.w - 1.0) / (material.params.w + 1.0);
+    let f0 = mix(vec3<f32>(eta * eta), base, metallic);
+
+    // The two split-sum weights add up to the single-scatter response of an
+    // ideal white conductor. Reinject lost energy by scaling the specular lobe
+    // (Kulla & Conty, as approximated in Filament). Rough metals keep their colour.
+    let ab = env_integrals(roughness, nv);
+    let compensate = 1.0 + f0 * max(1.0 / max(ab.x + ab.y, 0.25) - 1.0, 0.0);
+    let reflected = min(compensate * (f0 * ab.x + grazing_reflectance(f0) * ab.y), vec3<f32>(1.0));
+    // As in wurld_render::bsdf, Fresnel at the exit angle controls how much
+    // light escapes the substrate. The split-sum integral above describes
+    // reflected sky light and would leave a grazing matt floor evenly lit.
+    let rim = 1.0 - nv;
+    let grazing = rim * rim * rim * rim * rim;
+    let escape = (1.0 - eta * eta) * (1.0 - grazing);
+    let coat = material.layers.x;
+    var coat_a2 = 0.0;
+    var coat_light = 0.0;
+    var coat_roughness = 1.0;
+    if coat > 0.0 {
+        coat_a2 = min(ggx_alpha2(material.layers.y) + variance, 1.0);
+        coat_roughness = sqrt(sqrt(coat_a2));
+        coat_light = coat * env_brdf(vec3<f32>(0.04), coat_roughness, nv).x;
+    }
+    let under = 1.0 - coat * (0.04 + 0.96 * grazing);
+    let subsurface = material.emission.w;
+    let diffuse = base * (escape * under * (1.0 - metallic) * (1.0 - transmission));
+    let albedo = diffuse * (1.0 - subsurface);
+    let through = diffuse * subsurface * material.subsurface_color.rgb;
+    let spread = select(0.0, in.rougher, subsurface > 0.0);
+    let s = Surface(albedo, through, f0, compensate * under, a2, coat_a2, under, spread);
+
     let l = frame.sun_dir.xyz;
     let sun = frame.sun_color.rgb;
     var color = vec3<f32>(0.0);
-
-    let nl = dot(n, l);
-    var lit = 0.0;
-    let subsurface = material.emission.w;
-    if (nl > 0.0 || subsurface > 0.0) && dot(sun, sun) > 0.0 {
-        lit = sun_shadow(in.world, n * sign(nl + 1e-5), in.clip.xy) * cloud_shadow(in.world);
-    }
-    color += sun * lit * (albedo * soft_diffuse(nl, softness()) + gloss * PI * ggx_specular(n, v, l, roughness, f0));
-    // Light coming through a thin surface, such as a leaf seen against the sun.
-    color += sun * lit * subsurface * material.subsurface_color.rgb * base * max(-nl, 0.0);
-
-    let ambient = sky_irradiance(n);
-    color += albedo * ambient;
-    color += subsurface * material.subsurface_color.rgb * base * sky_irradiance(-n) * 0.5;
-    let r = reflect(-v, n);
-    let glossy = mix(sky_radiance(r), sky_irradiance(r), roughness);
-    color += gloss * glossy * env_brdf(f0, roughness, nv) * (1.0 + transmission * 2.0);
-
     let wrap = softness();
+    if (dot(n, l) > -max(wrap.x, max(wrap.y, wrap.z)) || subsurface > 0.0) && dot(sun, sun) > 0.0 {
+        // Bump changes the shading normal, never the shadow-map bias.
+        let facing = select(-surface, surface, dot(surface, l) >= 0.0);
+        let lit = sun_shadow(in.world, facing, in.clip.xy) * cloud_shadow(in.world);
+        if lit > 0.0 {
+            color += sun * lit * direct_light(s, n, v, l, sun_width2());
+        }
+    }
     for (var i = 0u; i < light_total(); i++) {
         let beam = light_beam(i, in.world);
-        // A wide light gives a wide highlight.
-        let wide = clamp(roughness + beam.size * 0.4, 0.0, 1.0);
-        color += beam.power * (albedo * soft_diffuse(dot(n, beam.dir), wrap) + gloss * PI * ggx_specular(n, v, beam.dir, wide, f0));
-        color += beam.power * PI * layer_specular(n, v, beam.dir, beam.size);
+        if dot(beam.power, beam.power) > 0.0 {
+            color += beam.power * direct_light(s, n, v, beam.dir, 0.25 * beam.size * beam.size);
+        }
     }
-    color += sun * lit * PI * layer_specular(n, v, l, 0.0);
-    let coat = material.layers.x;
-    if coat > 0.0 {
-        color += coat * mix(sky_radiance(r), sky_irradiance(r), material.layers.y) * env_brdf(vec3<f32>(0.04), material.layers.y, nv);
+
+    let sky = sky_light(n);
+    let ambient = mix(sky.front, frame.sh[0].rgb, spread);
+    color += albedo * ambient + through * mix(sky.back, frame.sh[0].rgb, spread);
+    // At high roughness the lobe tends towards the hemisphere about the normal.
+    // Matt terrain needs no angular texture lookup. Coat and base share one on gloss.
+    let sharp = 1.0 - smooth01(0.04, 0.83, roughness);
+    let coat_sharp = 1.0 - smooth01(0.04, 0.83, coat_roughness);
+    var mirror = ambient;
+    if sharp + coat_sharp > 0.0 {
+        mirror = sky_radiance(reflect(-v, n));
     }
-    color += material.layers.z * pow(1.0 - nv, 3.0) * ambient;
+    color += under * reflected * mix(ambient, mirror, sharp);
+    color += coat_light * mix(ambient, mirror, coat_sharp);
+    color += under * material.layers.z * rim * rim * rim * ambient;
     color += material.emission.rgb;
-    return vec4<f32>(apply_fog(color, in.world), 1.0);
+    // A thin pane transmits the opaque scene straight through. The blend unit
+    // accepts one attenuation, so use luminous transmittance for tinted glass.
+    let transmitted = under * (1.0 - metallic) * transmission * base * (1.0 - reflected);
+    let opacity = 1.0 - clamp(dot(transmitted, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    return vec4<f32>(apply_fog_layer(color, in.world, opacity), opacity);
 }

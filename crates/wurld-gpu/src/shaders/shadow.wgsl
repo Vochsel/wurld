@@ -19,7 +19,8 @@ struct VertexIn {
 @vertex
 fn vs_main(in: VertexIn) -> @builtin(position) vec4<f32> {
     let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
-    let p = vec4<f32>(in.position * detail_scale(in.detail, origin, pass_data.camera.xyz, pass_data.more.w), 1.0);
+    let scale = detail_scale(in.detail, origin, pass_data.camera.xyz, pass_data.more.w, in.anchor.w);
+    let p = vec4<f32>(in.position * scale, 1.0);
     let rest = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
     let world = rest + wind_offset(rest, in.anchor, pass_data.wind, pass_data.more.x, pass_data.more.y);
     if in.anchor.w < 0.0 && distance(pass_data.camera.xyz, in.anchor.xyz) > -in.anchor.w * pass_data.more.z {

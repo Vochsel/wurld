@@ -10,9 +10,13 @@ fn load_depth(at: vec2<i32>) -> f32 {
     return textureLoad(scene_depth, clamp(at, vec2<i32>(0), size - 1), 0);
 }
 
-fn point_at(at: vec2<i32>) -> vec3<f32> {
-    let size = vec2<f32>(textureDimensions(scene_depth));
-    return world_at((vec2<f32>(at) + 0.5) / size, load_depth(at));
+// Reversed depth is affine over a triangle. Use the less discontinuous
+// side on each axis, and assume a flat surface on an isolated leaf.
+fn depth_slope(at: vec2<i32>, axis: vec2<i32>, raw: f32) -> f32 {
+    let a = raw - load_depth(at - axis);
+    let b = load_depth(at + axis) - raw;
+    let slope = select(a, b, abs(b) < abs(a));
+    return select(slope, 0.0, abs(slope) > 0.2 * raw);
 }
 
 @fragment
@@ -22,47 +26,55 @@ fn fs_ao(in: ScreenOut) -> @location(0) vec4<f32> {
     if raw <= 0.0 {
         return vec4<f32>(1.0);
     }
-    let size = vec2<f32>(textureDimensions(scene_depth));
-    let p = world_at(in.uv, raw);
-    // The normal from the nearer neighbour on each axis, so an edge does not bend it.
-    let l = point_at(at - vec2<i32>(1, 0));
-    let r = point_at(at + vec2<i32>(1, 0));
-    let u = point_at(at - vec2<i32>(0, 1));
-    let d = point_at(at + vec2<i32>(0, 1));
-    var dx = r - p;
-    if dot(p - l, p - l) < dot(dx, dx) { dx = p - l; }
-    var dy = d - p;
-    if dot(p - u, p - u) < dot(dy, dy) { dy = p - u; }
-    var n = normalize(cross(dy, dx));
-    let to_eye = frame.camera.xyz - p;
-    let range = length(to_eye);
-    if dot(n, to_eye) < 0.0 { n = -n; }
-
-    let count = i32(mix(6.0, 12.0, step(1.5, frame.proj.z)));
-    let turn = dither(in.clip.xy) * 6.2831853;
+    // Work in view space, in metres relative to the centre sample. This keeps
+    // precision far from the world origin and saves a matrix multiply per tap.
+    let size = vec2<i32>(textureDimensions(scene_depth));
+    let centre = 0.5 * vec2<f32>(size) * (1.0 + frame.jitter.xy * vec2<f32>(1.0, -1.0));
+    let inv_focal = 1.0 / frame.proj.y;
+    let ray = vec3<f32>((in.clip.xy - centre) * inv_focal, 1.0);
     let depth = view_depth(raw);
+    let gx = depth_slope(at, vec2<i32>(1, 0), raw);
+    let gy = depth_slope(at, vec2<i32>(0, 1), raw);
+    let g = vec2<f32>(gx, gy) * (frame.proj.y / raw);
+    // Cross product of the derivatives of ray * near / raw, facing the eye.
+    let n = normalize(vec3<f32>(-g, dot(g, ray.xy) - 1.0));
+
+    let count = select(6, 12, frame.proj.z > 1.5);
+    let turn = dither(in.clip.xy) * 6.2831853;
+    let start = vec2<f32>(cos(turn), sin(turn));
+    // Advance by the golden angle without evaluating trigonometry at each tap.
+    let rotate = mat2x2<f32>(vec2<f32>(-0.7373689, 0.6754903), vec2<f32>(-0.6754903, -0.7373689));
     var sum = 0.0;
-    // Two reaches: a hand's width for contact, and a couple of metres for corners and crowns.
+    // Keep the two reaches local. A distant tree should not shade a field
+    // tens of metres behind it. Fade each reach away as it becomes subpixel.
     for (var ring = 0; ring < 2; ring++) {
-        let reach = select(max(0.35, depth * 0.012), max(1.8, depth * 0.05), ring == 1);
+        let reach = select(clamp(depth * 0.012, 0.35, 1.2), clamp(depth * 0.05, 1.8, 6.0), ring == 1);
         let pixels = min(reach * frame.proj.y / depth, 0.12 * frame.proj.w);
-        if pixels < 1.0 { continue; }
+        if pixels <= 1.0 { continue; }
+        var dir = select(start, vec2<f32>(-start.y, start.x), ring == 1);
         var gone = 0.0;
         for (var i = 0; i < count; i++) {
             let f = (f32(i) + 0.5) / f32(count);
-            let angle = turn + f32(i) * 2.3999632 + f32(ring) * 1.3;
-            let step = vec2<f32>(cos(angle), sin(angle)) * (sqrt(f) * pixels);
-            let q = vec2<i32>(in.clip.xy + step);
-            if q.x < 0 || q.y < 0 || q.x >= i32(size.x) || q.y >= i32(size.y) { continue; }
-            let v = point_at(q) - p;
+            // Concentrate the inner spiral on fine contacts, as in XeGTAO.
+            let offset = round(dir * mix(1.0, pixels, select(f * f, f, ring == 1)));
+            dir = rotate * dir;
+            let q = at + vec2<i32>(offset);
+            if any(q < vec2<i32>(0)) || any(q >= size) { continue; }
+            let sample_raw = textureLoad(scene_depth, q, 0);
+            if sample_raw <= 0.0 { continue; }
+            let z = view_depth(sample_raw);
+            let v = ray * (z - depth) + vec3<f32>(offset * (z * inv_focal), 0.0);
             let d2 = dot(v, v);
             let near = max(1.0 - d2 / (reach * reach), 0.0);
-            gone += max(dot(n, v) / sqrt(d2 + 1e-6) - 0.08, 0.0) * near;
+            gone += max(dot(n, v) * inverseSqrt(d2 + 1e-6) - 0.08, 0.0) * near;
         }
-        sum += gone / f32(count) * select(1.3, 0.9, ring == 1);
+        sum += gone / f32(count) * select(0.82, 0.68, ring == 1) * smoothstep(1.0, 3.0, pixels);
     }
     // Fog in front of a surface is not in its corner.
-    let strength = frame.effects.x * (1.0 - fog_amount(p));
+    var strength = frame.effects.x;
+    if frame.fog.x > 0.0 {
+        strength *= 1.0 - fog_amount(world_at(in.uv, raw));
+    }
     let ao = clamp(1.0 - sum * strength * 1.6, 0.0, 1.0);
     return vec4<f32>(ao, ao, ao, 1.0);
 }

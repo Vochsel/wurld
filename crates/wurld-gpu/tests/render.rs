@@ -78,6 +78,44 @@ fn courtyard() -> (Arc<Geometry>, Arc<Geometry>) {
 }
 
 #[test]
+fn static_shadows_reuse_the_atlas_until_a_caster_changes() {
+    let Some(mut renderer) = common::renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let (floor, block) = courtyard();
+    let mut world = scene(&[(floor, vec![Mat4::IDENTITY]), (block, vec![Mat4::IDENTITY])]);
+    world.environment.sun = Sun {
+        azimuth: 270.0,
+        elevation: 35.0,
+        ..Default::default()
+    };
+    let reference = shoot(&mut renderer, &world, &camera(), "static-shadows");
+    let full = renderer.stats().draw_calls;
+    renderer.render(&camera(), 1.6).unwrap();
+    let cached = renderer.stats().draw_calls;
+    assert!(cached < full, "{cached} draws with cached shadows, {full} without");
+    let picture = Frame(pollster::block_on(renderer.read_rgba8()).unwrap());
+    assert!((picture.at(0.63, 0.56) - reference.at(0.63, 0.56)).length() < 0.05);
+
+    // A moving sun, a change in the view and wind on the plants all invalidate the map.
+    world.environment.sun.azimuth = 90.0;
+    let moved = shoot(&mut renderer, &world, &camera(), "turned-sun");
+    assert!(renderer.stats().draw_calls > cached);
+    assert!(moved.at(0.63, 0.56).y > reference.at(0.63, 0.56).y * 1.4);
+    let mut eye = camera();
+    eye.position.x += 1.0;
+    renderer.render(&eye, 2.0).unwrap();
+    assert!(renderer.stats().draw_calls > cached);
+    renderer.set_wind(wurld_gpu::Wind {
+        speed: 2.0,
+        ..Default::default()
+    });
+    renderer.render(&eye, 2.1).unwrap();
+    renderer.render(&eye, 2.2).unwrap();
+    assert!(renderer.stats().draw_calls > cached);
+}
+
+#[test]
 fn sun_sky_and_shadows() {
     let Some(mut renderer) = common::renderer(WIDTH, HEIGHT) else {
         return;

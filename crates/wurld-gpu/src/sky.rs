@@ -7,14 +7,12 @@
 //! The table here is smaller and is stored relative to the sun's bearing,
 //! which makes it symmetric (half is computed) and independent of azimuth.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
-use wurld_core::math::{acos, atan2, cos, exp, pow, sin};
+use std::f32::consts::{PI, TAU};
+use wurld_core::math::{atan2, cos, exp, pow, sin};
 use wurld_core::{Environment, Sky, Vec3};
 
 pub const WIDTH: usize = 128;
 pub const HEIGHT: usize = 64;
-/// Rows crowd towards the horizon, where the sky changes fastest.
-const ROW_POWER: f32 = 1.6;
 
 const EARTH: f32 = 6_360_000.0;
 const TOP: f32 = 6_420_000.0;
@@ -22,21 +20,22 @@ const RAYLEIGH: Vec3 = Vec3::new(5.8e-6, 13.5e-6, 33.1e-6);
 const RAYLEIGH_HEIGHT: f32 = 8000.0;
 const MIE_HEIGHT: f32 = 1200.0;
 const OZONE: Vec3 = Vec3::new(0.65e-6, 1.88e-6, 0.085e-6);
-/// Single scattering leaves out light scattered twice or more; this makes up for it.
-const MULTIPLE_SCATTERING: f32 = 1.45;
+/// The path tracer's multiple scattering and ground bounce, strongest in blue.
+const MULTIPLE_SCATTERING: Vec3 = Vec3::new(2.0, 2.2, 2.5);
 
 fn mie_coefficient(turbidity: f32) -> f32 {
     3.2e-6 * pow((turbidity - 1.0).max(0.05), 1.4)
 }
 
-fn elevation_of_row(v: f32) -> f32 {
+/// Rows crowd towards the horizon. As in the path tracer, use the signed
+/// square root of the direction's height so a lookup needs no inverse sine.
+fn height_of_row(v: f32) -> f32 {
     let s = 2.0 * v - 1.0;
-    FRAC_PI_2 * pow(s.abs(), ROW_POWER).copysign(s)
+    s * s.abs()
 }
 
-fn row_of_elevation(elevation: f32) -> f32 {
-    let s = pow((elevation.abs() / FRAC_PI_2).min(1.0), 1.0 / ROW_POWER).copysign(elevation);
-    0.5 + 0.5 * s
+fn row_of_height(y: f32) -> f32 {
+    0.5 + 0.5 * y.abs().min(1.0).sqrt().copysign(y)
 }
 
 fn to_shell(r: f32, mu: f32, radius: f32) -> f32 {
@@ -139,15 +138,7 @@ impl SkyDome {
         let mut sun_light = sun.color * sun.intensity.max(0.0);
         let mut haze = Vec3::ZERO;
         let mut table = vec![Vec3::ZERO; WIDTH * HEIGHT];
-        let direction = |x: f32, y: f32| -> Vec3 {
-            let elevation = elevation_of_row(y / HEIGHT as f32);
-            let azimuth = x / WIDTH as f32 * TAU;
-            Vec3::new(
-                cos(elevation) * cos(azimuth),
-                sin(elevation),
-                cos(elevation) * sin(azimuth),
-            )
-        };
+        let height = |row: usize| height_of_row((row as f32 + 0.5) / HEIGHT as f32);
         match environment.sky {
             Sky::Physical { turbidity, ground } => {
                 let air = Atmosphere {
@@ -166,9 +157,12 @@ impl SkyDome {
                 // The sky stays bright when weather dims the direct sun: the air above is still lit.
                 let above = sun.color * PI / overhead * MULTIPLE_SCATTERING * environment.sky_intensity;
                 for y in HEIGHT / 2..HEIGHT {
+                    let up = height(y);
+                    let flat = (1.0 - up * up).sqrt();
                     // The dome is symmetric about the sun's bearing.
                     for x in 0..WIDTH / 2 {
-                        let dir = direction(x as f32 + 0.5, y as f32 + 0.5);
+                        let azimuth = (x as f32 + 0.5) / WIDTH as f32 * TAU;
+                        let dir = Vec3::new(flat * cos(azimuth), up, flat * sin(azimuth));
                         let radiance = air.scatter(dir, local_sun) * above;
                         table[y * WIDTH + x] = radiance;
                         table[y * WIDTH + WIDTH - 1 - x] = radiance;
@@ -179,10 +173,10 @@ impl SkyDome {
                     (0..WIDTH).map(|x| table[(HEIGHT * 3 / 4) * WIDTH + x]).sum::<Vec3>() / WIDTH as f32;
                 let lit = ground * (sun_light * sun_direction.y.max(0.0) + sky_light);
                 for y in 0..HEIGHT / 2 {
+                    let blend = exp(height(y) * 18.0);
                     for x in 0..WIDTH {
-                        let dir = direction(x as f32 + 0.5, y as f32 + 0.5);
                         let horizon = table[(HEIGHT / 2) * WIDTH + x];
-                        table[y * WIDTH + x] = lit.lerp(horizon, exp(dir.y * 18.0));
+                        table[y * WIDTH + x] = lit.lerp(horizon, blend);
                     }
                 }
             }
@@ -192,7 +186,7 @@ impl SkyDome {
                 ground,
             } => {
                 for y in 0..HEIGHT {
-                    let up = direction(0.5, y as f32 + 0.5).y;
+                    let up = height(y);
                     let colour = if up >= 0.0 {
                         horizon.lerp(zenith, pow(up, 0.6))
                     } else {
@@ -222,12 +216,8 @@ impl SkyDome {
 
     /// Sky radiance towards `dir`, without the sun's disc.
     pub fn radiance(&self, dir: Vec3) -> Vec3 {
-        let elevation = FRAC_PI_2 - acos(dir.y.clamp(-1.0, 1.0));
         let azimuth = (atan2(dir.z, dir.x) - self.sun_bearing).rem_euclid(TAU);
-        let (x, y) = (
-            azimuth / TAU * WIDTH as f32,
-            row_of_elevation(elevation) * HEIGHT as f32,
-        );
+        let (x, y) = (azimuth / TAU * WIDTH as f32, row_of_height(dir.y) * HEIGHT as f32);
         let (fx, fy) = (x - 0.5, (y - 0.5).clamp(0.0, HEIGHT as f32 - 1.0));
         let (x0, y0) = (fx.floor(), fy.floor());
         let (tx, ty) = (fx - x0, fy - y0);
@@ -367,6 +357,40 @@ mod tests {
             // A white surface under a uniform sky has the sky's radiance.
             assert!((eval(&sh, n) - Vec3::new(1.0, 1.2, 1.4)).length() < 0.02, "{n}");
         }
+    }
+
+    #[test]
+    fn daylight_matches_the_path_tracers_linear_radiance() {
+        use wurld_core::{Camera, Scene};
+        use wurld_render::RenderSettings;
+
+        // A tiny field of view samples a clear patch away from the solar disc.
+        // Compare before metering or tone mapping can disguise a light scale error.
+        let scene = Scene {
+            environment: Environment {
+                sky_intensity: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let direction = Vec3::new(-0.25, 0.48, -0.8).normalize();
+        let settings = RenderSettings {
+            width: 1,
+            height: 1,
+            samples: 1,
+            camera: Some(Camera {
+                position: Vec3::ZERO,
+                target: direction,
+                fov: 0.1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let [r, g, b, _] = wurld_render::render(&scene, &settings).get(0, 0);
+        let reference = Vec3::new(r, g, b);
+        let sky = SkyDome::new(&scene.environment).radiance(direction);
+        let error = (sky / reference - Vec3::ONE).abs().max_element();
+        assert!(error < 0.03, "realtime {sky}, path traced {reference}");
     }
 
     #[test]

@@ -89,6 +89,18 @@ struct Card {
     length: f32,
     area: f32,
     color: Vec3,
+    /// Where the widest part of the original blade sat, as a fraction of its length.
+    waist: f32,
+    /// Variation from the base to the tip, kept as the card gets larger.
+    gradient: Vec3,
+    kind: CardKind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CardKind {
+    Blade,
+    Spray,
+    Other,
 }
 
 fn v(a: [f32; 3]) -> Vec3 {
@@ -212,10 +224,18 @@ fn card(vertices: &[Vertex], triangles: &[[u32; 3]], part: usize) -> Option<Card
     }
     let along = far.normalize_or(Vec3::Y);
     let (mut low, mut high) = (0.0f32, 0.0f32);
+    let (mut base, mut tip) = (color, color);
     for &i in triangles.iter().flatten() {
-        let d = (v(vertices[i as usize].position) - centre).dot(along);
-        low = low.min(d);
-        high = high.max(d);
+        let vertex = &vertices[i as usize];
+        let d = (v(vertex.position) - centre).dot(along);
+        if d < low {
+            low = d;
+            base = v(vertex.color);
+        }
+        if d > high {
+            high = d;
+            tip = v(vertex.color);
+        }
     }
     // A sheet faces where it faced. Something closed, such as a twig, shows about a third of
     // its surface from any side; its card faces any way round it.
@@ -228,14 +248,22 @@ fn card(vertices: &[Vertex], triangles: &[[u32; 3]], part: usize) -> Option<Card
         any * turn + along.cross(any) * (1.0 - turn.abs())
     };
     let normal = (normal - along * normal.dot(along)).normalize_or(along.any_orthonormal_vector());
+    let length = high - low;
+    let middle = 0.5 * (low + high);
+    let foot = centre.y + (along.y * low).min(along.y * high);
+    let blade = flat > 0.3 && along.y.abs() > 0.4 && foot.abs() < 0.1 * length && length * length > area * 2.0;
     Some(Card {
         part,
-        centre: centre + along * (low + high) * 0.5,
+        centre: centre + along * middle,
         along,
         normal,
-        length: high - low,
+        length,
         area: area * flat.max(0.35),
         color,
+        // The centroid of a kite lies one third of the way from its middle to its waist.
+        waist: (-3.0 * middle / length.max(1e-9)).clamp(-0.36, 0.36),
+        gradient: (0.5 * (tip - base)).clamp(-color.abs(), color.abs()),
+        kind: if blade { CardKind::Blade } else { CardKind::Other },
     })
 }
 
@@ -291,31 +319,43 @@ fn thin(cards: &mut Vec<Card>, budget: usize, pixel: f32) {
     if cards.len() <= budget || budget == 0 {
         return;
     }
-    // Each stays with a chance of `k` times its area, at most 1: find `k`.
-    let expected = |k: f32| cards.iter().map(|c| (c.area * k).min(1.0) as f64).sum::<f64>();
-    let (mut low, mut high) = (0.0f32, 1.0f32);
-    while expected(high) < budget as f64 && high < 1e30 {
-        high *= 4.0;
-    }
-    for _ in 0..30 {
-        let k = (low + high) * 0.5;
-        if expected(k) > budget as f64 {
-            high = k;
-        } else {
-            low = k;
+    // Probability proportional to area, saturated at one for large leaves. Allocate one
+    // slot for each saturated leaf and distribute the remainder over the rest. Usually
+    // one or two passes, even for crowns with hundreds of thousands of leaves.
+    let mut k = budget as f64 / cards.iter().map(|c| c.area as f64).sum::<f64>();
+    let mut fixed = 0;
+    loop {
+        let (mut whole, mut area) = (0, 0.0);
+        for card in &*cards {
+            if card.area as f64 * k >= 1.0 {
+                whole += 1;
+            } else {
+                area += card.area as f64;
+            }
         }
+        if whole <= fixed || whole >= budget || area == 0.0 {
+            break;
+        }
+        k = (budget - whole) as f64 / area;
+        fixed = whole;
     }
     // Taken evenly along the mesh, where neighbours are neighbours in space.
     let mut sum = 0.5f64;
     cards.retain_mut(|card| {
-        let chance = (card.area * low).min(1.0);
+        let chance = (card.area as f64 * k).min(1.0);
         let before = sum as u64;
-        sum += chance as f64;
+        sum += chance;
         if sum as u64 == before {
             return false;
         }
-        let more = 1.0 / chance;
-        if card.length > CARD * pixel {
+        let more = (1.0 / chance) as f32;
+        if card.kind == CardKind::Blade {
+            // Stacked levels of widening AND lengthening turn mown grass into rushes.
+            // Preserve the root and the tip, and hand coverage back to the ground once
+            // even the wider blade falls below a pixel.
+            let cap = card.area.max(0.28 * card.length * card.length);
+            card.area = (card.area * more).min(cap);
+        } else if card.length > CARD * pixel {
             // A twig or a blade grows only in width.
             card.area *= more.min(GROWTH);
         } else {
@@ -350,7 +390,7 @@ impl State {
     /// Simplifies step by step to each of `sizes`, and appends the result where it is worth it.
     /// `last` is how many triangles there are now.
     fn levels(
-        mut self,
+        &mut self,
         vertices: &mut Vec<Vertex>,
         indices: &mut Vec<u32>,
         parts: usize,
@@ -371,7 +411,7 @@ impl State {
                 continue;
             }
             last = total;
-            levels.push(self.write(vertices, indices, parts, pixels));
+            levels.push(self.write(vertices, indices, parts, pixels, pixel));
         }
         levels
     }
@@ -423,7 +463,14 @@ impl State {
         thin(&mut self.cards, budget.max(1), pixel);
     }
 
-    fn write(&self, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, parts: usize, pixels: f32) -> Level {
+    fn write(
+        &self,
+        vertices: &mut Vec<Vertex>,
+        indices: &mut Vec<u32>,
+        parts: usize,
+        pixels: f32,
+        pixel: f32,
+    ) -> Level {
         let first = indices.len() as u32;
         let mut ranges = Vec::with_capacity(parts);
         for part in 0..parts {
@@ -433,14 +480,35 @@ impl State {
             }
             for card in self.cards.iter().filter(|c| c.part == part) {
                 let base = vertices.len() as u32;
-                let side = card.normal.cross(card.along) * (card.area / card.length.max(1e-9));
-                let half = card.along * (card.length * 0.5);
-                for at in [-half, side, half, -side] {
+                // Leaves in a dense crown overlap many times. Preserving all that area
+                // in just a handful of cards creates huge kites and triangular shadows.
+                // Limit the footprint in this copy only, keeping the original weights for
+                // selecting the next one.
+                let (length, area) = if card.kind == CardKind::Spray {
+                    let area = card.area.min(7.5 * pixel * pixel);
+                    let aspect = (card.length * card.length / card.area).clamp(1.35, 3.5);
+                    ((area * aspect).sqrt(), area)
+                } else {
+                    (card.length, card.area)
+                };
+                let across = card.normal.cross(card.along);
+                let side = across * (area / length.max(1e-9));
+                let half = card.along * (length * 0.5);
+                let waist = card.along * (card.waist * length);
+                // A tapered blade keeps its tip and basal colour. Slightly rolled normals
+                // break up the flat glint without adding a single triangle to the canopy.
+                let roll = across * 0.24;
+                for (at, normal, color) in [
+                    (-half, card.normal, card.color - card.gradient),
+                    (waist + side, card.normal + roll, card.color),
+                    (half, card.normal, card.color + card.gradient),
+                    (waist - side, card.normal - roll, card.color),
+                ] {
                     vertices.push(Vertex {
                         position: (card.centre + at).to_array(),
                         // Short normals are rough: see `rougher` in `shaders/mesh.wgsl`.
-                        normal: (card.normal * 0.45).to_array(),
-                        color: card.color.to_array(),
+                        normal: (normal * 0.45).to_array(),
+                        color: color.to_array(),
                     });
                 }
                 // Anticlockwise about the normal.
@@ -491,6 +559,8 @@ pub(crate) struct Mesh<'a> {
 /// The pieces of a spray as cards, for standing in for all of it.
 pub(crate) struct Spray {
     cards: Vec<Card>,
+    /// Cumulative area: a tiny twig must not stand in for an entire leafy spray.
+    cumulative: Vec<f32>,
     area: f32,
     triangles: usize,
 }
@@ -507,22 +577,31 @@ impl Spray {
                     .filter_map(|r| card(mesh.vertices, &sorted[r], *part)),
             );
         }
+        let mut area = 0.0;
+        let cumulative = cards
+            .iter()
+            .map(|c| {
+                area += c.area;
+                area
+            })
+            .collect();
         Self {
-            area: cards.iter().map(|c| c.area).sum(),
+            area,
+            cumulative,
             triangles: mesh.indices.len() / 3,
             cards,
         }
     }
 }
 
-/// Simpler copies of a whole plant: its wood, and one leaf for each of its sprays, as large as
-/// the spray. Leaves that stand for others keep the way they face, so a crown is as rough and
+/// Simpler copies of a whole plant: its wood and a sample of each spray. Leaves that stand
+/// for others keep the way they face, so a crown is as rough and
 /// as deep as it was. `leaves` are the sprays by number with their transforms and tints.
 /// Returns vertices, indices and levels.
 pub(crate) fn plant(
     wood: &Mesh,
     sprays: &[Spray],
-    leaves: impl Iterator<Item = (usize, Mat4, Vec3)>,
+    leaves: impl ExactSizeIterator<Item = (usize, Mat4, Vec3)>,
     parts: usize,
     radius: f32,
 ) -> (Vec<Vertex>, Vec<u32>, Vec<Level>) {
@@ -536,32 +615,63 @@ pub(crate) fn plant(
         );
     }
     let mut last = wood.indices.len() / 3;
+    // A sparse tree can afford several smaller, differently oriented leaves per spray.
+    // Dense ones start with just one to avoid building geometry we would discard.
+    let budget = (DENSITY_PLANT * PLANT[0] * PLANT[0] * 0.5) as usize;
+    let per_spray = (budget / leaves.len().max(1)).clamp(1, 4);
     for (i, (spray, transform, tint)) in leaves.enumerate() {
         let spray = &sprays[spray];
         last += spray.triangles;
         if spray.cards.is_empty() {
             continue;
         }
-        let card = spray.cards[mix32(i as u32 ^ 0x51ab) as usize % spray.cards.len()];
-        let along = transform.transform_vector3(card.along);
-        let scale = along.length();
-        let along = along / scale.max(1e-9);
-        // The shape of the leaf, with the area of the spray.
-        let grow = scale * (THICK * spray.area / card.area.max(1e-12)).sqrt();
-        let normal = transform.transform_vector3(card.normal);
-        let normal = (normal - along * normal.dot(along)).normalize_or(along.any_orthonormal_vector());
-        state.cards.push(Card {
-            part: card.part,
-            centre: transform.transform_point3(card.centre),
-            along,
-            normal,
-            length: card.length * grow,
-            area: card.area * grow * grow,
-            color: card.color * tint,
-        });
+        let count = per_spray.min(spray.cards.len());
+        let stride = spray.area / count as f32;
+        let offset = (mix32(i as u32 ^ 0x51ab) >> 8) as f32 * (1.0 / 16_777_216.0);
+        let mut j = 0;
+        while j < count {
+            let first = j;
+            let sample = (j as f32 + offset) * stride;
+            let index = spray
+                .cumulative
+                .partition_point(|&a| a <= sample)
+                .min(spray.cards.len() - 1);
+            let card = spray.cards[index];
+            j += 1;
+            // A leaf large enough to span multiple strata is drawn just once.
+            while j < count && (j as f32 + offset) * stride < spray.cumulative[index] {
+                j += 1;
+            }
+            let along = transform.transform_vector3(card.along);
+            let scale = along.length();
+            let along = along / scale.max(1e-9);
+            // Transform both axes, so a non-uniformly scaled spray keeps its projected area.
+            let side = transform.transform_vector3(card.normal.cross(card.along));
+            let normal = along.cross(side);
+            let area = THICK * stride * (j - first) as f32 * scale * normal.length();
+            if area <= 1e-14 {
+                continue;
+            }
+            // At canopy scale an entire spray should not become a single giant needle. Keep
+            // leaf proportions within the spread of an actual cluster.
+            let aspect = (card.length * card.length / card.area.max(1e-12)).clamp(1.2, 5.0);
+            let normal = normal.normalize();
+            state.cards.push(Card {
+                part: card.part,
+                centre: transform.transform_point3(card.centre),
+                along,
+                normal,
+                length: (area * aspect).sqrt(),
+                area,
+                color: card.color * tint,
+                waist: card.waist,
+                gradient: card.gradient * tint,
+                kind: CardKind::Spray,
+            });
+        }
     }
     let mut indices = Vec::new();
-    let levels = state.levels(
+    let mut levels = state.levels(
         &mut vertices,
         &mut indices,
         parts,
@@ -569,6 +679,12 @@ pub(crate) fn plant(
         last,
         (DENSITY_PLANT, &PLANT),
     );
+    if levels.is_empty() && last > 0 {
+        // A sparse plant can already cost less than the smallest target. It still needs
+        // one drawable copy, otherwise it would have no GPU buffers at any distance.
+        let pixels = PLANT[PLANT.len() - 1];
+        levels.push(state.write(&mut vertices, &mut indices, parts, pixels, 2.0 * radius / pixels));
+    }
     drop_unused(&mut vertices, &mut indices, 0);
     (vertices, indices, levels)
 }
@@ -596,5 +712,81 @@ fn drop_unused(vertices: &mut Vec<Vertex>, indices: &mut [u32], original: usize)
         if *i as usize >= original {
             *i = to[*i as usize - original];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blade() -> [Vertex; 3] {
+        [
+            ([-0.01, 0.0, 0.0], 0.4),
+            ([0.01, 0.0, 0.0], 0.4),
+            ([0.0, 0.1, 0.0], 1.0),
+        ]
+        .map(|(position, shade)| Vertex {
+            position,
+            normal: Vec3::Z.to_array(),
+            color: [shade; 3],
+        })
+    }
+
+    #[test]
+    fn repeated_thinning_preserves_blade_height_and_colour_gradient() {
+        let original = card(&blade(), &[[0, 1, 2]], 0).unwrap();
+        let mut cards = vec![original; 256];
+        for budget in [64, 16, 4] {
+            thin(&mut cards, budget, 0.05);
+            assert_eq!(cards.len(), budget);
+            assert!(
+                cards
+                    .iter()
+                    .all(|c| c.length == original.length && c.centre == original.centre)
+            );
+        }
+        let state = State {
+            cards,
+            ..State::default()
+        };
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        state.write(&mut vertices, &mut indices, 1, 8.0, 0.05);
+        assert!(vertices[0].position[1].abs() < 1e-6);
+        assert!((vertices[2].position[1] - 0.1).abs() < 1e-6);
+        assert!(vertices[0].color[0] < vertices[2].color[0]);
+    }
+
+    #[test]
+    fn an_already_sparse_plant_still_gets_buffers() {
+        let wood = Mesh {
+            vertices: &[],
+            indices: &[],
+            parts: Vec::new(),
+        };
+        let leaves = Spray::new(&Mesh {
+            vertices: &blade(),
+            indices: &[0, 1, 2],
+            parts: vec![(0..3, 0)],
+        });
+        let placements = (0..32).map(|_| (0, Mat4::IDENTITY, Vec3::ONE));
+        let (vertices, indices, levels) = plant(&wood, &[leaves], placements, 1, 1.0);
+        assert_eq!(levels.len(), 1);
+        assert!(levels[0].triangles() > 0);
+        assert!(indices.iter().all(|&i| (i as usize) < vertices.len()));
+    }
+
+    #[test]
+    fn thinning_preserves_large_pieces_and_spends_the_card_budget() {
+        let small = card(&blade(), &[[0, 1, 2]], 0).unwrap();
+        let mut cards = vec![small; 1024];
+        for i in 0..8 {
+            let mut large = small;
+            large.area *= (2048 >> i) as f32;
+            large.part = 1;
+            cards.push(large);
+        }
+        thin(&mut cards, 100, 0.1);
+        assert_eq!(cards.len(), 100);
+        assert_eq!(cards.iter().filter(|c| c.part == 1).count(), 8);
     }
 }

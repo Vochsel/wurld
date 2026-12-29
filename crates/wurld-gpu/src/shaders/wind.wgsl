@@ -34,19 +34,48 @@ fn wind_offset(world: vec3<f32>, anchor: vec4<f32>, wind: vec4<f32>, turbulence:
     return offset;
 }
 
+// A cached view can be used across several frames. Evaluate the transition against the
+// current eye, so even a slow approach keeps moving between the two models. Both models
+// (including every individual leaf) use the same point on the trunk and complementary
+// samples of the same screen-space dither. See tree_choice in cull.rs.
+fn tree_fade(end: f32, anchor: vec4<f32>, eye: vec3<f32>) -> f32 {
+    if end == 0.0 {
+        return 0.0;
+    }
+    let centre = anchor.xyz + vec3<f32>(0.0, 0.5 * abs(anchor.w), 0.0);
+    let fine = 1.0 - smoothstep(0.84, 1.0, distance(eye, centre) / abs(end));
+    // Zero means draw every sample. A negative cutoff of one draws none.
+    if end > 0.0 {
+        return select(-1.0, fine, fine > 0.0);
+    }
+    return -fine;
+}
+
 // Leaves, blades and pebbles thin out as they get small on screen, and the ones that stay grow
 // to cover the same area. `detail` is an instance's place in a random order, 0 to 1, and its
 // diameter over the pixels below which this starts, negative for what may only double. The
 // same rule as `scene::keep`, which leaves out whole runs before they get here. An instance
 // shrinks away as its turn comes, so nothing pops.
-fn detail_scale(detail: vec2<f32>, origin: vec3<f32>, eye: vec3<f32>, pixels: f32) -> f32 {
+fn detail_scale(detail: vec2<f32>, origin: vec3<f32>, eye: vec3<f32>, pixels: f32, plant_height: f32) -> vec3<f32> {
     if detail.y == 0.0 || pixels <= 0.0 {
-        return 1.0;
+        return vec3<f32>(1.0);
     }
-    let q = abs(detail.y) * pixels / max(distance(origin, eye), 1e-3);
+    let scale = pixels / max(distance(origin, eye), 1e-3);
+    let q = abs(detail.y) * scale;
+    // A whole tuft can span several pixels when the blades themselves are subpixel.
+    // Lay the tips into the ground over that range, preserving the root positions.
+    var cover = 1.0;
+    if detail.y < 0.0 && plant_height > 0.0 {
+        cover = smoothstep(0.15, 1.2, plant_height * scale);
+    }
     if q >= 1.0 {
-        return 1.0;
+        return vec3<f32>(1.0, cover, 1.0);
     }
     let share = max(q * q, select(0.04, 0.25, detail.y < 0.0));
-    return clamp((share * 1.12 - detail.x) / (share * 0.12), 0.0, 1.0) / sqrt(share);
+    let fade = smoothstep(0.0, 1.0, (share * 1.12 - detail.x) / (share * 0.12));
+    let width = inverseSqrt(share);
+    // On the ground, replace the lost footprint without doubling the height of the
+    // grass. Crown sprays can grow in all directions.
+    let height = select(width, mix(1.0, width, 0.2), detail.y < 0.0);
+    return fade * vec3<f32>(width, height * cover, width);
 }

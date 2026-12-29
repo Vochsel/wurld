@@ -5,8 +5,8 @@
 //! `wave_height`, `wave_length`, `water_flow`). Wired to the `water` input of
 //! `scene_output`, each becomes a `WaterSurface` of the scene, which the
 //! renderers draw with waves, reflection and depth colour. A river also
-//! carries the point attribute `v`, its flow in metres per second, for
-//! renderers and effects that want more than one direction per surface.
+//! carries point attributes `v`, its flow in metres per second, and
+//! `water_st`, distances across and along the current in metres.
 
 use crate::curve::shapes::{centroid, ear_clip, resample, shapes, xz};
 use std::sync::Arc;
@@ -103,7 +103,7 @@ pub fn register(registry: &mut Registry) {
             let terrain = c.opt::<Arc<HeightField>>("terrain")?;
             let (depth, margin, speed) = (c.f32("depth"), c.f32("margin"), c.f32("speed"));
             let mut geo = Geometry::new();
-            let (mut uvs, mut velocities) = (Vec::new(), Vec::new());
+            let (mut uvs, mut velocities, mut stream) = (Vec::new(), Vec::new(), Vec::new());
             let mut mean_flow = Vec2::ZERO;
             for shape in shapes(&curve).into_iter().filter(|s| !s.closed) {
                 let half = shape.width.unwrap_or(c.f32("width")) / 2.0 + margin;
@@ -123,6 +123,7 @@ pub fn register(registry: &mut Registry) {
                 }
                 crate::terrain::shape::smooth_levels(&mut levels, c.usize("smooth"));
                 let first = geo.num_points() as u32;
+                let sign = if downstream { 1.0 } else { -1.0 };
                 let mut along = 0.0;
                 for i in 0..n {
                     let forward = (xz(path[(i + 1).min(n - 1)]) - xz(path[i.saturating_sub(1)])).normalize_or(Vec2::NEG_Y);
@@ -130,12 +131,15 @@ pub fn register(registry: &mut Registry) {
                     if i > 0 {
                         along += xz(path[i]).distance(xz(path[i - 1]));
                     }
-                    let flow = forward * if downstream { speed } else { -speed };
+                    let flow = forward * (speed * sign);
                     mean_flow += flow;
                     for side in [-1.0, 1.0] {
                         let p = xz(path[i]) + right * side * half;
                         geo.add_point(Vec3::new(p.x, levels[i], p.y));
                         uvs.push(Vec2::new(side * 0.5 + 0.5, along / (2.0 * half)));
+                        // Constant-speed advection around a bend without stretching a world-space
+                        // offset by the amount of time the viewer has been open.
+                        stream.push(Vec2::new(side * half, along) * sign);
                         velocities.push(Vec3::new(flow.x, 0.0, flow.y));
                     }
                     if i > 0 {
@@ -151,6 +155,7 @@ pub fn register(registry: &mut Registry) {
             let sections = (geo.num_points() / 2).max(1) as f32;
             geo.points_mut().set(names::UV, uvs)?;
             geo.points_mut().set(names::V, velocities)?;
+            geo.points_mut().set("water_st", stream)?;
             let up = vec![Vec3::Y; geo.num_points()];
             geo.points_mut().set(names::N, up)?;
             tag(&mut geo, c, mean_flow / sections)?;
@@ -337,6 +342,9 @@ mod tests {
         // Water runs west, down the slope.
         let v = geo.points().get::<Vec3>("v").unwrap();
         assert!(v.iter().all(|v| (v.x + 2.0).abs() < 1e-4 && v.z.abs() < 1e-4));
+        let st = geo.points().get::<Vec2>("water_st").unwrap();
+        assert_eq!(st[0], Vec2::new(-4.0, 0.0));
+        assert!((st[81] - Vec2::new(4.0, 160.0)).length() < 1e-3);
         let water = surface(geo.clone(), "x");
         assert_eq!(water.name, "burn");
         assert!((water.flow - Vec2::new(-2.0, 0.0)).length() < 1e-4);
@@ -348,6 +356,8 @@ mod tests {
                  "out": {{ "type": "water_river", "inputs": {{ "curve": "up", "terrain": "base" }}, "params": {{ "speed": 1 }} }} }}"#
         ));
         assert!(reversed.points().get::<Vec3>("v").unwrap().iter().all(|v| v.x < -0.99));
+        let st = reversed.points().get::<Vec2>("water_st").unwrap();
+        assert!(st[0].x > st[1].x && st[0].y > st[2].y, "both axes turn with the flow");
         // Without terrain, the curve's own heights are the bed.
         let own = cook_geometry(
             r#"{ "line": { "type": "curve", "params": { "points": "0 5 0, 0 3 40", "components": "xyz" } },

@@ -54,6 +54,8 @@ pub(crate) struct Culling {
 /// Below this many pixels an instance is left out, and its shadow.
 const GONE: f32 = 0.6;
 const GONE_SHADOW: f32 = 2.5;
+// Tree canopies overlap, and even a single shadow texel contributes to a distant treeline.
+const GONE_CANOPY: f32 = 1.0;
 /// Two levels of a mesh are drawn as one, the finer, if that costs at most this many triangles
 /// in all: about what a draw call costs.
 const JOIN: usize = 3000;
@@ -91,6 +93,42 @@ impl Stock<'_> {
     }
 }
 
+/// A tree's centre stays the same across the crown, the wood and all the separate sprays.
+/// This is also the centre used in `tree_fade` while the GPU reuses a view.
+fn tree_centre(at: &InstanceRaw) -> Vec3 {
+    let [x, y, z, height] = at.anchor;
+    Vec3::new(x, y + 0.5 * height.abs(), z)
+}
+
+/// The finer level and, in the transition to the next level, the distance where it ends.
+/// Keep the original limit on how close expensive leaf-by-leaf drawing starts. Blend in the
+/// cheaper model on approach to that limit. The shadow atlas needs just one depth sample.
+fn tree_choice(levels: &[Level], radius: f32, distance: f32, culling: &Culling, detail: f32) -> (usize, f32) {
+    let near = (distance - radius).max(1e-3);
+    let scale = culling.pixels / near;
+    let diameter = 2.0 * radius;
+    let pixels = match culling.lens {
+        Lens::Perspective => diameter * scale * detail,
+        Lens::Parallel(texels) => {
+            // The input scale already includes the camera budget. Applying a second
+            // reduction can leave even the nearest tree with only a dozen leaves in its
+            // shadow. Retain a silhouette proportionate to the available shadow texels.
+            let silhouette = (diameter * texels * 0.65).min(48.0);
+            (diameter * texels.min(scale) * detail).max(silhouette)
+        }
+    };
+    let level = levels.iter().take_while(|l| l.pixels >= pixels).count();
+    if let Lens::Perspective = culling.lens
+        && let Some(next) = levels.get(level)
+    {
+        let end = radius * (1.0 + 2.0 * culling.pixels * detail / next.pixels);
+        if distance > 0.84 * end {
+            return (level, end);
+        }
+    }
+    (level, 0.0)
+}
+
 /// A chunk in view.
 struct Seen {
     draw: u32,
@@ -108,6 +146,9 @@ struct Seen {
 struct Pick {
     instance: u32,
     pixels: f32,
+    /// Zero, or the signed end distance of a tree transition. Opposite signs select
+    /// complementary samples of the same dither pattern in the opaque pass.
+    fade: f32,
 }
 
 const LISTED: u32 = 1 << 31;
@@ -151,10 +192,21 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 continue;
             }
             // A chunk that is wide for its distance is partly out of view or partly near.
-            if !chunk.children.is_empty() && radius > 0.4 * from {
+            // Use the hierarchy to reject a forest, but choose each remaining tree by its
+            // own radius and distance. Switching a whole Morton cell is visible for miles.
+            let tree = stock.draw.plant.is_some();
+            if !chunk.children.is_empty() && (tree || radius > 0.4 * from) {
                 stack.extend(chunk.children.clone().rev());
                 continue;
             }
+            let from = if tree {
+                debug_assert_eq!(chunk.count, 1);
+                culling
+                    .eye
+                    .distance(tree_centre(&stock.draw.instances[chunk.first as usize]))
+            } else {
+                from
+            };
             seen.push(Seen {
                 draw: d as u32,
                 chunk: c,
@@ -169,6 +221,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
         Lens::Perspective => GONE,
         Lens::Parallel(_) => GONE_SHADOW,
     };
+    let canopy = gone.min(GONE_CANOPY);
     // Pixels across at a distance, for something of a radius.
     let size = |radius: f32, distance: f32| match culling.lens {
         Lens::Perspective => 2.0 * radius / distance * culling.pixels,
@@ -180,7 +233,12 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
             .map(|s| {
                 let stock = &stocks[s.draw as usize];
                 let chunk = &stock.draw.chunks[s.chunk as usize];
-                let distance = s.from.max(0.5 * chunk.sphere.w).max(1e-3);
+                let tree = stock.draw.plant.is_some();
+                let distance = if tree {
+                    s.near
+                } else {
+                    s.from.max(0.5 * chunk.sphere.w).max(1e-3)
+                };
                 let mut pixels = size(chunk.instance_radius, distance);
                 let mut count = chunk.count as f32;
                 if chunk.thin != 0.0 {
@@ -189,28 +247,35 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                     let [low, high] = chunk.ranks;
                     count *= ((share * FADE - low) / (high - low)).clamp(0.0, 1.0);
                 }
-                if pixels < gone {
+                if pixels < if tree { canopy } else { gone } {
                     return 0.0;
                 }
-                let level = stock.level(pixels * detail);
-                let Some(plant) = stock.draw.plant.as_ref().filter(|_| level == 0) else {
-                    return count as f64 * stock.weight(level) as f64;
+                let Some(plant) = &stock.draw.plant else {
+                    return count as f64 * stock.weight(stock.level(pixels * detail)) as f64;
                 };
+                let (level, fade) = tree_choice(stock.levels, chunk.instance_radius, s.from, culling, detail);
+                let blend = if fade > 0.0 { stock.weight(level + 1) } else { 0 };
+                if level > 0 {
+                    return (stock.weight(level) + blend) as f64;
+                }
                 // Leaf by leaf: as if all were as far as the middle, and as large.
                 let (geometry, wood) = &plant.poses[0];
                 let wood = wood.map_or(0, |w| {
                     let wood = &stocks[w as usize];
                     wood.weight(wood.level(pixels * detail))
                 });
-                let (spray, radius) = plant.sprays[0];
+                let Some(&(spray, radius)) = plant.sprays.iter().find(|(spray, _)| *spray != u32::MAX) else {
+                    return (wood + blend) as f64;
+                };
                 let spray = &stocks[spray as usize];
+                let distance = s.from.max(0.5 * chunk.sphere.w).max(1e-3);
                 let share = keep(
                     2.0 * radius / crate::scene::SPRAY_PIXELS,
                     culling.pixels * detail / distance,
                 );
                 let level = spray.level(size(radius, distance) / share.sqrt() * detail);
                 let leaves = geometry.instances.len() as f64 * share as f64;
-                count as f64 * (wood as f64 + leaves * spray.weight(level) as f64)
+                (wood + blend) as f64 + leaves * spray.weight(level) as f64
             })
             .sum()
     };
@@ -237,8 +302,8 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
     out.triangles = 0;
     out.runs.clear();
     out.instances.clear();
-    // Plants that are too near for a simpler copy: their wood and their leaves, each for the
-    // draw it belongs to.
+    // Whole plants, including both representations during a transition. Where near enough
+    // for individual sprays, list the wood and leaves for the draws they belong to.
     let mut listed: Vec<InstanceRaw> = Vec::new();
     let mut extra: Vec<Vec<(usize, Pick)>> = Vec::new();
     extra.resize_with(stocks.len(), Vec::new);
@@ -250,10 +315,25 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
         };
         let chunk = &stock.draw.chunks[s.chunk as usize];
         let pixels = size(chunk.instance_radius, s.near);
-        if stock.level(pixels * detail) > 0 {
+        if pixels < canopy {
             continue;
         }
-        for at in &stock.draw.instances[chunk.first as usize..][..chunk.count as usize] {
+        let (level, fade) = tree_choice(stock.levels, chunk.instance_radius, s.from, culling, detail);
+        let instance = chunk.first;
+        if fade > 0.0 {
+            extra[s.draw as usize].push((
+                level + 1,
+                Pick {
+                    instance,
+                    pixels,
+                    fade: -fade,
+                },
+            ));
+        }
+        if level > 0 {
+            extra[s.draw as usize].push((level, Pick { instance, pixels, fade }));
+        } else {
+            let at = &stock.draw.instances[instance as usize];
             if let Some(wood) = plant.pose(at).1 {
                 let instance = listed.len() as u32 | LISTED;
                 listed.push(InstanceRaw {
@@ -261,7 +341,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                     ..*at
                 });
                 let level = stocks[wood as usize].level(pixels * detail);
-                extra[wood as usize].push((level, Pick { instance, pixels }));
+                extra[wood as usize].push((level, Pick { instance, pixels, fade }));
             }
             for (spray, radius, raw) in plant.leaves(at) {
                 let at = Vec3::new(raw.rows[0][3], raw.rows[1][3], raw.rows[2][3]);
@@ -278,7 +358,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 let instance = listed.len() as u32 | LISTED;
                 listed.push(raw);
                 let level = stocks[spray as usize].level(pixels * detail);
-                extra[spray as usize].push((level, Pick { instance, pixels }));
+                extra[spray as usize].push((level, Pick { instance, pixels, fade }));
             }
         }
     }
@@ -296,6 +376,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
         for (level, pick) in extra {
             lists[level].push(pick);
         }
+        let group = if stock.draw.plant.is_some() { &[] } else { group };
         for s in group {
             let chunk = &stock.draw.chunks[s.chunk as usize];
             let radius = chunk.instance_radius;
@@ -311,7 +392,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 0.0 => 1.0,
                 thin => keep(thin, culling.pixels * detail / distance),
             };
-            if chunk.count > 1 && chunk.sphere.w > 0.12 * s.from && stock.draw.plant.is_none() {
+            if chunk.count > 1 && chunk.sphere.w > 0.12 * s.from {
                 // Each by its own distance, as the shader will see it.
                 for (instance, &[x, y, z, turn]) in numbered {
                     let distance = Vec3::new(x, y, z).distance(culling.eye).max(1e-3);
@@ -321,7 +402,11 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                     let share = share_at(distance);
                     let pixels = size(radius, (distance - radius).max(1e-3)) / share.sqrt();
                     if pixels >= gone {
-                        lists[stock.level(pixels * detail)].push(Pick { instance, pixels });
+                        lists[stock.level(pixels * detail)].push(Pick {
+                            instance,
+                            pixels,
+                            fade: 0.0,
+                        });
                     }
                 }
             } else {
@@ -333,17 +418,22 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 let list = &mut lists[stock.level(pixels * detail)];
                 let per_metre = culling.pixels * detail / s.near;
                 let kept = numbered.filter(|(_, place)| place[3] <= per_metre);
-                list.extend(kept.map(|(instance, _)| Pick { instance, pixels }));
+                list.extend(kept.map(|(instance, _)| Pick {
+                    instance,
+                    pixels,
+                    fade: 0.0,
+                }));
             }
         }
-        // A plant that is drawn leaf by leaf has been seen to, and has no mesh of its own.
-        let finest = stock.draw.plant.is_some() as usize;
-        if finest > 0 {
-            lists[0].clear();
-        }
-        // A few at one level go with the next finer one.
-        for level in (finest + 1..=stock.levels.len()).rev() {
-            let finer = (finest..level).rev().find(|&l| !lists[l].is_empty());
+        // Keep the two models of a tree separate. Joining by draw cost would also make a
+        // tree's detail jump as other trees enter and leave the view.
+        let join = if stock.draw.plant.is_some() {
+            0
+        } else {
+            stock.levels.len()
+        };
+        for level in (1..=join).rev() {
+            let finer = (0..level).rev().find(|&l| !lists[l].is_empty());
             if let Some(finer) = finer
                 && lists[level].len() * stock.weight(finer) <= JOIN
             {
@@ -363,15 +453,32 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
         }
     }
     if culling.limit > 0 && out.triangles > culling.limit {
-        out.triangles = bound(stocks, &listed, &mut picked, culling.limit);
+        // Leave a complete tree when the ceiling is too low for both models. Removing just
+        // one side of a complementary dither would punch holes in the surviving model.
+        for (run, list) in &mut picked {
+            let before = list.len();
+            list.retain_mut(|pick| {
+                let keep = pick.fade <= 0.0;
+                pick.fade = 0.0;
+                keep
+            });
+            out.triangles -= (before - list.len()) * stocks[run.draw as usize].weight(run.level as usize);
+        }
+        if out.triangles > culling.limit {
+            out.triangles = bound(stocks, &listed, &mut picked, culling.limit);
+        }
     }
     for (mut run, list) in picked {
         let draw = stocks[run.draw as usize].draw;
         run.first = out.instances.len() as u32;
         run.count = list.len() as u32;
         if run.count > 0 {
-            out.instances
-                .extend(list.iter().map(|p| *raw_of(draw, &listed, p.instance)));
+            out.instances.extend(list.iter().map(|p| {
+                let mut raw = *raw_of(draw, &listed, p.instance);
+                // The pose number is only needed while enumerating a plant on the CPU.
+                raw.tint[3] = p.fade;
+                raw
+            }));
             out.runs.push(run);
         }
     }

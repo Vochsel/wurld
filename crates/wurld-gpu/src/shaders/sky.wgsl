@@ -26,25 +26,40 @@ struct SkyLit {
 
 @fragment
 fn fs_main(in: SkyOut) -> SkyLit {
-    let far = frame.inv_view_proj * vec4<f32>(in.ndc, 0.5, 1.0);
-    let dir = normalize(far.xyz / far.w - frame.camera.xyz);
+    // Reversed depth zero is a direction at infinity. It avoids subtracting
+    // nearly equal world positions when the camera is far from the origin.
+    let ray = (frame.inv_view_proj * vec4<f32>(in.ndc, 0.0, 1.0)).xyz;
+    let inv_length = inverseSqrt(dot(ray, ray));
+    let dir = ray * inv_length;
     var color = sky_radiance(dir);
     let sun = frame.sun_dir.xyz;
     let mu = dot(dir, sun);
 
     // The sun's disc, as bright as the tone map can show.
     if dir.y > -0.01 {
-        let edge = frame.sun_dir.w;
-        let disc = smooth01(edge - 0.00002, edge + 0.00002, mu);
+        // Use chord distance so the edge is one pixel wide at any field of
+        // view. A disc smaller than one pixel contributes by its area.
+        let radius = sqrt(max(2.0 * (1.0 - frame.sun_dir.w), 0.0));
+        let half_pixel = 0.5 * inv_length / frame.proj.y;
+        let extent = max(radius, half_pixel);
+        let coverage = radius / extent;
+        let disc = coverage * coverage * (1.0 - smoothstep(extent - half_pixel, extent + half_pixel, distance(dir, sun)));
         color += frame.sun_color.rgb * disc * 60.0;
     }
 
     let coverage = frame.clouds.x;
+    // At grazing angles the sky extends beyond the cloud grid. Give the
+    // horizon the same neutral haze as the underside of an overcast sky.
+    if coverage > 0.6 && frame.clouds.z > frame.clouds.y && frame.clouds.w > 0.0 {
+        let deck = smoothstep(0.6, 0.95, coverage) * (1.0 - smoothstep(frame.clouds.y, frame.clouds.z, frame.camera.y));
+        let grey = vec3<f32>(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        color = mix(color, grey, 0.72 * deck * (1.0 - smoothstep(0.1, 0.35, dir.y)));
+    }
     // The flat layer, where the layer itself is not marched.
     if coverage > 0.0 && dir.y > 0.015 && frame.cloud_field.w < 0.5 {
         let t = max(frame.clouds.y - frame.camera.y, 50.0) / dir.y;
         let seed = u32(frame.clouds_wind.z);
-        let at = (frame.camera.xz + dir.xz * t + frame.clouds_wind.xy * frame.camera.w) / 2600.0;
+        let at = (frame.camera.xz + dir.xz * t - frame.clouds_wind.xy * frame.camera.w) / 2600.0;
         let threshold = mix(0.72, 0.3, coverage);
         let n = cloud_noise(at, seed);
         let cover = smooth01(threshold - 0.04, threshold + 0.16, n);

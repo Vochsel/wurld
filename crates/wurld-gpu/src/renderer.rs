@@ -81,7 +81,7 @@ struct FrameUniform {
 
 /// What a shadow cascade is drawn with.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable, PartialEq)]
 struct ShadowUniform {
     view_proj: [[f32; 4]; 4],
     wind: [f32; 4],
@@ -204,6 +204,7 @@ impl View {
 struct Pipelines {
     mesh: wgpu::RenderPipeline,
     mesh_double: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
@@ -282,6 +283,8 @@ pub(crate) struct Inner {
     shadow_buffer: wgpu::Buffer,
     shadow_bind_group: wgpu::BindGroup,
     shadow_stride: u32,
+    /// Uniforms of the casters actually drawn into the persistent atlas.
+    shadow_frame: Option<[ShadowUniform; CASCADES]>,
     quad: wgpu::Buffer,
     targets: Targets,
     scene: GpuScene,
@@ -469,6 +472,37 @@ struct Cascades {
     far: [f32; CASCADES],
     texel: [f32; CASCADES],
     count: usize,
+}
+
+/// Protect the resolution of the three inner maps when extending the landscape map.
+/// An explicit distance still controls all four splits, including very short ones.
+fn shadow_splits(near: f32, reach: f32, distance: f32) -> [f32; CASCADES] {
+    let (base, far) = if distance > 0.0 {
+        let end = distance.max(near + 0.01);
+        (end, end)
+    } else {
+        let end = reach.min(900.0).max(near * 8.0);
+        (end.min(500.0).max(near * 8.0), end)
+    };
+    std::array::from_fn(|i| {
+        if i + 1 == CASCADES {
+            return far;
+        }
+        let f = (i + 1) as f32 / CASCADES as f32;
+        let uniform = near + (base - near) * f;
+        let logarithmic = near * pow(base / near, f);
+        uniform + (logarithmic - uniform) * 0.8
+    })
+}
+
+/// Smallest sphere enclosing both frustum rectangles. Work along the optical axis
+/// so the radius is independent of the camera's rotation and world coordinates.
+fn slice_sphere(start: f32, end: f32, tan2: f32, size: u32) -> (f32, f32) {
+    let distance = (0.5 * (start + end) * (1.0 + tan2)).min(end);
+    let radius = ((end - distance) * (end - distance) + end * end * tan2).sqrt();
+    // Leave three texels each side for snapping the centre, receiver bias and the PCF tent.
+    let padded = radius * size as f32 / (size - 6) as f32;
+    (distance, (padded * 16.0).ceil() / 16.0)
 }
 
 impl Inner {
@@ -800,6 +834,7 @@ impl Inner {
             shadow_buffer,
             shadow_bind_group,
             shadow_stride,
+            shadow_frame: None,
             quad,
             targets,
             scene,
@@ -1112,7 +1147,7 @@ impl Inner {
             if let (Some(_), true) = (spec.motion, fine) {
                 targets.push(Some(wgpu::ColorTargetState {
                     format: hdr_format,
-                    blend: None,
+                    blend: spec.blend,
                     // WebGL2 has one blend and one mask for all targets, so those that have
                     // no motion of their own write nought there themselves.
                     write_mask: wgpu::ColorWrites::ALL,
@@ -1182,6 +1217,15 @@ impl Inner {
         };
         let mesh = build(mesh_spec("mesh", Some(wgpu::Face::Back)));
         let mesh_double = build(mesh_spec("mesh double sided", None));
+        // Blend after the sky in the same pass. Zero premultiplied motion leaves
+        // the velocity and WebGL2 depth of what is seen through the pane intact.
+        let glass = build(Spec {
+            entries: ("vs_main", Some("fs_glass")),
+            depth: Some((false, wgpu::CompareFunction::Greater)),
+            blend: Some(premultiplied),
+            motion: Some(false),
+            ..mesh_spec("glass", None)
+        });
 
         let shadow_layout = layout("shadow", &[Some(shadow)]);
         let shadow_module = shader(device, "shadow", &[WIND, include_str!("shaders/shadow.wgsl")]);
@@ -1227,6 +1271,7 @@ impl Inner {
         let reads_depth = depth_readable && !fine;
         if fine {
             water_source = water_source.replace("//FINE ", "");
+            water_source.push_str(include_str!("shaders/water_optics.wgsl"));
             if !depth_readable {
                 water_source = packed_depth(&water_source);
             }
@@ -1251,10 +1296,10 @@ impl Inner {
         } else {
             layout("water", &[Some(frame), Some(water)])
         };
-        let position_only = [wgpu::VertexBufferLayout {
-            array_stride: 12,
+        let water_vertex = [wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 7]>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
         }];
         let transparent = Some((false, wgpu::CompareFunction::Greater));
         let water = build(Spec {
@@ -1262,7 +1307,7 @@ impl Inner {
             layout: &water_layout,
             module: &water_module,
             entries: ("vs_main", Some("fs_main")),
-            buffers: &position_only,
+            buffers: &water_vertex,
             cull: None,
             strip: false,
             // With the temporal pass the shader tests depth itself.
@@ -1471,6 +1516,7 @@ impl Inner {
         Pipelines {
             mesh,
             mesh_double,
+            glass,
             shadow,
             sky,
             water,
@@ -1655,6 +1701,10 @@ impl Inner {
         }
         self.scene_version += 1;
         let upload = self.scene.stats;
+        if upload.materials_uploaded {
+            // A change of transmission alone can add or remove a shadow caster.
+            self.shadow_frame = None;
+        }
         self.stats.meshes = upload.meshes;
         self.stats.placed = upload.placed;
         self.stats.curve_vertices = upload.curve_vertices;
@@ -1680,16 +1730,12 @@ impl Inner {
         }
         let reach = bounds.size().length();
         let near = camera.near.max(0.05);
-        let far = if self.settings.shadow_distance > 0.0 {
-            self.settings.shadow_distance
-        } else {
-            // As far as the scene goes from here, within reason.
-            let centre = bounds.centre();
-            (camera.position.distance(centre) + reach * 0.5).clamp(near * 8.0, 500.0)
-        };
+        let far = shadow_splits(
+            near,
+            camera.position.distance(bounds.centre()) + reach * 0.5,
+            self.settings.shadow_distance,
+        );
         let forward = (camera.target - camera.position).normalize_or(Vec3::NEG_Z);
-        let right = forward.cross(camera.up).normalize_or(Vec3::X);
-        let up = right.cross(forward);
         let tan_y = tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5);
         let tan_x = tan_y * aspect;
 
@@ -1717,21 +1763,9 @@ impl Inner {
         }
 
         let mut start = near;
-        for i in 0..CASCADES {
-            let f = (i + 1) as f32 / CASCADES as f32;
-            let uniform = near + (far - near) * f;
-            let logarithmic = near * pow(far / near, f);
-            let end = uniform + (logarithmic - uniform) * 0.8;
-            // A sphere around the slice keeps the projection the same size as the camera turns.
-            let mut points = Vec::with_capacity(8);
-            for d in [start, end] {
-                for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    points.push(camera.position + forward * d + right * (sx * tan_x * d) + up * (sy * tan_y * d));
-                }
-            }
-            let centre = points.iter().copied().sum::<Vec3>() / 8.0;
-            let radius = points.iter().map(|p| p.distance(centre)).fold(0.0, f32::max);
-            let radius = (radius * 16.0).ceil() / 16.0;
+        for (i, end) in far.into_iter().enumerate() {
+            let (distance, radius) = slice_sphere(start, end, tan_x * tan_x + tan_y * tan_y, self.shadow_size);
+            let centre = camera.position + forward * distance;
             let texel = 2.0 * radius / self.shadow_size as f32;
             // Move in whole texels so shadow edges do not crawl.
             let cx = (lx.dot(centre) / texel).floor() * texel;
@@ -1748,7 +1782,9 @@ impl Inner {
             out.matrices[i] = projection * rotation;
             out.far[i] = end;
             out.texel[i] = texel;
-            start = end;
+            // Match the blend region in shadow_lookup.wgsl, including the first split.
+            let previous = if i == 0 { 0.0 } else { out.far[i - 1] };
+            start = end - 0.12 * (end - previous);
         }
         out.count = CASCADES;
         out
@@ -2127,7 +2163,8 @@ impl Inner {
         uniform.wind_time[3] = small;
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
-        for i in 0..cascades.count {
+        let mut shadow_frame = [ShadowUniform::zeroed(); CASCADES];
+        for (i, shadow) in shadow_frame.iter_mut().enumerate().take(cascades.count) {
             let culling = Culling {
                 matrix: cascades.matrices[i],
                 lens: Lens::Parallel(1.0 / cascades.texel[i]),
@@ -2139,25 +2176,21 @@ impl Inner {
                 ..culling
             };
             if renew(&self.views[1 + i], &culling) {
+                self.shadow_frame = None;
                 let others = others(&self.views, 1 + i);
                 self.views[1 + i].cull(&self.device, &self.queue, &mut self.scene, culling, &others);
             }
-            let shadow = ShadowUniform {
+            *shadow = ShadowUniform {
                 view_proj: cascades.matrices[i].to_cols_array_2d(),
                 wind: uniform.wind,
                 more: [
                     uniform.wind_time[0],
-                    time,
+                    if uniform.wind[2] > 0.0 { time } else { 0.0 },
                     uniform.wind_time[2],
                     small * self.views[1 + i].chosen.detail,
                 ],
-                camera: uniform.camera,
+                camera: [camera.position.x, camera.position.y, camera.position.z, 0.0],
             };
-            self.queue.write_buffer(
-                &self.shadow_buffer,
-                (i as u32 * self.shadow_stride) as u64,
-                bytemuck::bytes_of(&shadow),
-            );
         }
 
         let surface_texture = match &self.target {
@@ -2220,7 +2253,18 @@ impl Inner {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
 
-        if cascades.count > 0 {
+        // The subpixel camera jitter never reaches the shadow projection. In particular a
+        // 64-sample still only needs one shadow pass. A changed selection invalidates the
+        // map even if it happens to have the same uniforms as the previous frame.
+        if cascades.count > 0 && self.shadow_frame != Some(shadow_frame) {
+            for (i, shadow) in shadow_frame.iter().enumerate() {
+                self.queue.write_buffer(
+                    &self.shadow_buffer,
+                    (i as u32 * self.shadow_stride) as u64,
+                    bytemuck::bytes_of(shadow),
+                );
+            }
+            self.shadow_frame = Some(shadow_frame);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadows"),
                 color_attachments: &[],
@@ -2258,6 +2302,24 @@ impl Inner {
                     }
                     let first = run.first as u64 * stride;
                     pass.set_vertex_buffer(1, instances.slice(first..first + run.count as u64 * stride));
+                    // Keep the normal single draw for opaque meshes. For buildings
+                    // with panes, only the opaque parts cast a shadow.
+                    if draw.parts.iter().any(|part| part.material.transmissive) {
+                        for (i, part) in draw.parts.iter().enumerate() {
+                            if part.material.transmissive {
+                                continue;
+                            }
+                            let indices = match run.level {
+                                0 => part.indices.clone(),
+                                level => mesh.levels[level as usize - 1].parts[i].clone(),
+                            };
+                            if !indices.is_empty() {
+                                pass.draw_indexed(indices, 0, 0..run.count);
+                                stats.draw_calls += 1;
+                            }
+                        }
+                        continue;
+                    }
                     let indices = match run.level {
                         0 => 0..draw.triangles * 3,
                         level => mesh.levels[level as usize - 1].indices.clone(),
@@ -2315,6 +2377,7 @@ impl Inner {
             let stride = size_of::<InstanceRaw>() as u64;
             let mut double = None;
             let mut bound = u32::MAX;
+            let mut glass = Vec::new();
             for (run, instances) in view.chosen.runs.iter().zip(view.buffer.iter().cycle()) {
                 let draw = &self.scene.draws[run.draw as usize];
                 let mesh = self.scene.mesh(draw.mesh);
@@ -2335,8 +2398,18 @@ impl Inner {
                     if indices.is_empty() {
                         continue;
                     }
+                    if part.material.transmissive {
+                        // Sort whole instanced runs, so a street of windows stays
+                        // batched. Their middle instance represents the run.
+                        let rows = view.chosen.instances[(run.first + run.count / 2) as usize].rows;
+                        let p = mesh.centre.extend(1.0);
+                        let centre = Vec3::from_array(rows.map(|row| Vec4::from_array(row).dot(p)));
+                        let depth = plain.row(3).dot(centre.extend(1.0));
+                        glass.push((depth, *run, indices, part.material.offset));
+                        continue;
+                    }
                     // A twig that has become a card is seen from both sides.
-                    let both = part.double_sided || run.level > 0;
+                    let both = part.material.double_sided || run.level > 0;
                     if double != Some(both) {
                         double = Some(both);
                         pass.set_pipeline(if both {
@@ -2345,7 +2418,7 @@ impl Inner {
                             &self.pipelines.mesh
                         });
                     }
-                    pass.set_bind_group(1, &self.scene.material_bind_group, &[part.material_offset]);
+                    pass.set_bind_group(1, &self.scene.material_bind_group, &[part.material.offset]);
                     pass.draw_indexed(indices, 0, 0..run.count);
                     stats.draw_calls += 1;
                 }
@@ -2361,6 +2434,22 @@ impl Inner {
             pass.set_pipeline(&self.pipelines.sky);
             pass.draw(0..3, 0..1);
             stats.draw_calls += 1;
+            if !glass.is_empty() {
+                let instances = view.buffer.as_ref().expect("visible glass has an instance buffer");
+                glass.sort_by(|a, b| b.0.total_cmp(&a.0));
+                pass.set_pipeline(&self.pipelines.glass);
+                for (_, run, indices, offset) in glass {
+                    let mesh = self.scene.mesh(self.scene.draws[run.draw as usize].mesh);
+                    let (vertex, index) = mesh.buffers.as_ref().expect("visible glass has mesh buffers");
+                    let first = run.first as u64 * stride;
+                    pass.set_vertex_buffer(0, vertex.slice(..));
+                    pass.set_vertex_buffer(1, instances.slice(first..first + run.count as u64 * stride));
+                    pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.set_bind_group(1, &self.scene.material_bind_group, &[offset]);
+                    pass.draw_indexed(indices, 0, 0..run.count);
+                    stats.draw_calls += 1;
+                }
+            }
         }
 
         if let Some(fine) = fine {
@@ -2812,5 +2901,37 @@ impl Inner {
             .take(positions.len())
             .map(|texel| f32::from_le_bytes([texel[0], texel[1], texel[2], texel[3]]))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::*;
+
+    #[test]
+    fn landscape_reach_preserves_the_inner_cascades() {
+        let short = shadow_splits(0.05, 500.0, 0.0);
+        let long = shadow_splits(0.05, 3600.0, 0.0);
+        assert_eq!(&short[..3], &long[..3]);
+        assert_eq!(long[3], 900.0);
+        assert_eq!(shadow_splits(0.05, 3600.0, 1200.0)[3], 1200.0);
+        assert_eq!(shadow_splits(0.05, 210.0, 0.0)[3], 210.0);
+        for near in [0.01, 0.2, 150.0] {
+            assert!(shadow_splits(near, 90.0, 0.0).windows(2).all(|p| p[1] > p[0]));
+        }
+    }
+
+    #[test]
+    fn sphere_contains_all_corners_with_room_for_filtering() {
+        for tan2 in [0.01, 0.5, 1.0, 12.5] {
+            for size in [256, 1024, 2048] {
+                let (d, r) = slice_sphere(8.0, 60.0, tan2, size);
+                let texel = 2.0 * r / size as f32;
+                for z in [8.0, 60.0] {
+                    let corner = ((z - d) * (z - d) + z * z * tan2).sqrt();
+                    assert!(corner + 2.99 * texel < r);
+                }
+            }
+        }
     }
 }

@@ -110,46 +110,69 @@ fn bank_wetness(world: vec3<f32>) -> f32 {
 // Radiance of the sky dome (no sun disc, no clouds) in a direction. The map
 // is `sky::SkyDome`: rows crowd towards the horizon, columns turn with the sun.
 fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
-    let elevation = asin(clamp(dir.y, -1.0, 1.0));
-    let s = sign(elevation) * pow(min(abs(elevation) / 1.5707963, 1.0), 0.625);
-    let azimuth = atan2(dir.z, dir.x) - frame.sky.x;
+    let s = sign(dir.y) * sqrt(min(abs(dir.y), 1.0));
+    // A vertical reflection has no bearing. Keep atan2 defined at both poles.
+    let azimuth = atan2(dir.z, select(dir.x, 1.0, dir.x == 0.0 && dir.z == 0.0)) - frame.sky.x;
     let uv = vec2<f32>(azimuth / 6.2831853, 0.5 + 0.5 * s);
     return textureSampleLevel(sky_map, sky_sampler, uv, 0.0).rgb;
 }
 
-// Radiance leaving a white diffuse surface that faces `n`, lit by the sky.
-fn sky_irradiance(n: vec3<f32>) -> vec3<f32> {
+// A thin sheet sees the sky from both sides. Only the first-order SH band changes
+// sign, so evaluating the back of a leaf costs one subtraction and a clamp.
+struct SkyLight {
+    front: vec3<f32>,
+    back: vec3<f32>,
+}
+
+fn sky_light(n: vec3<f32>) -> SkyLight {
     let s = frame.sh;
-    let v = s[0].rgb
-        + s[1].rgb * n.y + s[2].rgb * n.z + s[3].rgb * n.x
+    let odd = s[1].rgb * n.y + s[2].rgb * n.z + s[3].rgb * n.x;
+    let even = s[0].rgb
         + s[4].rgb * (n.x * n.y) + s[5].rgb * (n.y * n.z)
         + s[6].rgb * (3.0 * n.z * n.z - 1.0)
         + s[7].rgb * (n.x * n.z) + s[8].rgb * (n.x * n.x - n.y * n.y);
-    return max(v, vec3<f32>(0.0));
+    return SkyLight(max(even + odd, vec3<f32>(0.0)), max(even - odd, vec3<f32>(0.0)));
+}
+
+// Radiance leaving a white diffuse surface that faces `n`, lit by the sky.
+fn sky_irradiance(n: vec3<f32>) -> vec3<f32> {
+    return sky_light(n).front;
 }
 
 // ---- fog -------------------------------------------------------------
 
-// Fraction of light lost to height fog between the camera and a point.
-fn fog_amount(world: vec3<f32>) -> f32 {
-    let density = frame.fog.x;
-    if density <= 0.0 {
-        return 0.0;
-    }
-    let k = frame.fog.z;
-    let ray = world - frame.camera.xyz;
-    let dy = ray.y * k;
-    var slope = 1.0;
-    if abs(dy) > 1e-4 {
-        slope = (1.0 - exp(-dy)) / dy;
-    }
-    let tau = density * exp(-k * (frame.camera.y - frame.fog.y)) * length(ray) * slope;
-    return 1.0 - exp(-max(tau, 0.0));
+fn fog_at_eye() -> f32 {
+    return frame.fog.x * exp(-frame.fog.z * (frame.camera.y - frame.fog.y));
 }
 
-// Fog, then the haze of clear air, between the camera and a point.
-fn apply_fog(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
-    var out = mix(color, frame.fog_color.rgb, fog_amount(world));
+// Integral of exponential height fog along a ray. The linear limit near the
+// horizon avoids loss of precision when the exponential is almost one.
+fn fog_along(eye_density: f32, metres: f32, rise: f32) -> f32 {
+    let dy = rise * frame.fog.z;
+    var density = eye_density * (1.0 - 0.5 * dy);
+    if dy < -40.0 {
+        // A long descent from high above the layer can overflow exp(-dy).
+        let end = frame.camera.y + rise - frame.fog.y;
+        density = frame.fog.x * exp(min(-frame.fog.z * end, 80.0)) / -dy;
+    } else if abs(dy) > 1e-3 {
+        density = eye_density * (1.0 - exp(-dy)) / dy;
+    }
+    return 1.0 - exp(-max(density * metres, 0.0));
+}
+
+// Fraction of light lost to height fog between the camera and a point.
+fn fog_amount(world: vec3<f32>) -> f32 {
+    if frame.fog.x <= 0.0 {
+        return 0.0;
+    }
+    let ray = world - frame.camera.xyz;
+    return fog_along(fog_at_eye(), length(ray), ray.y);
+}
+
+// Fog, then the haze of clear air. A clear pane transmits a scene which already
+// has its fog, so only its reflected share receives more scattered light.
+fn apply_fog_layer(color: vec3<f32>, world: vec3<f32>, opacity: f32) -> vec3<f32> {
+    var out = mix(color, frame.fog_color.rgb * opacity, fog_amount(world));
     if frame.haze.w > 0.5 {
         let ray = world - frame.camera.xyz;
         let t = length(ray);
@@ -157,37 +180,58 @@ fn apply_fog(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
         let height = max(frame.camera.y + ray.y * 0.5, 0.0);
         let through = exp(-frame.haze.rgb * (min(t, 2e5) * exp(-height / 6000.0)));
         let level = normalize(vec3<f32>(d.x, max(d.y, 0.0) * 0.15 + 0.015, d.z));
-        out = out * through + (1.0 - through) * sky_radiance(level);
+        out = out * through + (1.0 - through) * opacity * sky_radiance(level);
     }
     return out;
 }
 
+fn apply_fog(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    return apply_fog_layer(color, world, 1.0);
+}
+
 // ---- surface lighting ------------------------------------------------
 
-fn ggx_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
-    let h = normalize(v + l);
-    let nl = max(dot(n, l), 0.0);
-    let nv = max(dot(n, v), 1e-4);
-    let nh = max(dot(n, h), 0.0);
-    let vh = max(dot(v, h), 0.0);
+fn ggx_alpha2(roughness: f32) -> f32 {
     let a = max(roughness * roughness, 0.002);
-    let a2 = a * a;
-    let d = nh * nh * (a2 - 1.0) + 1.0;
-    let ndf = a2 / (PI * d * d);
-    let k = a * 0.5;
-    let vis = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k) + 1e-5);
-    let fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
-    return ndf * vis * fresnel * nl;
+    return a * a;
+}
+
+fn grazing_reflectance(f0: vec3<f32>) -> f32 {
+    return min(max(f0.r, max(f0.g, f0.b)) * 50.0, 1.0);
+}
+
+// GGX times cosine and pi, for lights in units of a white card. Height-correlated
+// Smith visibility, equivalent to the two lambdas in wurld_render::bsdf::gloss.
+fn ggx_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, a2: f32, f0: vec3<f32>) -> vec3<f32> {
+    let nl = dot(n, l);
+    if nl <= 0.0 { return vec3<f32>(0.0); }
+    let nv = max(dot(n, v), 1e-4);
+    let h = (v + l) * inverseSqrt(max(dot(v + l, v + l), 1e-10));
+    let nh = clamp(dot(n, h), 0.0, 1.0);
+    let d = (1.0 - nh * nh) + a2 * nh * nh;
+    let lambda_v = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
+    let lambda_l = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+    let m = clamp(1.0 - dot(v, h), 0.0, 1.0);
+    let fresnel = f0 + (grazing_reflectance(f0) - f0) * (m * m * m * m * m);
+    return fresnel * (0.5 * a2 * nl / (d * d * (lambda_v + lambda_l)));
+}
+
+fn ggx_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    return ggx_lobe(n, v, l, ggx_alpha2(roughness), f0) / PI;
 }
 
 // Split-sum approximation of the environment BRDF (Karis, mobile form).
-fn env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
+fn env_integrals(roughness: f32, nv: f32) -> vec2<f32> {
     let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
     let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
     let r = roughness * c0 + c1;
     let a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
-    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
-    return f0 * ab.x + ab.y;
+    return max(vec2<f32>(-1.04, 1.04) * a004 + r.zw, vec2<f32>(0.0));
+}
+
+fn env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
+    let ab = env_integrals(roughness, nv);
+    return f0 * ab.x + grazing_reflectance(f0) * ab.y;
 }
 
 fn dither(at: vec2<f32>) -> f32 {

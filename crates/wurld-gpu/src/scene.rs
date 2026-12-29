@@ -22,7 +22,8 @@ pub(crate) struct Vertex {
     pub color: [f32; 3],
 }
 
-/// An instance: the first three rows of its transform, and a tint.
+/// An instance: the first three rows of its transform, and a tint. The fourth tint
+/// component is a pose number in the scene and a signed tree fade distance on the GPU.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, PartialEq)]
 pub(crate) struct InstanceRaw {
@@ -55,6 +56,38 @@ pub(crate) struct MaterialUniform {
 pub(crate) struct WaterUniform {
     pub color: [f32; 4],
     pub waves: [f32; 4],
+}
+
+/// Water only needs positions and the coordinates of the current. Keep point
+/// indices so a corner's velocity cannot be confused with the next section's.
+fn water_stream(geo: &Geometry) -> (Vec<[f32; 7]>, Vec<u32>) {
+    let current = geo
+        .points()
+        .get::<wurld_core::Vec2>("water_st")
+        .zip(geo.points().get::<Vec3>(names::V));
+    let vertices = geo
+        .positions()
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut v = [p.x, p.y, p.z, p.x, p.z, 0.0, 0.0];
+            if let Some((st, velocity)) = current {
+                let flow = velocity[i];
+                v[3..].copy_from_slice(&[st[i].x, st[i].y, flow.x, flow.z]);
+            }
+            v
+        })
+        .collect();
+    let mut indices = Vec::with_capacity(geo.num_prims() * 6);
+    for prim in 0..geo.num_prims() {
+        if geo.prim_kind(prim) == PrimKind::Polygon {
+            let points = geo.prim_points(prim);
+            for tri in points.windows(3) {
+                indices.extend_from_slice(&[points[0], tri[1], tri[2]]);
+            }
+        }
+    }
+    (vertices, indices)
 }
 
 #[repr(C)]
@@ -187,12 +220,19 @@ pub(crate) struct GpuMesh {
     last_used: u64,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MaterialSlot {
+    /// Byte offset of the material in the material buffer.
+    pub offset: u32,
+    pub double_sided: bool,
+    /// Blend a clear shell or glass over opaque geometry, skipping it in shadow maps.
+    pub transmissive: bool,
+}
+
 /// A mesh part with its material resolved.
 pub(crate) struct DrawPart {
     pub indices: Range<u32>,
-    /// Byte offset of the material in the material buffer.
-    pub material_offset: u32,
-    pub double_sided: bool,
+    pub material: MaterialSlot,
 }
 
 /// A run of neighbouring instances in a draw's buffer, culled as one. Chunks are a tree: four
@@ -250,7 +290,8 @@ const CROWN: f32 = 0.04;
 /// The size at which the instances of a draw begin to thin, as in [`keep`], before scale.
 fn thinning(mesh: &GpuMesh, placed: usize, anchor: &[f32; 4], scale: f32) -> f32 {
     // Growing happens about the instance's origin: that has to be at the thing itself.
-    if placed < 3000 || mesh.centre.length() > 1.6 * mesh.radius {
+    // Whole trees already thin their foliage. Scaling them again moves the treeline.
+    if mesh.whole || placed < 3000 || mesh.centre.length() > 1.6 * mesh.radius {
         return 0.0;
     }
     let diameter = 2.0 * mesh.radius * scale;
@@ -357,8 +398,8 @@ pub(crate) struct GpuScene {
     material_stride: u32,
     material_data: Vec<u8>,
     material_buffer: wgpu::Buffer,
-    /// Where each material is in the buffer, and whether it is double sided.
-    slots: HashMap<String, (u32, bool)>,
+    /// Each material's buffer offset and the passes it needs.
+    slots: HashMap<String, MaterialSlot>,
     pub material_bind_group: wgpu::BindGroup,
     pub water: Vec<GpuWater>,
     /// Particles: instance buffers and their counts. Split so none passes [`CHUNK_BYTES`].
@@ -495,8 +536,14 @@ impl GpuScene {
             let bytes = material_uniform(material);
             data[slot * stride..slot * stride + size_of::<MaterialUniform>()]
                 .copy_from_slice(bytemuck::bytes_of(&bytes));
-            self.slots
-                .insert(name.to_string(), ((slot * stride) as u32, material.double_sided));
+            self.slots.insert(
+                name.to_string(),
+                MaterialSlot {
+                    offset: (slot * stride) as u32,
+                    double_sided: material.double_sided,
+                    transmissive: material.shell || (material.transmission > 0.0 && material.metallic < 1.0),
+                },
+            );
         }
         stats.materials = scene.materials.len();
         if data != self.material_data {
@@ -752,21 +799,22 @@ impl GpuScene {
             .water
             .iter()
             .filter_map(|water| {
-                let mesh = water.surface.realize().ok()?.tri_mesh();
-                if mesh.indices.is_empty() {
+                let geo = water.surface.realize().ok()?;
+                let (vertices, indices) = water_stream(&geo);
+                if indices.is_empty() {
                     return None;
                 }
-                for p in &mesh.positions {
+                for p in geo.positions() {
                     bounds.add(*p);
                 }
                 let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("water vertices"),
-                    contents: bytemuck::cast_slice(&mesh.positions.iter().map(|p| p.to_array()).collect::<Vec<_>>()),
+                    contents: bytemuck::cast_slice(&vertices),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
                 let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("water indices"),
-                    contents: bytemuck::cast_slice(&mesh.indices),
+                    contents: bytemuck::cast_slice(&indices),
                     usage: wgpu::BufferUsages::INDEX,
                 });
                 let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -788,7 +836,7 @@ impl GpuScene {
                 Some(GpuWater {
                     vertex,
                     index,
-                    count: mesh.indices.len() as u32 * 3,
+                    count: indices.len() as u32,
                     bind_group,
                 })
             })
@@ -967,16 +1015,12 @@ fn build_chunks(
 }
 
 /// The parts of a mesh with their materials found in `slots`.
-fn draw_parts(slots: &HashMap<String, (u32, bool)>, mesh: &GpuMesh) -> Vec<DrawPart> {
+fn draw_parts(slots: &HashMap<String, MaterialSlot>, mesh: &GpuMesh) -> Vec<DrawPart> {
     mesh.parts
         .iter()
-        .map(|part| {
-            let (material_offset, double_sided) = slots.get(&part.material).copied().unwrap_or((0, false));
-            DrawPart {
-                indices: part.indices.clone(),
-                material_offset,
-                double_sided,
-            }
+        .map(|part| DrawPart {
+            indices: part.indices.clone(),
+            material: slots.get(&part.material).copied().unwrap_or_default(),
         })
         .collect()
 }
@@ -1391,6 +1435,104 @@ fn add_curves_and_points<F: FnMut(&[RibbonVertex], &[u32])>(
         }
         ribbons.add(vertices, &indices);
     });
+}
+
+#[cfg(test)]
+mod plant_tests {
+    use super::*;
+    use crate::cull::{Culling, Lens, Selection, Stock, select};
+    use crate::lod::Level;
+
+    // Three trees in one Morton cell. The middle one is in the transition between
+    // the other two. A non-zero pose number must never become a GPU fade distance.
+    fn trees(lens: Lens, detail: f32, limit: usize) -> Selection {
+        let mut chunks = Vec::new();
+        let mut instances = Vec::new();
+        for z in [3.0, 0.0, -3.0] {
+            chunks.push(Chunk {
+                first: instances.len() as u32,
+                count: 1,
+                sphere: Vec4::new(0.0, 0.0, z, 1.0),
+                instance_radius: 1.0,
+                instance_reach: 2.0,
+                thin: 0.0,
+                ranks: [0.0, 1.0],
+                children: 0..0,
+            });
+            instances.push(InstanceRaw {
+                anchor: [0.0, -1.0, z, 2.0],
+                tint: [1.0; 4],
+                ..InstanceRaw::zeroed()
+            });
+        }
+        chunks.push(Chunk {
+            count: 3,
+            sphere: Vec4::W * 4.0,
+            children: 0..3,
+            ..chunks[0].clone()
+        });
+        let draw = MeshDraw {
+            mesh: 0,
+            triangles: 4,
+            parts: Vec::new(),
+            instances,
+            places: Vec::new(),
+            chunks,
+            roots: vec![3],
+            plant: Some(Plant {
+                poses: vec![(Arc::new(Geometry::new()), None); 2],
+                sprays: Vec::new(),
+            }),
+            hash: 0,
+        };
+        let levels = [(48.0, 0..12), (10.0, 12..18)].map(|(pixels, indices)| Level {
+            pixels,
+            indices,
+            parts: Vec::new(),
+        });
+        let view = Culling {
+            matrix: Mat4::ZERO,
+            lens,
+            eye: Vec3::Z * 19.0,
+            pixels: 100.0,
+            budget: 0,
+            limit,
+            finest: detail,
+            coarsest: detail,
+            margin: [0.0; 2],
+        };
+        let mut out = Selection::default();
+        select(
+            &[Stock {
+                draw: &draw,
+                levels: &levels,
+            }],
+            &view,
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn tree_transitions_are_per_instance_and_complementary() {
+        let out = trees(Lens::Perspective, 1.0, 0);
+        assert_eq!(out.triangles, 12);
+        assert_eq!(out.runs.len(), 2);
+        let fades: Vec<_> = out.instances.iter().map(|i| (i.anchor[2], i.tint[3])).collect();
+        assert_eq!(fades, [(3.0, 0.0), (0.0, 21.0), (0.0, -21.0), (-3.0, 0.0)]);
+    }
+
+    #[test]
+    fn ceilings_and_shadow_views_keep_complete_trees() {
+        let limited = trees(Lens::Perspective, 1.0, 8);
+        assert_eq!(limited.triangles, 8);
+        let shadows = trees(Lens::Parallel(10.0), 0.1, 0);
+        assert_eq!(shadows.triangles, 12);
+        for out in [limited, shadows] {
+            assert_eq!(out.instances.len(), 3);
+            assert!(out.instances.iter().all(|i| i.tint[3] == 0.0));
+        }
+    }
 }
 
 #[cfg(test)]
