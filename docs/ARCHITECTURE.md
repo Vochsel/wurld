@@ -766,7 +766,7 @@ cd web
 npm install
 npm run dev        # cargo (wasm32, release) + wasm-bindgen + library index, then Vite on :5173
 npm run build      # the same, then a type check and a static site in web/dist
-npm test           # script parity with native, then the smoke test against web/dist
+npm test           # script parity with native, then the studio, viewer and landing page tests against web/dist
 ```
 
 `scripts/build-wasm.mjs` builds the engine into `src/engine/pkg`; `scripts/build-library.mjs` copies `library/` into `public/library` and writes `index.json`: every asset, place and story with its header and parameters, and every data file with its size. The app fetches the index and the graph files at start and data files (a survey, a character) when a graph names their folder.
@@ -795,9 +795,23 @@ In the graph tab data flows down, inputs on a node's top edge and its output on 
 
 Keys: `Ctrl+Space` complete, `Ctrl+Z` and `Ctrl+Shift+Z` in the editor, `Ctrl+S` and `Ctrl+O` for files, `?` for the list; with the editor not focused, `Space` play, `,` and `.` step, `F` frame, `/` search the library. Below 860 pixels wide the viewport is on top and Code, Graph, Parameters and Library are tabs under it.
 
-URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a story, `?webgl` forces WebGL2, `?inline` runs the engine and scripts on the main thread, `?fresh` ignores the remembered session.
+The studio is `studio.html` (it was `index.html` before the landing page). URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a story, `?webgl` forces WebGL2, `?inline` runs the engine and scripts on the main thread, `?fresh` ignores the remembered session.
 
-`npm test` runs `web/test/parity.mjs` (see "Scripts") and then `web/test/smoke.mjs`, which drives the built app in headless Chromium with software GL: it waits for `pebble-flat` to open as code, cook and draw, checks the script's graph hash against the native one, moves a slider and edits a number in the code and checks the picture changes each time, checks completions for node names and parameters, checks a wrong parameter, a syntax error, an endless loop and a bad expression are each reported on their line while the viewport keeps its picture, looks at the graph tab and checks it refuses edits, renders a still, plays a story frame, opens a JSON asset as a script that makes the same graph, loads the phone layout, and fails on any console error. Screenshots go to `web/test/out/`. Playwright must be installed already; the script does not install it.
+`npm test` runs `web/test/parity.mjs` (see "Scripts"), `web/test/smoke.mjs`, `web/test/viewer.mjs` and `web/test/landing.mjs`. The smoke test drives the built studio in headless Chromium with software GL: it waits for `pebble-flat` to open as code, cook and draw, checks the script's graph hash against the native one, moves a slider and edits a number in the code and checks the picture changes each time, checks completions for node names and parameters, checks a wrong parameter, a syntax error, an endless loop and a bad expression are each reported on their line while the viewport keeps its picture, looks at the graph tab and checks it refuses edits, renders a still, plays a story frame, opens a JSON asset as a script that makes the same graph, loads the phone layout, and fails on any console error. Screenshots go to `web/test/out/`. Playwright must be installed already; the script does not install it.
+
+### The site and the landing page (`web/index.html`)
+
+`web/` builds three pages into `web/dist`: `index.html` (the landing page), `studio.html` (WURLD Studio) and `viewer.html`. Every URL is relative and Vite's `base` is `./`, so the site is plain static files that work from a sub-path such as `/wurld/`. `.github/workflows/pages.yml` builds it with a pinned toolchain and wasm-bindgen and deploys it to GitHub Pages; it runs by hand only (`workflow_dispatch`).
+
+The landing page's picture is the engine running. `web/src/landing/main.ts` opens `library/places/landing-oak/place.json` (one `plant/english-oak` at `lod` 2 in an 84 m `ground_cover` meadow at `lod` 3, both through `wind`) on the same engine worker as the studio, and shows lines of `place.js` with the defaults of its four parameters (`age`, `seed`, `hour`, `wind`) as number fields; a change is a `setOverride` and a cook. The wind is a function of time, so the page cooks once a frame: the cache keeps the grown tree and only the two `wind` nodes run again.
+
+- `public/landing/oak-poster.webp` is a path-traced still of the same script and camera (`public/landing/LICENCE.md` has the command). It shows at once and the canvas fades in over it on the first frame. The stage is wider than the page and runs off its right edge, which puts the tree right of the words; poster and canvas share that box, and the live lens is narrowed when the box is wider than 16 by 9, so the two line up at any size.
+- Drag or the arrow keys orbit; the wheel and vertical swipes are left to the page (`touch-action: pan-y pinch-zoom`). With reduced motion there is no sway and no wind clock: one cook, then one for each change. Off screen or in a hidden tab the page stops cooking.
+- With neither WebGPU nor WebGL 2 (`?nogl` pretends) the poster stays and the status line says why.
+- **Path trace this view** shows only when the engine has `Session.render`; it traces 512 pixels wide at 8 samples on the CPU in the worker, which blocks the live view until it is done. It does not use `createPathTrace` yet, so it is not progressive and never uses the GPU.
+- `window.wurldLanding` holds what the test reads: `live`, `error`, `cooks`, `firstFrameMs`, `cookMs`, `stats`, `values`, `paused`, `traced`, `snapshot()`.
+
+`web/test/landing.mjs` (part of `npm test`) serves `dist` under `/wurld/` to headless Chromium at 1440 by 900 and 390 by 844 and checks the poster, the fade to live, the triangle count, that the wind, `age`, `hour`, a drag and the arrow keys each change the picture, that the wheel scrolls the page, the path trace, the pause off screen, reduced motion, the message without WebGL, that `studio.html` opens, sideways scroll and console errors. `--shots <dir>` chooses where its pictures go.
 
 ### The viewer (`web/viewer.html`)
 
@@ -961,7 +975,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 cargo build --target wasm32-unknown-unknown -p wurld-web
 node tools/check-wasm.mjs                      # wasm results equal native results
-(cd web && npm install && npm run build && npm test)                                              # the studio, and its smoke test
+(cd web && npm install && npm run build && npm test)      # the site (landing page, studio, viewer) and its browser tests
 
 cargo run -p wurld-cli -- cook library/places/pebble-flat/place.json
 cargo run -p wurld-cli -- cook library/places/pebble-flat/place.json --set stones=100000 --frame 24

@@ -1,0 +1,146 @@
+{
+  "wurld": 1,
+  "kind": "place",
+  "meta": {
+    "id": "landing-oak",
+    "name": "Landing Oak",
+    "category": "example",
+    "tags": [
+      "example",
+      "tree",
+      "meadow",
+      "wind"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Invented. The oak is `plant/english-oak`, grown by `tree_grow`.",
+    "description": "One English oak in a windy meadow under a clear sky: the picture at the top of the landing page."
+  },
+  "params": [
+    {
+      "name": "age",
+      "type": "float",
+      "default": 60,
+      "min": 4.0,
+      "max": 90.0,
+      "doc": "Years the oak has grown. The same seed, older, is the same tree."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 3,
+      "min": 0.0,
+      "max": 99.0,
+      "doc": "Another seed is another tree."
+    },
+    {
+      "name": "hour",
+      "type": "float",
+      "default": 10,
+      "min": 6.0,
+      "max": 18.0,
+      "doc": "Local hour of day. Moves the sun."
+    },
+    {
+      "name": "wind",
+      "type": "string",
+      "default": "5",
+      "doc": "Wind speed in metres per second, or keys such as `0:3 5:14`."
+    }
+  ],
+  "nodes": {
+    "earth": {
+      "type": "surface",
+      "inputs": {
+        "in": "grid"
+      },
+      "params": {
+        "base_color": [
+          0.3,
+          0.42,
+          0.12
+        ],
+        "ior": 1,
+        "name": "landing-oak/earth",
+        "roughness": 1
+      }
+    },
+    "english_oak": {
+      "type": "asset:plant/english-oak",
+      "params": {
+        "age": "=ch(\"../age\")",
+        "lod": 2,
+        "seed": "=ch(\"../seed\")"
+      }
+    },
+    "grid": {
+      "type": "grid",
+      "params": {
+        "columns": 2,
+        "rows": 2,
+        "size": [
+          3000,
+          0,
+          3000
+        ]
+      }
+    },
+    "ground_cover": {
+      "type": "ground_cover",
+      "params": {
+        "density": 0.5,
+        "kind": "meadow",
+        "lod": 3,
+        "size": 84
+      }
+    },
+    "meadow": {
+      "type": "wind",
+      "inputs": {
+        "geometry": "ground_cover"
+      },
+      "params": {
+        "direction": "70",
+        "gustiness": "0.6",
+        "speed": "=ch(\"../wind\")"
+      }
+    },
+    "oak": {
+      "type": "wind",
+      "inputs": {
+        "geometry": "english_oak"
+      },
+      "params": {
+        "direction": "70",
+        "gustiness": "0.6",
+        "speed": "=ch(\"../wind\")"
+      }
+    },
+    "out": {
+      "type": "scene_output",
+      "inputs": {
+        "geometry": [
+          "earth",
+          "meadow",
+          "oak"
+        ]
+      },
+      "params": {
+        "camera_position": [
+          10.5,
+          1.5,
+          35
+        ],
+        "camera_target": [
+          0,
+          10,
+          0
+        ],
+        "fov": 42,
+        "sun_azimuth": "=75 + (ch(\"../hour\") - 6) * 17.5",
+        "sun_elevation": "=max(4, 58 - abs(ch(\"../hour\") - 12) * 9)"
+      }
+    }
+  },
+  "output": "out"
+}

@@ -1,0 +1,72 @@
+# Builds the site (landing page, studio, viewer) and publishes it to GitHub Pages.
+# Run by hand only: Pages must first be switched on for the repository
+# (Settings, Pages, Source: GitHub Actions). The site uses relative URLs,
+# so it works from https://<owner>.github.io/wurld/.
+name: Pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: '1.100.1'
+  # The crate pins wasm-bindgen to this version; the CLI must match exactly (web/scripts/build-wasm.mjs).
+  WASM_BINDGEN: '0.2.131'
+  NODE: '22'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust with the wasm target
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/wasm-bindgen
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: pages-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ env.WASM_BINDGEN }}-${{ hashFiles('Cargo.lock') }}
+      - name: wasm-bindgen
+        run: |
+          if ! wasm-bindgen --version 2>/dev/null | grep -q "$WASM_BINDGEN"; then
+            cargo install wasm-bindgen-cli --version "$WASM_BINDGEN" --locked --force
+          fi
+      - name: ffmpeg, for the viewer's sound loops
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the site
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

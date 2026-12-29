@@ -18,7 +18,7 @@ the crates; if code and document disagree, fix one in the same change.
 | `crates/wurld-render`, `wurld-gpu`, `wurld-io` | CPU path tracer and grading; realtime renderer; GLB, OBJ, PNG, EXR, surveys |
 | `crates/wurld-pipeline` | productions: stage graph, caching, QC, shot templates, sound |
 | `crates/wurld-cli` | the `wurld` binary and its library |
-| `crates/wurld-web`, `web/` | the wasm API and WURLD Studio (browser) |
+| `crates/wurld-web`, `web/` | the wasm API; the site: landing page, WURLD Studio and the viewer (browser) |
 | `library/assets`, `places`, `productions` | everything made with WURLD: scripts (`.js`) and graphs (`.json`), one folder per place and production |
 | `tools/camera` | camera paths from real footage (Python) |
 | `.agents/skills` | how to do each job; start with `wurld-film` |
@@ -43,6 +43,7 @@ cargo test -p <crate>
 cargo clippy -p <crate> --all-targets -- -D warnings
 cargo fmt --check
 python3 tools/camera/test_solve_to_route.py
+(cd web && npm ci && npm run build && npm test)     # the site: landing page (index.html), studio.html, viewer.html
 ```
 
 `cargo test -p wurld-nodes --test library` cooks every library file; `cargo test --release -p wurld-cli --test make`

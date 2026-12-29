@@ -86,7 +86,7 @@ async function open(viewport, query) {
   const page = await context.newPage()
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()))
   page.on('pageerror', (error) => errors.push(`uncaught: ${error.message}`))
-  await page.goto(`${base}?fresh&test&${query}`)
+  await page.goto(`${base}studio.html?fresh&test&${query}`)
   return page
 }
 
