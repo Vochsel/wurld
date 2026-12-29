@@ -6,6 +6,7 @@
 //! edited only renders what is new. Frames are then graded, joined across
 //! transitions, captioned and piped to ffmpeg.
 
+use crate::device::Device;
 use crate::shoot::frame_channels;
 use crate::{cook_scene, evaluator};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,8 @@ use wurld_render::{History, RenderSettings};
 
 /// Bump when the renderer's pictures change, so old takes are not reused.
 const RENDER_VERSION: u64 = 4;
+/// Mixed into the key of takes made on the GPU; raise it when `wurld_gpu::pt` changes its pictures.
+const GPU_VERSION: u64 = 0x6770_7501;
 
 /// The grades of a film: a default and overrides per shot id. Stored as JSON
 /// beside the story (`<story>.look.json`) or given by path.
@@ -82,6 +85,8 @@ pub struct FilmOptions {
     pub titles: bool,
     /// x264 quality: lower is better and larger. 18 is visually lossless.
     pub crf: u32,
+    /// The path tracer that renders the takes. Takes are cached per device.
+    pub device: Device,
 }
 
 impl Default for FilmOptions {
@@ -102,6 +107,7 @@ impl Default for FilmOptions {
             look: None,
             titles: false,
             crf: 18,
+            device: Device::Cpu,
         }
     }
 }
@@ -202,6 +208,9 @@ struct Shooting<'a> {
     denoise: bool,
     draft: bool,
     cache: PathBuf,
+    /// The device asked for, and the one it is on this machine: `Cpu` or `Gpu`.
+    device: Device,
+    resolved: Device,
 }
 
 impl Shooting<'_> {
@@ -218,42 +227,57 @@ impl Shooting<'_> {
             None
         };
         let time = ((shot.time + take.local * shot.speed) as f32).max(0.0);
-        let mut hasher = StableHasher::new();
-        hasher
-            .u64(RENDER_VERSION)
-            .u64(content_hash(&scene))
-            .u64(content_hash(&(&camera, &camera_close)))
-            .u64(self.width as u64)
-            .u64(self.height as u64)
-            .u64(self.samples as u64)
-            .u64(self.max_bounces as u64)
-            .u64(
-                self.denoise as u64
-                    + 2 * self.draft as u64
-                    + 4 * (self.denoise && crate::clean::oidn().is_some()) as u64,
-            )
-            .f64(shutter as f64)
-            .f64(time as f64);
-        let key = hasher.finish();
-        let path = self.cache.join(format!("takes/{key:016x}.exr"));
-        if path.is_file() {
-            return Ok((path, false));
+        // A take is keyed by the device that makes it: the GPU's picture matches the CPU's
+        // to within noise, not to the bit. A scene the GPU cannot hold is made on the CPU,
+        // under the CPU's key.
+        let mut made = None;
+        for on in [self.resolved, Device::Cpu] {
+            let mut hasher = StableHasher::new();
+            hasher
+                .u64(RENDER_VERSION)
+                .u64(content_hash(&scene))
+                .u64(content_hash(&(&camera, &camera_close)))
+                .u64(self.width as u64)
+                .u64(self.height as u64)
+                .u64(self.samples as u64)
+                .u64(self.max_bounces as u64)
+                .u64(
+                    self.denoise as u64
+                        + 2 * self.draft as u64
+                        + 4 * (self.denoise && crate::clean::oidn().is_some()) as u64,
+                )
+                .f64(shutter as f64)
+                .f64(time as f64);
+            if on == Device::Gpu {
+                hasher.u64(GPU_VERSION);
+            }
+            let key = hasher.finish();
+            let path = self.cache.join(format!("takes/{key:016x}.exr"));
+            if path.is_file() {
+                return Ok((path, false));
+            }
+            let settings = RenderSettings {
+                width: self.width,
+                height: self.height,
+                samples: self.samples,
+                max_bounces: self.max_bounces,
+                max_volume_bounces: if self.draft { 4 } else { 12 },
+                camera: Some(camera.clone()),
+                camera_close: camera_close.clone(),
+                shutter,
+                time,
+                // Noise differs between different pictures and repeats for identical ones.
+                seed: key as u32,
+                ..Default::default()
+            };
+            let asked = if on == Device::Cpu { Device::Cpu } else { self.device };
+            let (frame, _, used) = crate::device::render(asked, &scene, &settings)?;
+            if used == on {
+                made = Some((frame, path));
+                break;
+            }
         }
-        let settings = RenderSettings {
-            width: self.width,
-            height: self.height,
-            samples: self.samples,
-            max_bounces: self.max_bounces,
-            max_volume_bounces: if self.draft { 4 } else { 12 },
-            camera: Some(camera),
-            camera_close,
-            shutter,
-            time,
-            // Noise differs between different pictures and repeats for identical ones.
-            seed: key as u32,
-            ..Default::default()
-        };
-        let mut frame = wurld_render::render_frame(&scene, &settings);
+        let (mut frame, path) = made.expect("the CPU renders what it is asked to");
         if self.denoise {
             crate::clean::denoise(&mut frame)?;
         }
@@ -470,6 +494,11 @@ pub fn film(
         .unwrap_or_else(|| beside.join(".wurld-cache"))
         .join(story.id.replace('/', "_"));
     std::fs::create_dir_all(cache.join("takes")).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    let resolved = options.device.resolve()?;
+    if resolved == Device::Gpu {
+        let adapter = crate::device::adapter(options.device == Device::Gpu)?;
+        progress(&format!("path tracing on the GPU: {adapter}"));
+    }
     let shooting = Shooting {
         story: &story,
         shots: shots.clone(),
@@ -492,6 +521,8 @@ pub fn film(
         },
         denoise: options.denoise,
         draft: options.draft,
+        device: options.device,
+        resolved,
         cache: cache.clone(),
     };
     let frames = plan(&story, &shots, options)?;

@@ -17,6 +17,11 @@ struct Cli {
     /// nearest `library` folder beside or above the file, or the current folder.
     #[arg(long, global = true)]
     library: Option<PathBuf>,
+    /// The path tracer for render, film, make and bench: `cpu` (the reference: the same bits
+    /// everywhere), `gpu` (any adapter, software included; fails without one), or `auto`
+    /// (the GPU if there is a hardware one and the scene fits it, else the CPU).
+    #[arg(long, global = true, default_value = "auto")]
+    device: String,
     #[command(subcommand)]
     command: Command,
 }
@@ -74,6 +79,21 @@ enum Command {
         options: CookOptions,
         #[command(flatten)]
         look: LookOptions,
+    },
+    /// Time the CPU and GPU path tracers on a place or asset: paths and samples per second.
+    Bench {
+        file: PathBuf,
+        #[command(flatten)]
+        options: CookOptions,
+        /// A camera of the scene by name. The default is its first camera.
+        #[arg(long)]
+        camera: Option<String>,
+        /// Width and height in pixels.
+        #[arg(long, default_value = "320x180")]
+        size: String,
+        /// Paths per pixel that are timed, after one that is not.
+        #[arg(long, default_value_t = 8)]
+        samples: u32,
     },
     /// Render a story to a film (.mp4). Takes are cached, so a stopped run resumes.
     Film {
@@ -295,6 +315,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let library = |beside: &Path| -> PathBuf { library_for(beside, cli.library.as_deref()) };
+    let device = wurld_cli::device::Device::parse(&cli.device)?;
     match &cli.command {
         Command::New { kind, id } => new(&library(Path::new("./x")), kind, id)?,
         Command::Cook {
@@ -446,6 +467,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 shutter: *shutter,
                 look,
                 titles: *titles,
+                device,
                 ..Default::default()
             };
             let report = film(story, &library(story), &options, &|line| println!("{line}"))?;
@@ -469,7 +491,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             look,
         } => {
             let (graph, mut evaluator) = open(file, &library(file))?;
-            let (still_options, lut) = look.still(graph.kind == wurld_graph::GraphKind::Asset)?;
+            let (mut still_options, lut) = look.still(graph.kind == wurld_graph::GraphKind::Asset)?;
+            still_options.device = device;
             let still = wurld_cli::shoot::shoot(
                 &graph,
                 &mut evaluator,
@@ -480,11 +503,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             .map_err(|e| format!("{}: {e}", file.display()))?;
             wurld_cli::shoot::save(&still, output)?;
             println!(
-                "wrote {} ({}x{}, {} spp; {} triangles in {} objects, {} instances; cook {:.2} s, render {:.2} s, finish {:.2} s)",
+                "wrote {} ({}x{}, {} spp on the {}; {} triangles in {} objects, {} instances; cook {:.2} s, render {:.2} s, finish {:.2} s)",
                 output.display(),
                 still.frame.width,
                 still.frame.height,
                 still_options.samples,
+                still.device.name(),
                 still.stats.triangles,
                 still.stats.objects,
                 still.stats.instances,
@@ -531,7 +555,24 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             dry_run,
             force,
             jobs,
-        } => return commands::make(&cli, production, run, stage, shot, *dry_run, *force, *jobs),
+        } => return commands::make(&cli, production, run, stage, shot, *dry_run, *force, *jobs, device),
+        Command::Bench {
+            file,
+            options,
+            camera,
+            size,
+            samples,
+        } => {
+            return commands::bench(
+                &cli,
+                file,
+                &options.context()?,
+                camera.as_deref(),
+                size,
+                *samples,
+                device,
+            );
+        }
         Command::Status { production, run, json } => return commands::status(&cli, production, run, *json),
         Command::Review {
             production,

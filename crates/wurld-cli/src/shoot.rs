@@ -24,6 +24,8 @@ pub struct StillOptions {
     pub shutter: f32,
     pub max_bounces: u32,
     pub no_clouds: bool,
+    /// The path tracer that renders.
+    pub device: crate::device::Device,
 }
 
 impl Default for StillOptions {
@@ -39,6 +41,7 @@ impl Default for StillOptions {
             shutter: 0.0,
             max_bounces: 6,
             no_clouds: false,
+            device: crate::device::Device::Cpu,
         }
     }
 }
@@ -70,6 +73,8 @@ pub struct Still {
     /// The graded picture, display-linear 0..1.
     pub picture: Image,
     pub stats: SceneStats,
+    /// The device that rendered: `Cpu` or `Gpu`.
+    pub device: crate::device::Device,
     pub cook_seconds: f64,
     pub render_seconds: f64,
     pub finish_seconds: f64,
@@ -97,7 +102,7 @@ pub fn shoot_scene(scene: &Scene, options: &StillOptions, time: f32, lut: Option
         ..Default::default()
     };
     let start = Instant::now();
-    let (mut frame, stats) = wurld_render::render_frame_stats(scene, &settings);
+    let (mut frame, stats, device) = crate::device::render(options.device, scene, &settings)?;
     let render_seconds = start.elapsed().as_secs_f64();
     let start = Instant::now();
     if options.denoise {
@@ -115,6 +120,7 @@ pub fn shoot_scene(scene: &Scene, options: &StillOptions, time: f32, lut: Option
         frame,
         picture,
         stats,
+        device,
         cook_seconds: 0.0,
         render_seconds,
         finish_seconds: start.elapsed().as_secs_f64(),

@@ -1550,10 +1550,12 @@ name = "wurld-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "pollster",
  "serde",
  "serde_json",
  "wurld-anim",
  "wurld-core",
+ "wurld-gpu",
  "wurld-graph",
  "wurld-io",
  "wurld-nodes",
