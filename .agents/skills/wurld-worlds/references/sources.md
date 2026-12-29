@@ -42,6 +42,16 @@ Omit `--output` to update the world. Input files are cached under `.cache/<id>/`
 
 The near and far grids are square and centred. A 1,600 m near span and 9,600 m far span suit the current renderer. The canopy and WorldCover downloads each use one source tile around the centre. Near a boundary, check for a straight seam or empty coverage and mosaic adjacent tiles before accepting the bake. A flat building roof in a surface model can produce a false hill. Check the creek profile in section before placing a bridge.
 
+### A street of buildings
+
+A venue’s map comes from [Overture Maps](https://docs.overturemaps.org/guides/buildings/), OpenStreetMap and Terrarium terrain tiles. The Warren View’s was downloaded on 26 December 2026.
+
+- Overture’s buildings combine OpenStreetMap with Microsoft ML Buildings. Its streets combine OpenStreetMap with TomTom. Both themes are published under the [ODbL](https://opendatacommons.org/licenses/odbl/1-0/), and the local copy keeps that licence. Record which sources appear in the clipped area, since they differ by region.
+- Few houses have a height. About half the buildings around the Warren View do. The rest use the number of floors or the size of the outline.
+- Roads carry a class, not a width. Compare the class width with an aerial or a photograph, and correct it in the recipe’s `roads`.
+- Terrain tiles include roofs and trees where the source is a surface model. Smooth them, then check the slope of the footpath against a photograph taken at street level.
+- Publish the adapted map with its credits inside it, in `sources`. Remove any identifiers that belong to another application.
+
 ## Earth and satellite mosaics
 
 1. Start with NASA Earth Observatory’s [December Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry/), [GEBCO topography and bathymetry](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/topography-bathymetry-maps/) and [Black Marble night lights](https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps/). Select the 500 m tile that contains the whole regional footprint. A tile seam needs adjacent inputs. The cloud layer derives from [Solar System Scope](https://www.solarsystemscope.com/textures/) under CC BY 4.0.
