@@ -26,7 +26,7 @@ use wurld_render::text::{Font, Title};
 use wurld_render::{History, RenderSettings};
 
 /// Bump when the renderer's pictures change, so old takes are not reused.
-const RENDER_VERSION: u64 = 4;
+const RENDER_VERSION: u64 = 5;
 
 /// The grades of a film: a default and overrides per shot id. Stored as JSON
 /// beside the story (`<story>.look.json`) or given by path.

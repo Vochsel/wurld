@@ -14,7 +14,7 @@
     "licence": "CC0-1.0",
     "author": "WURLD",
     "source": "Procedural: grown year by year by `tree_grow` from the `poinciana` species preset.",
-    "description": "A poinciana: a short trunk under a wide, flat-topped umbrella of fine feathery foliage.",
+    "description": "A poinciana: a short trunk under a wide, flat-topped umbrella of fine feathery foliage. Set `bloom` for its scarlet summer flowers.",
     "preview": {
       "camera": {
         "name": "preview",
@@ -74,6 +74,14 @@
       "min": 0,
       "max": 3,
       "doc": "Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far, 3 distant (a few thousand polygons)."
+    },
+    {
+      "name": "bloom",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "doc": "Fraction of the sunlit sprays in flower. 0.7 is the scarlet summer flush."
     }
   ],
   "nodes": {
@@ -85,7 +93,8 @@
         "height": "=ch(\"../height\")",
         "seed": "=ch(\"../seed\")",
         "lod": "=ch(\"../lod\")",
-        "materials": "plant/poinciana"
+        "materials": "plant/poinciana",
+        "bloom": "=ch(\"../bloom\")"
       }
     }
   },

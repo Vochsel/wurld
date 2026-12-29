@@ -54,6 +54,9 @@ pub struct Axis {
     phyllo: f32,
     shed: bool,
     keep: u16,
+    /// The way this limb is wandering: it changes slowly, so a limb bends
+    /// in long curves and elbows rather than trembling.
+    drift: Vec3,
 }
 
 struct Bud {
@@ -204,7 +207,9 @@ impl Sim<'_> {
         // Near the ground there is grass, browsing and half a sky.
         let clear = self.sp.clear * self.canopy;
         let bole = if clear > 0.0 {
-            (1.6 * p.y / clear - 0.6).clamp(0.0, 1.0)
+            // A seedling is all in the light: the bole clears as the tree rises.
+            let young = 1.0 - wurld_core::math::smoothstep(1.5, 5.0, self.canopy);
+            (1.6 * p.y / clear - 0.6).clamp(0.0, 1.0).max(young)
         } else {
             1.0
         };
@@ -317,6 +322,12 @@ impl Sim<'_> {
             let node = &self.nodes[first as usize];
             let age = year - axis.year;
             let barren = node.weight <= 0.0 && age >= keep_years;
+            // The crown lifts: limbs that set out from the shaded bole are
+            // pruned as the tree rises above them.
+            let low = axis.order == 1
+                && age >= 3
+                && self.sp.clear > 0.0
+                && self.nodes[axis.attach as usize].pos.y < 0.3 * self.sp.clear * self.canopy;
             // The darker a branch, the likelier this is its last year.
             let want = if age >= 3 && node.weight > 0.0 {
                 ((shed_below - node.q / node.weight) / shed_below.max(1e-6)).clamp(0.0, 1.0)
@@ -325,8 +336,9 @@ impl Sim<'_> {
             };
             // Wood costs upkeep: a long bare stick with one lit tip does not pay.
             let poor = age >= 3 && node.count < 400 && node.q / (node.count as f32) < poor_below;
-            let starved =
-                (want > 0.0 && self.rng.chance((4.0 * want * want).min(1.0))) || (poor && self.rng.chance(0.5));
+            let starved = (want > 0.0 && self.rng.chance((4.0 * want * want).min(1.0)))
+                || (poor && self.rng.chance(0.5))
+                || (low && self.rng.chance(0.2));
             if barren || starved {
                 axis.shed = true;
                 any = true;
@@ -471,6 +483,7 @@ impl Sim<'_> {
                 phyllo: self.rng.f32() * TAU,
                 shed: false,
                 keep: 0,
+                drift: Vec3::ZERO,
             });
             (self.axes.len() as u32 - 1, 0)
         };
@@ -484,15 +497,26 @@ impl Sim<'_> {
         } else {
             0.0
         };
+        // A limb holds a bend for a few years, then takes another.
+        let drift = {
+            let turn = self.rng.on_sphere();
+            let d = &mut self.axes[axis as usize].drift;
+            *d = (*d * 0.72 + turn * 0.7).clamp_length_max(1.0);
+            *d
+        };
+        // The angle to the horizon a side branch settles at.
+        let settle = sp.rise + (0.92 - sp.rise) * vigor * vigor;
         let mut prev = start;
         let mut alive = true;
         for k in 0..count {
             let from = self.nodes[prev as usize].pos;
             let sky = self.open_sky(from + dir * length);
-            let wander = self.rng.on_sphere() * (0.3 * gnarl);
+            let wander = self.rng.on_sphere() * (0.18 * gnarl) + drift * (0.2 * gnarl);
             let mut pull = Vec3::Y * (tropism - 0.25 * weep);
             if leader {
                 pull += self.lean * 0.25;
+            } else if sp.level > 0.0 && weep <= 0.0 {
+                pull.y += sp.level * (settle - dir.y);
             }
             dir = (dir + sky * sp.seek + pull + wander).normalize_or(dir);
             let pos = from + dir * length;
@@ -545,6 +569,18 @@ impl Sim<'_> {
                             dead: false,
                         });
                     }
+                } else if leader && self.rng.chance(sp.buds * 0.3) {
+                    // Lesser branches between the tiers.
+                    let out = Quat::from_axis_angle(dir, self.rng.f32() * TAU) * dir.any_orthonormal_vector();
+                    self.buds.push(Bud {
+                        node: prev,
+                        dir: (dir * cos(angle) + out * sin(angle)).normalize(),
+                        terminal: false,
+                        born: year,
+                        rank: rank * 0.6,
+                        light: 0.0,
+                        dead: false,
+                    });
                 } else if !leader && (last || self.rng.chance(sp.buds * 0.5)) {
                     let pairs = if last { 2 } else { 1 };
                     for i in 0..pairs {
@@ -666,6 +702,7 @@ pub fn grow(sp: &Species, p: &GrowParams) -> Skeleton {
             phyllo: sim.rng.f32() * TAU,
             shed: false,
             keep: 0,
+            drift: Vec3::ZERO,
         });
         sim.nodes.push(Node {
             pos: base,
@@ -803,6 +840,8 @@ fn finish(sim: Sim, age: u16) -> Skeleton {
     if sp.sag > 0.0 {
         let rest: Vec<Vec3> = nodes.iter().map(|n| n.pos).collect();
         let mut turn = vec![Quat::IDENTITY; n];
+        // How far each node has been turned down, in radians.
+        let mut tilt = vec![0.0f32; n];
         for i in 0..n {
             let parent = nodes[i].parent;
             if parent == NONE {
@@ -814,13 +853,31 @@ fn finish(sim: Sim, age: u16) -> Skeleton {
             let flat = (1.0 - dir.y * dir.y).max(0.0).sqrt();
             let order = axes[nodes[i].axis as usize].order;
             let thin = (sp.twig_radius / nodes[i].radius.max(1e-4)).sqrt();
-            let angle = if order == 0 {
+            // Old wood has carried its load for years; this year's shoots
+            // have not, and grow back towards the light from wherever the
+            // limb has sunk to: the upturned ends of a heavy bough.
+            let years = age.saturating_sub(nodes[i].year) as f32;
+            let young = years <= 2.0;
+            let mut angle = if order == 0 {
                 0.0
             } else {
-                (sp.sag * flat * 0.016 * (0.12 + thin)).min(0.05)
+                (sp.sag
+                    * flat
+                    * 0.016
+                    * (0.12 + thin)
+                    * if young {
+                        0.35
+                    } else {
+                        0.6 + 0.9 * (years / 14.0).min(1.0)
+                    })
+                .min(0.05)
             };
+            if young && order > 0 {
+                angle -= (tilt[p] * 0.22 * sp.upturn * flat).min(0.07);
+            }
+            tilt[i] = (tilt[p] + angle).max(0.0);
             let axis = dir.cross(Vec3::NEG_Y).normalize_or_zero();
-            let bend = if axis == Vec3::ZERO || angle <= 0.0 {
+            let bend = if axis == Vec3::ZERO || angle == 0.0 {
                 Quat::IDENTITY
             } else {
                 Quat::from_axis_angle(axis, angle)
@@ -830,6 +887,28 @@ fn finish(sim: Sim, age: u16) -> Skeleton {
             // Limbs come to rest on the ground, not under it.
             pos.y = pos.y.max(nodes[i].radius + 0.02);
             nodes[i].pos = pos;
+        }
+    }
+    // Girth. The pipe model gives the proportions of the wood; how thick
+    // the trunk has grown is a matter of years in the open. Twigs keep
+    // their size and the structural wood takes up the difference.
+    if sp.ring > 0.0 {
+        let trunk = nodes
+            .iter()
+            .filter(|n| n.parent == NONE)
+            .fold(0.0f32, |r, n| r.max(n.radius));
+        let stems = sp.stems.max(1) as f32;
+        let target = sp.ring
+            * pow(age as f32, 0.8)
+            * pow(sim.p.vigor.clamp(0.05, 4.0), 0.6)
+            * (1.0 - 0.3 * sim.p.crowding.clamp(0.0, 1.0))
+            / stems.sqrt();
+        if trunk > 1e-4 {
+            let scale = (target / trunk).clamp(0.8, 2.4);
+            for node in &mut nodes {
+                let w = wurld_core::math::smoothstep(sp.twig_radius * 2.0, sp.twig_radius * 16.0, node.radius);
+                node.radius *= 1.0 + (scale - 1.0) * w;
+            }
         }
     }
     let height = nodes.iter().fold(0.0f32, |h, n| h.max(n.pos.y));

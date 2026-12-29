@@ -14,9 +14,17 @@
   "params": [
     {"name": "hour", "type": "float", "default": 7.3, "min": 0, "max": 24, "doc": "Local hour of day on 28 December. Sets where the sun stands."},
     {"name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "coastal", "mist", "overcast", "rain", "golden_hour", "night"], "doc": "The sky: clear, scattered coastal cloud, valley mist, overcast, rain, a low evening sun, or moonlight."},
-    {"name": "tree_lod", "type": "int", "default": 2, "min": 0, "max": 3, "doc": "Level of detail of the trees: 0 hero, 1 mid, 2 far, 3 distant stand-ins."}
+    {"name": "tree_lod", "type": "int", "default": 2, "min": 0, "max": 3, "doc": "Level of detail of the trees: 0 hero, 1 mid, 2 far, 3 distant stand-ins."},
+    {"name": "wind", "type": "string", "default": "2.5", "doc": "Wind speed in metres per second: a number, or keys over the shot as `seconds:value` (`0:3 2:14 5:6` is a gust rising and passing). 3 is a light breeze, 8 fresh, 14 a gale."},
+    {"name": "wind_direction", "type": "string", "default": "115", "doc": "Compass bearing the wind blows towards, in degrees: a number or keys."},
+    {"name": "gustiness", "type": "string", "default": "0.6", "doc": "0 is steady air; 1 swings between lulls and gusts of twice the mean. Gusts travel downwind through the trees."}
   ],
   "nodes": {
+    "trees_blown": {"type": "wind", "inputs": {"geometry": "trees"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}, "note": "Wind is keyed per shot through the place's `wind`, `wind_direction` and `gustiness`. Every tree, reed and tussock leans and shakes with the gust passing over it, and carries velocities for motion blur."},
+    "hand_trees_blown": {"type": "wind", "inputs": {"geometry": "hand_trees"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
+    "far_trees_blown": {"type": "wind", "inputs": {"geometry": "far_trees"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
+    "reeds_blown": {"type": "wind", "inputs": {"geometry": "reeds"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
+    "tussocks_blown": {"type": "wind", "inputs": {"geometry": "tussocks"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
     "apron": {"type": "material_assign", "inputs": {"in": "apron_lay", "material": "cartpath_matref"}},
     "apron_lay": {"type": "hf_drape", "inputs": {"shapes": "aprons", "terrain": "ground"}, "params": {"spacing": 0.6, "offset": 0.05, "half_width": 1.2}},
     "aprons": {
@@ -27,7 +35,7 @@
     "assembled": {
       "type": "scene_output",
       "inputs": {
-        "geometry": ["course", "country", "trees", "reeds", "flags", "sand", "putting", "teeing", "tarmac", "tarmac_far", "cartpath", "lips", "stones", "tussocks", "hand_trees", "fence_n", "fence_s", "power", "bridges", "apron", "clubhouse", "retaining", "people", "carts", "car_park_top", "cars", "markers", "balls", "horizon", "far_trees", "cover_turf", "cover_rough", "cover_tee"],
+        "geometry": ["course", "country", "trees_blown", "reeds_blown", "flags", "sand", "putting", "teeing", "tarmac", "tarmac_far", "cartpath", "lips", "stones", "tussocks_blown", "hand_trees_blown", "fence_n", "fence_s", "power", "bridges", "apron", "clubhouse", "retaining", "people", "carts", "car_park_top", "cars", "markers", "balls", "horizon", "far_trees_blown", "cover_turf", "cover_rough", "cover_tee"],
         "water": ["creek_water", "burn_water", "pond_water"]
       }
     },
@@ -484,41 +492,7 @@
     "hand_gum_tree": {"type": "asset:plant/gum", "params": {"seed": 5, "lod": "=ch(\"../tree_lod\")"}},
     "hand_poinciana": {"type": "wrangle", "inputs": {"in": "hand_poinciana_at"}, "params": {"code": "i@variant = 4; @pscale = @P.y / 9; i@id = 4 * 100 + @elemnum;"}},
     "hand_poinciana_at": {"type": "curve", "params": {"points": "52.8 10.64 143.3, -104.4 15.1 3.6", "components": "xyz"}},
-    "hand_poinciana_tree": {
-      "type": "tree",
-      "params": {
-        "height": 9,
-        "seed": 5,
-        "lod": "=ch(\"../tree_lod\")",
-        "materials": "teven/poinciana",
-        "crown_width": 1.65,
-        "crown_base": 0.3,
-        "crown_shape": "umbrella",
-        "trunk_radius": 0.26,
-        "fork_height": 0.3,
-        "forks": 4,
-        "branches": 20,
-        "children": 4,
-        "levels": 3,
-        "branch_angle": 70,
-        "gravity": 0.05,
-        "gnarl": 0.55,
-        "leaf_shape": "lance",
-        "leaf_length": 0.1,
-        "leaf_width": 0.03,
-        "leaf_droop": 0.2,
-        "spray_length": 0.6,
-        "spray_leaves": 16,
-        "spray_twigs": 4,
-        "density": 3.2,
-        "bark_color": [0.2159, 0.162, 0.117],
-        "bark_color2": [0.0887, 0.0648, 0.0452],
-        "leaf_color": [0.8, 0.16, 0.02],
-        "leaf_color2": [0.95, 0.45, 0.05],
-        "leaf_gloss": 0.3
-      },
-      "note": "The poinciana by the third tee in its summer flush, as the legacy recipe had it (`flush: 'flower'`): the library asset's shape with flame-coloured foliage."
-    },
+    "hand_poinciana_tree": {"type": "asset:plant/poinciana", "params": {"seed": 5, "lod": "=ch(\"../tree_lod\")", "age": 35, "height": 9, "bloom": 0.7}, "note": "The poinciana by the third tee in its summer flush: a short bole and a wide flat crown, scarlet where the sun reaches it."},
     "hand_points": {"type": "merge", "inputs": {"in": ["hand_gum", "hand_camphor", "hand_rain", "hand_fig", "hand_poinciana", "hand_fan_palm"]}},
     "hand_rain": {"type": "wrangle", "inputs": {"in": "hand_rain_at"}, "params": {"code": "i@variant = 2; @pscale = @P.y / 24; i@id = 2 * 100 + @elemnum;"}},
     "hand_rain_at": {"type": "curve", "params": {"points": "-22.4 6.34 103.22, -93.8 8.1 107.4, -129.7 8.3 129.8, 60.55 8.46 130.36", "components": "xyz"}},
@@ -734,7 +708,7 @@
     "sky": {
       "type": "scene_environment",
       "inputs": {"scene": "assembled"},
-      "params": {"weather": "=ch(\"../weather\")", "hour": "=ch(\"../hour\")", "latitude": -28.80635, "longitude": 153.4839, "month": 12, "day": 28, "utc_offset": 11},
+      "params": {"weather": "=ch(\"../weather\")", "hour": "=ch(\"../hour\")", "fog_scale": 0.4, "latitude": -28.80635, "longitude": 153.4839, "month": 12, "day": 28, "utc_offset": 11},
       "note": "Teven, New South Wales, on 28 December (daylight saving, UTC+11)."
     },
     "stand_a": {

@@ -6,7 +6,7 @@
 use super::bark::bark;
 use super::foliage::leaf_material;
 use super::grow::{NONE, STUB, Skeleton};
-use super::leaves::cluster;
+use super::leaves::{Soup, Sprig, spray};
 use super::par_map;
 use super::species::{LeafKind, Species};
 use crate::util::kit::{named_by_content, transport_frames};
@@ -24,6 +24,9 @@ pub struct SkinParams {
     pub detail: f32,
     /// Fraction of the leaves kept: 0 is a winter tree.
     pub foliage: f32,
+    /// Fraction of the sunlit sprays that are in flower, and the colour of the flowers.
+    pub bloom: f32,
+    pub bloom_color: Vec3,
     pub prefix: String,
     pub seed: u32,
 }
@@ -197,6 +200,22 @@ fn tube(part: &mut Part, rail: &Rail, look: &TubeLook, u: impl Fn(f32) -> f32) {
             }
             let (height, colour) = if simple && k > 0 {
                 (0.0, *part.cd.last().expect("the ring has a first point"))
+            } else if simple {
+                // One colour for the ring: the mean of the bark round it, so a
+                // coarse limb is not striped by whichever crack a sample fell in.
+                let mut mean = Vec3::ZERO;
+                for j in 0..5 {
+                    let a = (j as f32 + 0.37) / 5.0 * TAU;
+                    mean += bark(
+                        &look.sp.bark,
+                        Vec2::new(cos(a), sin(a)) * r,
+                        s + 0.21 * j as f32 * r,
+                        radius,
+                        look.seed,
+                    )
+                    .1;
+                }
+                (0.0, mean / 5.0 * look.tone)
             } else {
                 let around = Vec2::new(cos(angle), sin(angle)) * r;
                 let (h, c) = bark(&look.sp.bark, around, s, radius, look.seed);
@@ -259,6 +278,24 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
         .iter()
         .filter(|n| n.parent == NONE)
         .fold(0.0f32, |r, n| r.max(n.radius));
+    // The bough (limb off the trunk) each axis belongs to, and the few
+    // small twigs that have died and stand bare. A parent axis always
+    // comes before its children.
+    let mut bough: Vec<u32> = (0..sk.axes.len() as u32).collect();
+    let mut dead_twig = vec![false; sk.axes.len()];
+    for (a, axis) in sk.axes.iter().enumerate() {
+        if axis.attach == NONE {
+            continue;
+        }
+        let pa = nodes[axis.attach as usize].axis as usize;
+        if axis.order >= 2 {
+            bough[a] = bough[pa];
+        }
+        dead_twig[a] = dead_twig[pa]
+            || (axis.order >= 2
+                && (2..=16).contains(&axis_nodes[a].len())
+                && rand01(p.seed ^ 0xdead, a as u32) < sp.deadwood);
+    }
 
     // Wind joints: limbs that matter at this level of detail. Lesser twigs
     // ride on the limb they grow from.
@@ -431,7 +468,13 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
             detail: p.detail,
             seed: p.seed.wrapping_add(a as u32 * 7919),
             flare: if trunk { flare.as_ref() } else { None },
-            tone: if stub { Vec3::new(0.62, 0.6, 0.58) } else { Vec3::ONE },
+            tone: if stub {
+                Vec3::new(0.62, 0.6, 0.58)
+            } else if dead_twig[a] {
+                Vec3::new(0.8, 0.76, 0.72)
+            } else {
+                Vec3::ONE
+            },
             blunt: stub,
         };
         tube(&mut part, &rail, &look, |s| match fixed {
@@ -449,7 +492,7 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
         for (i, &(angle, size)) in flare.lobes.iter().enumerate() {
             let out = Vec3::new(cos(angle), 0.0, sin(angle));
             let side = Vec3::new(-out.z, 0.0, out.x);
-            let reach = trunk_radius * (2.2 + 3.2 * size) * (0.6 + flare.amount);
+            let reach = trunk_radius * (1.5 + 2.4 * size) * (0.6 + flare.amount);
             let wobble = rand01(p.seed, 300 + i as u32) - 0.5;
             let steps = if lod == 0 { 18 } else { 7 };
             let mut rail = Rail {
@@ -460,11 +503,13 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
             for k in 0..=steps {
                 let t = k as f32 / steps as f32;
                 let d = trunk_radius * 0.7 + reach * t;
-                let r = trunk_radius * (0.3 + 0.16 * size) * pow(1.0 - t, 1.3) + 0.006;
+                // A root is a broad ridge running out of the flare and sinking
+                // into the soil, more under the ground than over it.
+                let r = trunk_radius * (0.42 + 0.22 * size) * pow(1.0 - t, 1.5) + 0.006;
                 rail.c.push(
                     out * d
                         + side * (reach * 0.3 * wobble * sin(t * 4.0))
-                        + Vec3::Y * (trunk_radius * 0.5 * (1.0 - t) * (1.0 - t) + r * (0.35 - 0.6 * t)),
+                        + Vec3::Y * (trunk_radius * 0.55 * (1.0 - t) * (1.0 - t) - r * (0.25 + 0.6 * t)),
                 );
                 rail.r.push(r);
                 rail.s.push(d);
@@ -539,6 +584,7 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
             ..Default::default()
         },
     );
+    let bark_name = bark_material.name.clone();
     geo.prims_mut().set_constant_str(names::MATERIAL, &bark_material.name);
     geo.group_mut(AttribClass::Prim, "bark").fill(1);
     geo.materials
@@ -552,20 +598,74 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
     let mut leaf = leaf_material(sp.leaf.color, sp.leaf.gloss);
     if needle {
         leaf.subsurface = 0.15;
+    } else {
+        // A broad leaf passes about as much light as it turns back, and
+        // yellower: what lights a crown from within against the sun.
+        leaf.subsurface = 0.5;
+        leaf.subsurface_color = Vec3::new(0.85, 1.0, 0.3);
     }
     let leaf = named_by_content(&p.prefix, "leaf", leaf);
     let variants = if lod >= 2 { 3 } else { 6 };
     let cluster_length = sp.internode * 0.9;
     let mut cluster_triangles = Vec::new();
+    let bark_arc = geo.materials.get(&bark_name).cloned().expect("just added");
     let prototypes: Vec<u32> = (0..variants)
         .map(|v| {
-            let soup = cluster(&sp.leaf, cluster_length, lod, p.seed as u64 * 31 + v as u64);
-            cluster_triangles.push(soup.triangles());
+            let mut wood = Soup::default();
+            let soup = spray(
+                &sp.leaf,
+                cluster_length,
+                lod,
+                p.seed as u64 * 31 + v as u64,
+                Some(Sprig {
+                    wood: &mut wood,
+                    colour: sp.bark.twig,
+                    radius: sp.twig_radius * 0.62,
+                }),
+            );
+            cluster_triangles.push(soup.triangles() + wood.triangles());
             let mut proto = soup.into_geometry(&leaf.name);
             proto.materials.insert(leaf.name.clone(), Arc::new(leaf.clone()));
+            if wood.triangles() > 0 {
+                proto.merge(&wood.into_geometry(&bark_name)).expect("two meshes");
+                proto.materials.insert(bark_name.clone(), bark_arc.clone());
+            }
             geo.instances.add_prototype(Arc::new(proto))
         })
         .collect();
+    // A tree in flower: the same sprays in the flower's colour, on the
+    // sunlit outside of the crown.
+    let bloom = p.bloom.clamp(0.0, 1.0);
+    let flowers: Vec<u32> = if bloom > 0.0 && !needle {
+        let petal = named_by_content(
+            &p.prefix,
+            "flower",
+            Material {
+                base_color: p.bloom_color,
+                roughness: 0.6,
+                subsurface: 0.4,
+                subsurface_color: Vec3::new(1.0, 0.7, 0.45),
+                double_sided: true,
+                ..Default::default()
+            },
+        );
+        (0..variants)
+            .map(|v| {
+                let soup = spray(
+                    &sp.leaf,
+                    cluster_length,
+                    lod.max(1),
+                    p.seed as u64 * 31 + v as u64,
+                    None,
+                );
+                let mut proto = soup.into_geometry(&petal.name);
+                proto.materials.insert(petal.name.clone(), Arc::new(petal.clone()));
+                geo.instances.add_prototype(Arc::new(proto))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let (keep, grow) = match lod {
         0 | 1 => (1.0, 1.0),
         2 => (0.36, 1.5),
@@ -576,8 +676,40 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
     let (mut tints, mut ids, mut weights, mut owners) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut placed = Vec::new();
     let mut leaf_triangles = 0;
+    // No two trees, boughs or sprays are the same green: each leans a
+    // little to yellow or to blue, and is a little lighter or darker.
+    let vary = sp.leaf.vary;
+    let shade_of = |hue: f32, tone: f32| Vec3::new(1.0 + 0.34 * hue, 1.0 + 0.06 * hue, 1.0 - 0.4 * hue) * (1.0 + tone);
+    let tree_shade = shade_of(
+        (rand01(p.seed ^ 0x7ee, 1) - 0.5) * 0.5 * vary,
+        (rand01(p.seed ^ 0x7ee, 2) - 0.5) * 0.2 * vary,
+    );
+    // Epicormic twigs: leafy shoots straight out of old bark.
+    let mut sprouts: Vec<(usize, Vec3, Vec3)> = Vec::new();
+    if sp.epicormic > 0.0 && lod <= 2 {
+        for (i, node) in nodes.iter().enumerate() {
+            if node.parent == NONE
+                || node.state == STUB
+                || node.radius < (sp.twig_radius * 14.0).max(0.03)
+                || sk.axes[node.axis as usize].order > 1
+                || node.pos.y < 0.8
+                || rand01(p.seed ^ 0xe91c, i as u32) >= sp.epicormic
+            {
+                continue;
+            }
+            let from = nodes[node.parent as usize].pos;
+            let dir = (node.pos - from).normalize_or(Vec3::Y);
+            let turn = rand01(p.seed ^ 0xe91c, i as u32 + 0x4000_0000) * TAU;
+            let out = Quat::from_axis_angle(dir, turn) * dir.any_orthonormal_vector();
+            sprouts.push((
+                i,
+                node.pos + out * (node.radius * 0.8),
+                (out + Vec3::Y * 0.7).normalize(),
+            ));
+        }
+    }
     for (i, node) in nodes.iter().enumerate() {
-        if node.parent == NONE || node.state == STUB {
+        if node.parent == NONE || node.state == STUB || dead_twig[node.axis as usize] {
             continue;
         }
         let h = |k: u32| rand01(p.seed ^ 0x1eaf, i as u32 * 8 + k);
@@ -604,7 +736,50 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
         let size = grow * (1.1 - 0.22 * sun) * (0.85 + 0.3 * h(2));
         let variant = (h(3) * variants as f32) as usize % variants;
         let (joint, fixed) = joint_of[node.axis as usize];
-        tints.push(Vec3::ONE.lerp(ratio, sun) * (0.86 + 0.28 * h(4)));
+        let b = bough[node.axis as usize];
+        let bough_shade = shade_of(
+            (rand01(p.seed ^ 0xb0f, b * 2) - 0.5) * 0.45 * vary,
+            (rand01(p.seed ^ 0xb0f, b * 2 + 1) - 0.5) * 0.24 * vary,
+        );
+        let spray_shade = shade_of((h(5) - 0.5) * 0.5 * vary, (h(4) - 0.5) * 0.3);
+        // Far leaves are larger and flatter and would catch more light.
+        let far = [1.0, 1.0, 0.94, 0.86][lod];
+        let flowering = !flowers.is_empty() && h(6) < bloom * (0.25 + 0.75 * sun);
+        tints.push(if flowering {
+            Vec3::splat(0.8 + 0.4 * h(4))
+        } else {
+            Vec3::ONE.lerp(ratio, sun) * tree_shade * bough_shade * spray_shade * far
+        });
+        ids.push(i as i32);
+        owners.push(joint);
+        weights.push(fixed.unwrap_or(along[i] / axis_length[node.axis as usize].max(1e-4)));
+        leaf_triangles += cluster_triangles[variant];
+        placed.push((
+            if flowering {
+                flowers[variant]
+            } else {
+                prototypes[variant]
+            },
+            Mat4::from_cols(
+                (x * size).extend(0.0),
+                (dir * size).extend(0.0),
+                (z * size).extend(0.0),
+                from.extend(1.0),
+            ),
+        ));
+    }
+    for (k, &(i, at, dir)) in sprouts.iter().enumerate() {
+        let h = |j: u32| rand01(p.seed ^ 0x5b0a, k as u32 * 4 + j);
+        if h(0) >= keep.max(0.5) * p.foliage.clamp(0.0, 1.0) {
+            continue;
+        }
+        let node = &nodes[i];
+        let z = (Vec3::Y - dir * dir.y).normalize_or(dir.any_orthonormal_vector());
+        let x = dir.cross(z);
+        let size = grow * (0.6 + 0.5 * h(1));
+        let variant = (h(2) * variants as f32) as usize % variants;
+        let (joint, fixed) = joint_of[node.axis as usize];
+        tints.push(tree_shade * (0.8 + 0.3 * h(3)));
         ids.push(i as i32);
         owners.push(joint);
         weights.push(fixed.unwrap_or(along[i] / axis_length[node.axis as usize].max(1e-4)));
@@ -615,7 +790,7 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
                 (x * size).extend(0.0),
                 (dir * size).extend(0.0),
                 (z * size).extend(0.0),
-                from.extend(1.0),
+                at.extend(1.0),
             ),
         ));
     }
