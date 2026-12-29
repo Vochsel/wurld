@@ -522,6 +522,7 @@ A character is three wires: geometry with point attributes `joints` and `weights
 
 | Node | What it does |
 | --- | --- |
+| `character` (crate `wurld-character`) | The stylised cast of `library/characters/*.json`, sculpted from code. `pose` holds the body (`right wave, left hip, weight 0.6`, `sit`, `jump 0.3`, `walk 0.25`), `expression` the face; a `performance` keys both, and its `walks` carry the character over the ground without sliding. `origin` `feet` stands them on the ground |
 | `skeleton_humanoid`, `skeleton_load`, `character_load`, `mannequin`, `skeleton_geometry` | The procedural 22-joint humanoid; the skeleton or the body of a library character (`rocketbox/male-adult-01`); a jointed figure that needs no file; a skeleton drawn as bones for checking |
 | `clip_load`, `clip_procedural` | A recorded clip by id (`rocketbox/male/walk`, `cmu/golf/drive`, `wurld/walk.bvh`); a walk, run, idle or breathe cycle made from parameters, with no capture behind it |
 | `clip_blend`, `clip_layer`, `clip_retarget`, `clip_retime`, `clip_in_place` | Mix two clips (with stride sync), lay one over some joints of another, move a clip to another skeleton by joint names and rest poses, cut/loop/reverse/rescale, remove or keep root motion |
@@ -816,7 +817,7 @@ python3 tools/camera/test_solve_to_route.py && python3 tools/camera/test_registr
 
 - Rendering: the CPU renderer does not draw image textures, caustics or skinned characters' motion blur; see "Known gaps" under "Rendering and compositing". For the realtime renderer and the studio see "Known limits" under "Realtime and studio".
 - `wurld-io`: GLB has no skins, animation, curves or textures. EXR reads and writes ZIP and uncompressed scanline files only.
-- `wurld-anim` and `wurld-fx`: see "Known limits" under "Animation and effects". Faces, fingers and cloth on characters are not animated; there is no fluid surface simulation.
+- `wurld-anim` and `wurld-fx`: see "Known limits" under "Animation and effects". Faces, fingers and cloth on these characters are not animated (those of `wurld-character` have faces and fingers that act); there is no fluid surface simulation.
 - No node yet makes or meshes a `HeightField`, makes a `Volume`, or adds lights, cameras, routes, water or volumes to a `Scene`. `scene_output` makes one camera, `main`.
 - `Geometry::triangulate` and `tri_mesh` fan polygons and so assume they are convex. Polylines render as curves only with a `width` attribute.
 - Expressions have no vec4 type, so code cannot set `orient`.

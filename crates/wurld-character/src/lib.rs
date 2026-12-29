@@ -5,12 +5,14 @@
 //! - [`head`] turns a page of proportions into a face; [`eye`] and [`mouth`] fill it.
 //! - [`face`] poses it with the 52 channels that ARKit and capture tools use.
 //! - [`hair`], [`pelt`] and [`knit`] grow strands: hair, beards, fur and yarn.
+//! - [`body`] sculpts hands, trousers and shoes; [`rig`] is the skeleton that poses them.
 //! - [`character`] puts one person together from a [`CharacterSpec`].
 //! - [`perform`] turns a few keys into acting, with blinks, darting eyes and breath.
 //!
 //! Sculpting is in centimetres with the origin in the middle of the head;
 //! geometry leaves in metres. The cast is in `library/characters`.
 
+pub mod body;
 pub mod character;
 pub mod extras;
 pub mod eye;
@@ -22,6 +24,7 @@ pub mod mouth;
 pub mod nodes;
 pub mod pelt;
 pub mod perform;
+pub mod rig;
 pub mod sdf;
 
 pub use character::{Character, CharacterPose, CharacterSpec};

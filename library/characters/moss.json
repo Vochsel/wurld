@@ -80,5 +80,13 @@
     "thickness": 2.2,
     "curl": 1.3,
     "color": [0.7, 0.55, 0.38]
+  },
+  "figure": {
+    "legs": 20,
+    "hands": 1.75,
+    "feet": 1.6,
+    "fingers": 0.85,
+    "belly": 0.55,
+    "trousers": {"thigh": 5.0, "ankle": 4.0}
   }
 }

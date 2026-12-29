@@ -1,0 +1,328 @@
+{
+  "wurld": 1,
+  "kind": "place",
+  "meta": {
+    "id": "character-stage",
+    "name": "Character stage",
+    "category": "character",
+    "tags": [
+      "character",
+      "full body"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Invented.",
+    "description": "A full-length set for one of the cast: a curved painted backdrop, a warm key, two rim lights and a long lens."
+  },
+  "params": [
+    {
+      "name": "who",
+      "type": "enum",
+      "default": "pip",
+      "choices": [
+        "pip",
+        "barnaby",
+        "juno",
+        "odile",
+        "grub",
+        "moss"
+      ],
+      "doc": "Who is sitting."
+    },
+    {
+      "name": "quality",
+      "type": "float",
+      "default": 0.3,
+      "min": 0.02,
+      "max": 1,
+      "doc": "Share of the hair to grow, and fineness of the skin. Use 1 for close-ups."
+    },
+    {
+      "name": "expression",
+      "type": "string",
+      "default": "mouthSmile 0.42, eyeSquint 0.3, cheekSquint 0.2",
+      "doc": "Face channels, such as `mouthSmile 0.6, jawOpen 0.2`."
+    },
+    {
+      "name": "pose",
+      "type": "string",
+      "default": "left hip, right wave, weight 0.7",
+      "doc": "How the body is held, such as `right wave, left hip, weight 0.6`, `sit` or `walk 0.25`."
+    },
+    {
+      "name": "head",
+      "type": "vec3",
+      "default": [
+        0,
+        0,
+        0
+      ],
+      "doc": "Turn of the head in degrees: yaw, pitch down, roll."
+    },
+    {
+      "name": "performance",
+      "type": "string",
+      "default": "",
+      "doc": "A performance's JSON, played from the start of the shot."
+    },
+    {
+      "name": "wall",
+      "type": "color",
+      "default": [
+        0.32,
+        0.13,
+        0.07
+      ],
+      "doc": "Paint of the wall behind."
+    }
+  ],
+  "nodes": {
+    "who": {
+      "type": "character",
+      "params": {
+        "who": "=ch(\"../who\")",
+        "quality": "=ch(\"../quality\")",
+        "expression": "=ch(\"../expression\")",
+        "head": [
+          "=ch(\"../head\").x",
+          "=ch(\"../head\").y",
+          "=ch(\"../head\").z"
+        ],
+        "look": [
+          0.1,
+          0.05,
+          3.2
+        ],
+        "performance": "=ch(\"../performance\")",
+        "time": "=$T",
+        "origin": "feet",
+        "pose": "=ch(\"../pose\")"
+      }
+    },
+    "paint": {
+      "type": "material",
+      "params": {
+        "name": "studio/wall",
+        "base_color": [
+          "=ch(\"../wall\").x",
+          "=ch(\"../wall\").y",
+          "=ch(\"../wall\").z"
+        ],
+        "roughness": 0.9
+      }
+    },
+    "backdrop": {
+      "type": "material_assign",
+      "inputs": {
+        "in": "wall",
+        "material": "paint"
+      }
+    },
+    "set": {
+      "type": "scene_output",
+      "inputs": {
+        "geometry": [
+          "who",
+          "backdrop"
+        ]
+      },
+      "params": {
+        "sun_intensity": 0,
+        "sky_intensity": 0.2,
+        "exposure": 0.35,
+        "turbidity": 8,
+        "camera_position": [
+          0.35,
+          0.72,
+          5.6
+        ],
+        "camera_target": [
+          0,
+          0.56,
+          0
+        ],
+        "fov": 14.5,
+        "fstop": 8
+      }
+    },
+    "key": {
+      "type": "scene_light",
+      "inputs": {
+        "scene": "set"
+      },
+      "params": {
+        "name": "key",
+        "kind": "area",
+        "position": [
+          -1.7,
+          2.1,
+          2.3
+        ],
+        "target": [
+          0,
+          0.6,
+          0
+        ],
+        "color": [
+          1,
+          0.86,
+          0.7
+        ],
+        "intensity": 18,
+        "size": [
+          1.1,
+          1.1,
+          0
+        ]
+      }
+    },
+    "rim": {
+      "type": "scene_light",
+      "inputs": {
+        "scene": "key"
+      },
+      "params": {
+        "name": "rim",
+        "kind": "area",
+        "position": [
+          2.1,
+          1.6,
+          -1.0
+        ],
+        "target": [
+          0,
+          0.6,
+          0
+        ],
+        "color": [
+          1,
+          0.66,
+          0.38
+        ],
+        "intensity": 18,
+        "size": [
+          0.7,
+          1.4,
+          0
+        ]
+      }
+    },
+    "moon": {
+      "type": "scene_light",
+      "inputs": {
+        "scene": "rim"
+      },
+      "params": {
+        "name": "moon",
+        "kind": "area",
+        "position": [
+          -2.1,
+          1.7,
+          -1.0
+        ],
+        "target": [
+          0,
+          0.6,
+          0
+        ],
+        "color": [
+          0.62,
+          0.74,
+          1
+        ],
+        "intensity": 12,
+        "size": [
+          0.6,
+          1.2,
+          0
+        ]
+      }
+    },
+    "halo": {
+      "type": "scene_light",
+      "inputs": {
+        "scene": "moon"
+      },
+      "params": {
+        "name": "halo",
+        "kind": "spot",
+        "position": [
+          0,
+          2.6,
+          -0.4
+        ],
+        "target": [
+          0,
+          0.9,
+          -2.1
+        ],
+        "color": [
+          1,
+          0.9,
+          0.8
+        ],
+        "intensity": 3.0,
+        "cone": 95,
+        "blend": 1
+      },
+      "note": "Lifts the wall behind the head."
+    },
+    "fill": {
+      "type": "scene_light",
+      "inputs": {
+        "scene": "halo"
+      },
+      "params": {
+        "name": "fill",
+        "kind": "spot",
+        "position": [
+          2.0,
+          0.9,
+          2.6
+        ],
+        "target": [
+          0,
+          0.6,
+          0
+        ],
+        "color": [
+          1,
+          0.88,
+          0.8
+        ],
+        "intensity": 6.0,
+        "cone": 70,
+        "blend": 0.6
+      },
+      "note": "Keeps the shadow side of the face readable. A spot, so that it leaves no reflection in the eyes."
+    },
+    "sheet": {
+      "type": "grid",
+      "params": {
+        "size": [
+          14,
+          0,
+          9
+        ],
+        "columns": 2,
+        "rows": 240
+      }
+    },
+    "wall": {
+      "type": "wrangle",
+      "inputs": {
+        "in": "sheet"
+      },
+      "params": {
+        "code": "u = 3.0 - @P.z - 4.5 + 1.0;\na = clamp((u - 1.0) / 1.1, 0, 1.5708);\n@P = vec3(@P.x, 1.1 * (1 - cos(a)) + max(0, u - 1.0 - 1.1 * 1.5708), -(min(u, 1.0) + 1.1 * sin(a)));"
+      },
+      "note": "The floor curves up into the wall, so there is no line behind the feet."
+    }
+  },
+  "output": "fill",
+  "place": {
+    "stories": [
+      "pip-arrives.story.json"
+    ]
+  }
+}

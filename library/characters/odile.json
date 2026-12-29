@@ -84,5 +84,13 @@
     "size": 3.9,
     "wire": 0.13,
     "color": [0.32, 0.17, 0.05]
+  },
+  "figure": {
+    "legs": 44,
+    "hands": 1.05,
+    "feet": 0.95,
+    "fingers": 1.18,
+    "trousers": {"color": [0.022, 0.022, 0.032], "cuff": [0.03, 0.03, 0.04], "thread": [0.06, 0.06, 0.09], "thigh": 4.5, "ankle": 2.95, "turned_up": false},
+    "shoes": {"color": [0.17, 0.012, 0.03], "sole": [0.03, 0.02, 0.02], "laces": [0.03, 0.015, 0.02], "cap": false}
   }
 }

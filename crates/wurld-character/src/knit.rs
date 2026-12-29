@@ -6,7 +6,8 @@
 //! in head space.
 
 use crate::hair::Strands;
-use crate::sdf::{cone, ellipsoid, gradient, mesh, par_map, smin};
+use crate::rig::Hang;
+use crate::sdf::{cone, ellipsoid, gradient, mesh, par_map, smax, smin};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 use wurld_core::hash::rand01;
@@ -37,7 +38,7 @@ impl Default for Sweater {
             pattern: KnitPattern::Stars,
             collar: 1.0,
             stitches: 120,
-            fuzz: 90_000,
+            fuzz: 130_000,
         }
     }
 }
@@ -52,15 +53,19 @@ pub enum KnitPattern {
     Plain,
 }
 
+/// What the panels hang on, in order: body, left sleeve, right sleeve, collar.
+const HANGS: [Hang; 4] = [Hang::Torso, Hang::Arm(1.0), Hang::Arm(-1.0), Hang::Torso];
+
 /// A grid of points and normals; columns run round, rows run along.
 struct Panel {
     cols: usize,
     rows: usize,
     points: Vec<Vec3>,
     normals: Vec<Vec3>,
-    /// First row number, for the colour pattern. `None` is plain.
+    /// Takes the colour pattern.
     pattern: bool,
-    rib: bool,
+    /// First row of ribbing.
+    rib: usize,
 }
 
 impl Panel {
@@ -79,33 +84,51 @@ impl Panel {
     }
 }
 
-/// Distance to the clothed upper body.
-fn torso(p: Vec3) -> f32 {
+/// Distance to the clothed torso, with a belly from 0 to about 1.
+pub(crate) fn torso(p: Vec3, belly: f32) -> f32 {
     let m = Vec3::new(p.x.abs(), p.y, p.z);
     let chest = ellipsoid(p, Vec3::new(0.0, -30.0, -3.0), Vec3::new(10.2, 13.5, 7.0));
+    let hips = ellipsoid(p, Vec3::new(0.0, -40.5, -3.0), Vec3::new(10.1, 8.2, 7.3));
     let shoulder = cone(m, Vec3::new(0.0, -17.6, -3.2), Vec3::new(9.2, -20.4, -3.2), 3.4, 3.5);
     let folds = 0.28 * perlin3(Vec3::new(p.x * 0.16, p.y * 0.30, p.z * 0.16), 71);
-    smin(chest, shoulder, 5.0) + folds
+    let mut d = smin(smin(chest, shoulder, 5.0), hips, 5.0);
+    if belly > 0.0 {
+        let round = Vec3::new(9.2 + 2.6 * belly, 9.0, 6.8 + 3.0 * belly);
+        d = smin(d, ellipsoid(p, Vec3::new(0.0, -35.5, -3.0 + 2.6 * belly), round), 4.0);
+    }
+    d + folds
 }
 
-/// Distance to the clothed upper body with its arms and collar.
-pub(crate) fn body(p: Vec3) -> f32 {
-    let m = Vec3::new(p.x.abs(), p.y, p.z);
-    let neck = cone(p, Vec3::new(0.0, -15.0, -2.8), Vec3::new(0.0, -18.0, -3.0), 3.95, 4.2);
-    torso(p).min(sleeve(m)).min(neck)
+/// Distance to the neck under the collar.
+pub(crate) fn neck(p: Vec3) -> f32 {
+    cone(p, Vec3::new(0.0, -15.0, -2.8), Vec3::new(0.0, -18.0, -3.0), 3.95, 4.2)
 }
 
-const SHOULDER: Vec3 = Vec3::new(9.6, -20.6, -3.1);
-const ELBOW: Vec3 = Vec3::new(14.2, -37.0, -2.6);
+pub(crate) const SHOULDER: Vec3 = Vec3::new(9.6, -20.6, -3.1);
+pub(crate) const ELBOW: Vec3 = Vec3::new(14.2, -37.0, -2.6);
+/// On the line from the shoulder through the elbow.
+pub(crate) const WRIST: Vec3 = Vec3::new(18.1, -50.9, -2.176);
+/// Height of the bottom of a jumper.
+const HEM: f32 = -45.6;
 
-fn sleeve(p: Vec3) -> f32 {
+/// Distance to the left sleeve, which narrows into a cuff at the wrist.
+pub(crate) fn sleeve(p: Vec3) -> f32 {
     let folds = 0.30 * perlin3(p * 0.33, 72);
-    cone(p, SHOULDER, ELBOW, 3.55, 3.1) + folds
+    let axis = (WRIST - SHOULDER).normalize();
+    let along = (p - ELBOW).dot(axis);
+    // The knit bunches above the cuff.
+    let bunch = 0.30 * smoothstep(5.0, 10.5, along) * (1.0 - smoothstep(10.5, 12.0, along));
+    let cuff = 0.75 * smoothstep(10.8, 12.4, along);
+    let upper = cone(p, SHOULDER, ELBOW, 3.55, 3.1);
+    let lower = cone(p, ELBOW, WRIST, 3.1, 2.85);
+    smin(upper, lower, 0.6) + folds * (1.0 - cuff) - bunch + cuff
 }
 
 impl Sweater {
-    fn yoke(&self) -> Panel {
-        let (cols, rows) = (self.stitches, 74);
+    fn yoke(&self, belly: f32) -> Panel {
+        let torso = |p: Vec3| torso(p, belly);
+        const EVEN: usize = 40;
+        let (cols, rows) = (self.stitches, 92);
         let lines = par_map(cols, |i| {
             let a = i as f32 / cols as f32 * TAU;
             let mut p = Vec3::new(4.5 * sin(a), -15.0, -2.9 + 4.6 * cos(a));
@@ -118,7 +141,8 @@ impl Sweater {
             };
             p = snap(p);
             let mut line = vec![p];
-            for _ in 1..rows {
+            // Even rows over the yoke, then as many again as reach the hem on every side.
+            while line.len() < 400 && (line.len() < EVEN || p.y > HEM) {
                 let n = gradient(&torso, p, 0.05).normalize_or(Vec3::Y);
                 let out = Vec3::new(sin(a), 0.0, cos(a) * 0.9);
                 let want = Vec3::NEG_Y + out * smoothstep(0.25, 0.9, n.y);
@@ -126,7 +150,18 @@ impl Sweater {
                 p = snap(p + along * 0.40);
                 line.push(p);
             }
-            line
+            let last = (line.len() - 1) as f32;
+            let row = |j: usize| {
+                let t = if j < EVEN {
+                    j as f32
+                } else {
+                    let k = (j + 1 - EVEN) as f32 / (rows - EVEN) as f32;
+                    (EVEN - 1) as f32 + (last - (EVEN - 1) as f32) * k
+                };
+                let i = (t as usize).min(line.len() - 2);
+                line[i].lerp(line[i + 1], t - i as f32)
+            };
+            (0..rows).map(row).collect::<Vec<Vec3>>()
         });
         let mut points = Vec::with_capacity(cols * rows);
         for j in 0..rows {
@@ -142,13 +177,13 @@ impl Sweater {
             points,
             normals,
             pattern: true,
-            rib: false,
+            rib: rows - 11,
         }
     }
 
     fn sleeve(&self, side: f32) -> Panel {
-        let (cols, rows) = (self.stitches * 5 / 12, 58usize);
-        let axis = (ELBOW - SHOULDER).normalize();
+        let (cols, rows) = (self.stitches * 5 / 12, 98usize);
+        let axis = (WRIST - SHOULDER).normalize();
         let (u, v) = axis.any_orthonormal_pair();
         let (mut points, mut normals) = (Vec::new(), Vec::new());
         for j in 0..rows {
@@ -175,7 +210,7 @@ impl Sweater {
             points,
             normals,
             pattern: false,
-            rib: false,
+            rib: rows - 12,
         }
     }
 
@@ -216,7 +251,7 @@ impl Sweater {
             points,
             normals,
             pattern: false,
-            rib: true,
+            rib: 0,
         }
     }
 
@@ -244,12 +279,14 @@ impl Sweater {
     }
 
     /// The yarns, the loose fibres, and the dark lining that stops light between stitches.
-    pub fn knit(&self) -> Knit {
-        let panels = [self.yoke(), self.sleeve(1.0), self.sleeve(-1.0), self.collar()];
+    pub fn knit(&self, belly: f32) -> Knit {
+        let panels = [self.yoke(belly), self.sleeve(1.0), self.sleeve(-1.0), self.collar()];
         const SAMPLES: usize = 10;
         let mut yarn = Strands::default();
         let mut colors = Vec::new();
-        let mut paths: Vec<(Vec<Vec3>, Vec<Vec3>, Vec<f32>)> = Vec::new();
+        type Yarn = (Vec<Vec3>, Vec<Vec3>, Vec<f32>);
+        let mut paths: Vec<(usize, Yarn)> = Vec::new();
+        let mut hang = Vec::new();
         for (which, panel) in panels.iter().enumerate() {
             let rows = par_map(panel.rows - 1, |j| {
                 let n = panel.cols * SAMPLES;
@@ -263,7 +300,7 @@ impl Sweater {
                     let wide = (panel.at(i as f32 + 1.0, j as f32, 0.0) - panel.at(i as f32, j as f32, 0.0)).length();
                     let radius = (wide * 0.20).clamp(0.045, 0.085);
                     // Ribs turn every other pair of stitches to its back.
-                    let face = if panel.rib && i % 4 >= 2 { -0.6 } else { 1.0 };
+                    let face = if j >= panel.rib && i % 4 >= 2 { -0.6 } else { 1.0 };
                     let x = t + 0.145 * sin(2.0 * TAU * f);
                     let y = j as f32 + 0.5 - 0.86 * cos(TAU * f);
                     let z = -face * radius * 1.05 * cos(2.0 * TAU * f);
@@ -279,11 +316,11 @@ impl Sweater {
                 }
                 (path, tint, size)
             });
-            paths.extend(rows);
+            paths.extend(rows.into_iter().map(|r| (which, r)));
         }
         let mut geo = Geometry::new();
         let mut width = Vec::new();
-        for (path, tint, size) in &paths {
+        for (which, (path, tint, size)) in &paths {
             let n = path.len();
             let mut frame = Vec3::X;
             let mut turned = vec![(Vec3::X, Vec3::Y); n];
@@ -298,6 +335,7 @@ impl Sweater {
                     let a = s as f32 / SAMPLES as f32 * TAU * 1.35 + ply as f32 * TAU / 3.0;
                     let (u, v) = turned[s];
                     ids.push(geo.add_point(path[s] + (u * cos(a) + v * sin(a)) * size[s] * 0.52));
+                    hang.push(HANGS[*which]);
                     width.push(size[s] * 1.2);
                     colors.push(tint[s]);
                 }
@@ -323,29 +361,42 @@ impl Sweater {
                 let t = k as f32 / (LOOSE - 1) as f32;
                 p + (out * t + curl * t * t) * len
             });
-            (line, colors[at])
+            (line, colors[at], hang[at])
         });
         yarn.per_strand = LOOSE;
         let mut fuzz_colors = Vec::with_capacity(self.fuzz * LOOSE);
-        for (line, c) in fibres {
+        let mut fuzz_hang = Vec::with_capacity(self.fuzz);
+        for (line, c, h) in fibres {
+            fuzz_hang.push(h);
             yarn.points.extend(line);
             yarn.radius.push(0.0028);
             fuzz_colors.extend([c * 1.25; LOOSE]);
         }
 
-        let body = |p: Vec3| body(p) + 0.10;
-        let mut lining = mesh(
-            &body,
-            Aabb::new(Vec3::new(-20.0, -46.0, -14.0), Vec3::new(20.0, -13.0, 8.0)),
-            0.4,
-        );
-        let n = lining.num_points();
-        lining
-            .points_mut()
-            .set("Cd", vec![self.color * 0.35; n])
-            .expect("one colour per point");
+        // The lining is in three pieces, like the panels, so that the arms can swing.
+        let line = |f: &(dyn Fn(Vec3) -> f32 + Sync), min: [f32; 3], max: [f32; 3]| {
+            let mut geo = mesh(&|p: Vec3| f(p) + 0.10, Aabb::new(min.into(), max.into()), 0.4);
+            let n = geo.num_points();
+            geo.points_mut()
+                .set("Cd", vec![self.color * 0.35; n])
+                .expect("one colour per point");
+            geo
+        };
+        let trunk = |p: Vec3| smax(torso(p, belly).min(neck(p)), HEM + 0.3 - p.y, 0.3);
+        let arm = |p: Vec3| {
+            let end = (p - WRIST).dot((WRIST - SHOULDER).normalize());
+            smax(sleeve(p), end + 0.6, 0.3)
+        };
+        let other = |p: Vec3| arm(p * Vec3::new(-1.0, 1.0, 1.0));
+        let lining = vec![
+            (line(&trunk, [-17.0, -48.0, -14.0], [17.0, -13.0, 13.0]), HANGS[0]),
+            (line(&arm, [3.0, -57.0, -10.0], [25.0, -13.0, 4.0]), HANGS[1]),
+            (line(&other, [-25.0, -57.0, -10.0], [-3.0, -13.0, 4.0]), HANGS[2]),
+        ];
         Knit {
             yarn: geo,
+            hang,
+            fuzz_hang,
             fuzz: yarn,
             fuzz_colors,
             lining,
@@ -356,7 +407,10 @@ impl Sweater {
 /// A knitted garment, at rest.
 pub struct Knit {
     pub yarn: Geometry,
+    /// What each point of the yarn hangs on, and each loose fibre.
+    pub hang: Vec<Hang>,
+    pub fuzz_hang: Vec<Hang>,
     pub fuzz: Strands,
     pub fuzz_colors: Vec<Vec3>,
-    pub lining: Geometry,
+    pub lining: Vec<(Geometry, Hang)>,
 }
