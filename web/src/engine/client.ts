@@ -204,6 +204,10 @@ export class Engine {
   setRenderScale(scale: number) {
     return this.send({ op: 'renderScale', scale }) as Promise<boolean>
   }
+  /** How the renderer draws: its own wind on the plants (no cook), a quality, and rain from 0 to 1. */
+  setLook(look: { wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number }) {
+    void this.send({ op: 'look', ...look })
+  }
   pathTrace(width: number, height: number, samples: number, camera: Camera, time: number) {
     return this.send({ op: 'pathTrace', width, height, samples, camera, time }) as Promise<Uint8Array>
   }

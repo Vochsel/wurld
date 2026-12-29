@@ -11,7 +11,7 @@ This document is the contract between the crates. If the code and this document 
 | `wurld-core` | Data model: geometry, fields, volumes, noise, materials, scene, rig data | Finished and tested | glam, libm |
 | `wurld-graph` | Graph files, expressions, assets, the evaluator | Finished and tested | core |
 | `wurld-script` | Graphs as code: the script library (`wurld.js`, `wurld.d.ts`), the JavaScript host, a typed Rust builder, and `to_js` | Works and tested; see "Scripts" | core, graph, boa_engine (native only) |
-| `wurld-nodes` | The node library, and `register_all` | 12 nodes prove the pattern; about 100 to add | core, graph, anim, fx |
+| `wurld-nodes` | The node library, and `register_all` | Works and tested; `wurld nodes` lists every type | core, graph, anim, fx |
 | `wurld-anim` | Skeletons, clips, skinning, IK, crowds, cameras and framing, stories | Works and tested; see "Animation and effects" | core, graph |
 | `wurld-fx` | Particles, weather, smoke, trails, debris, flocks, cloth | Works and tested; see "Animation and effects" | core, graph, anim |
 | `wurld-render` | CPU path tracer, denoiser, grading and titles | Works; see "Rendering and compositing" | core |
@@ -21,7 +21,7 @@ This document is the contract between the crates. If the code and this document 
 | `wurld-cli` | The `wurld` binary, and the library behind it (`wurld_cli`) | `new`, `cook`, `check`, `build`, `to-js`, `hash`, `script-api`, `nodes`, `assets`, `export` (GLB, OBJ), `render`, `film`, `thumbs`, `make`, `status` and `review` work | all but gpu, web |
 | `wurld-web` | wasm-bindgen API: sessions, viewports, stories, export | Works and tested; see "Realtime and studio" | all but cli |
 
-The folder `web/` holds WURLD Studio, the browser app built on `wurld-web` (TypeScript and Vite, no framework). The folder `legacy/` holds the previous Three.js renderer. Read it for ideas and do not change it.
+The folder `web/` holds the site built on `wurld-web` (TypeScript and Vite, no framework): the landing page, WURLD Studio and the viewer. What the project is for, and what comes next, is in [GOALS.md](GOALS.md). The folder `legacy/` holds the previous Three.js renderer. Read it for ideas and do not change it.
 
 Rules for working in parallel:
 

@@ -178,7 +178,8 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     let transmission = material.params.z;
     let v = normalize(frame.camera.xyz - in.world);
     let nv = max(dot(n, v), 0.0);
-    let albedo = base * (1.0 - metallic) * (1.0 - transmission);
+    // What a thin surface lets through it does not reflect, as in the path tracer.
+    let albedo = base * (1.0 - metallic) * (1.0 - transmission) * (1.0 - material.emission.w);
     let step = (material.params.w - 1.0) / (material.params.w + 1.0);
     let f0 = mix(vec3<f32>(step * step), base, metallic);
     // A surface that bends no light, such as an eyeball under its cornea, has no gloss at all.

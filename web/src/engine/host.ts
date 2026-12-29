@@ -34,13 +34,14 @@ export type Request =
   | { op: 'subjects' }
   | { op: 'ripple'; x: number; z: number; strength: number }
   | { op: 'renderScale'; scale: number }
+  | { op: 'look'; wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number }
   | { op: 'pathTrace'; width: number; height: number; samples: number; camera: Camera; time: number }
 
 export type HostEvent = { event: 'stats'; stats: string; ms: number } | { event: 'renderError'; message: string }
 
 /** Calls a renderer may or may not have yet; each is looked for before use. */
 interface Optional {
-  addRipple?: (x: number, z: number, strength?: number) => void
+  addRipple?: (x: number, y: number, z: number, time: number, strength: number) => void
   setRenderScale?: (scale: number) => void
 }
 
@@ -53,6 +54,8 @@ export class EngineHost {
   private time = 0
   private dirty = false
   private animate = false
+  /** The renderer blows on the plants itself, frame by frame, with the place's wind. */
+  private wind = false
   private scheduled = false
   private clock = 0
   private lastStats = 0
@@ -178,8 +181,7 @@ export class EngineHost {
       case 'ripple': {
         const viewport = this.viewport as unknown as Optional | null
         if (!viewport?.addRipple) return false
-        // The renderer may take a strength; a call with two numbers is the least it takes.
-        viewport.addRipple(request.x, request.z, request.strength)
+        viewport.addRipple(request.x, 0, request.z, this.time, request.strength)
         this.touch()
         return true
       }
@@ -190,6 +192,13 @@ export class EngineHost {
         this.touch()
         return true
       }
+      case 'look':
+        if (request.quality) this.viewport?.setQuality(request.quality)
+        if (request.rain !== undefined) this.viewport?.setRain(request.rain)
+        if (request.wind !== undefined) this.wind = request.wind
+        if (request.wind === false) this.viewport?.setWind(0, 0, 0)
+        this.touch()
+        return null
       case 'exportObj':
         return this.need().exportObj()
       case 'exportGlb':
@@ -247,6 +256,7 @@ export class EngineHost {
       this.clock = start
     }
     try {
+      if (this.wind) this.viewport.setWindFromPlace(this.session, this.time)
       this.viewport.render(this.session, this.camera, this.time)
       this.failed = ''
     } catch (error) {

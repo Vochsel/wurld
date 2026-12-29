@@ -34,6 +34,8 @@ interface Hooks {
   live: boolean
   error: string | null
   cooks: number
+  /** Frames asked for, cooked or not. */
+  frames: number
   firstFrameMs: number | null
   cookMs: number | null
   stats: ViewStats | null
@@ -46,6 +48,7 @@ const hooks: Hooks = {
   live: false,
   error: null,
   cooks: 0,
+  frames: 0,
   firstFrameMs: null,
   cookMs: null,
   stats: null,
@@ -235,6 +238,7 @@ async function main() {
   let visible = true
   let tracing = false
   let dirty = true
+  let moved = true
   let growing = false
   let lastCook = 0
   let clock = 0
@@ -255,6 +259,7 @@ async function main() {
     hooks.paused = paused
   }
   const touch = () => (dirty = true)
+  const turn = () => (moved = true)
 
   engine.onStats = (stats) => {
     hooks.stats = stats
@@ -272,12 +277,13 @@ async function main() {
     say(`Live on ${backend}: ${millions} million triangles a frame. This tree took ${((hooks.cookMs ?? 0) / 1000).toFixed(1)} s to grow here. Drag the picture to walk round it.`)
   }
 
-  /** One cook at the present moment. The evaluator's cache keeps the tree; only the wind is worked out again. */
+  /** One cook, after a number changed. The wind that moves the tree between cooks is the renderer's own. */
   async function cook() {
-    const at = time()
+    // Cleared first: a number changed during the cook asks for another.
+    dirty = false
     const start = performance.now()
-    const result = (await engine.cook(Math.round(at * FPS), FPS, 0)) as { ok?: boolean; error?: { text?: string } } | null
-    if (!result) return
+    const result = (await engine.cook(0, FPS, 0)) as { ok?: boolean; error?: { text?: string } } | null
+    if (!result) return touch()
     if (result.ok === false) throw new Error(result.error?.text ?? 'the cook failed')
     lastCook = performance.now() - start
     hooks.cooks++
@@ -285,22 +291,23 @@ async function main() {
       hooks.cookMs = lastCook
       growing = false
     }
-    engine.setCamera(camera(performance.now()), at)
-    dirty = false
+    moved = true
     if (hooks.live) report()
   }
   let busy = false
-  async function loop() {
-    if (!busy && running() && (dirty || !still.matches)) {
-      busy = true
-      try {
-        // The wind moves the tree, so each frame is a cook; a still tree is cooked only when something changed.
-        if (dirty || !still.matches) await cook()
-      } catch (error) {
-        fail(error)
-        return
+  function loop() {
+    if (running() && !busy) {
+      if (dirty) {
+        busy = true
+        cook().then(
+          () => (busy = false),
+          (error) => fail(error),
+        )
+      } else if (moved || !still.matches) {
+        moved = false
+        engine.setCamera(camera(performance.now()), time())
+        hooks.frames++
       }
-      busy = false
     }
     requestAnimationFrame(loop)
   }
@@ -351,9 +358,10 @@ async function main() {
   new ResizeObserver(() => {
     const next = pixels()
     engine.resize(next.width, next.height)
-    touch()
+    turn()
   }).observe(stage)
-  controls(touch)
+  controls(turn)
+  engine.setLook({ wind: !still.matches })
 
   // "Path trace this view": the CPU path tracer, in this page, on the camera as it stands.
   function leaveTrace() {

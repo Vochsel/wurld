@@ -76,10 +76,14 @@ const L = (page, expression) => page.evaluate(`(() => { const v = window.wurldLa
 const live = (page) => page.waitForFunction(() => window.wurldLanding?.live || window.wurldLanding?.error, null, { timeout: 300_000 })
 const difference = (a, b) => a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length
 const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
-/** Waits for cooks after a change, then for the frame to be drawn. */
-async function settle(page, cooks = 2) {
-  const from = await L(page, 'v.cooks')
-  await page.waitForFunction((n) => window.wurldLanding.cooks >= n, from + cooks, { timeout: 300_000 })
+/** Waits for the cook that a changed number asks for, then for three new frames to be drawn and shown. */
+async function settle(page, cook = false) {
+  const from = await L(page, '({ cooks: v.cooks, frames: v.stats.frames })')
+  await page.waitForFunction(
+    ([cooks, frames]) => window.wurldLanding.cooks >= cooks && window.wurldLanding.stats.frames >= frames,
+    [from.cooks + (cook ? 1 : 0), from.frames + 3],
+    { timeout: 300_000 },
+  )
   await page.waitForTimeout(1500)
   return L(page, 'v.snapshot()')
 }
@@ -109,18 +113,21 @@ try {
     await page.screenshot({ path: join(out, `landing-${name}-full.png`), fullPage: true })
     check((await sideways(page)) <= 0, 'the page does not scroll sideways')
 
-    // The wind moves the picture.
-    const later = await settle(page, 3)
+    // The wind moves the picture, with the camera held where an arrow key left it.
+    await page.focus('#live')
+    await page.keyboard.press('ArrowRight')
+    picture = await settle(page)
+    const later = await settle(page)
     check(difference(picture, later) > 0.02, `the wind moves the picture (difference ${difference(picture, later).toFixed(2)})`)
 
     // A value in the code regrows the tree.
     await page.fill('#p-age', '18')
     await page.waitForFunction(() => window.wurldLanding.values.age === 18)
-    const young = await settle(page, 3)
+    const young = await settle(page, true)
     check(difference(later, young) > 1.5, `age 18 is a smaller tree (difference ${difference(later, young).toFixed(1)})`)
     await page.screenshot({ path: join(out, `landing-${name}-young.png`) })
     await page.fill('#p-hour', '17')
-    const evening = await settle(page, 3)
+    const evening = await settle(page, true)
     check(difference(young, evening) > 1.5, `hour 17 changes the light (difference ${difference(young, evening).toFixed(1)})`)
     check(await page.locator('#reset').isVisible(), 'a changed value offers Reset')
 
@@ -131,12 +138,12 @@ try {
       await page.mouse.down()
       await page.mouse.move(1100, 300, { steps: 5 })
       await page.mouse.up()
-      const turned = await settle(page, 2)
+      const turned = await settle(page)
       check(difference(before, turned) > 0.5, `a drag orbits the tree (difference ${difference(before, turned).toFixed(1)})`)
       await page.focus('#live')
       await page.keyboard.press('ArrowRight')
       await page.keyboard.press('ArrowRight')
-      check(difference(turned, await settle(page, 2)) > 0.2, 'the arrow keys orbit it')
+      check(difference(turned, await settle(page)) > 0.2, 'the arrow keys orbit it')
       // The wheel is left to the page.
       await page.mouse.move(900, 300)
       await page.mouse.wheel(0, 500)
@@ -161,9 +168,9 @@ try {
     await page.evaluate(() => document.getElementById('start').scrollIntoView())
     await page.waitForFunction(() => window.wurldLanding.paused)
     await page.waitForTimeout(1500)
-    const rested = await L(page, 'v.cooks')
+    const rested = await L(page, 'v.cooks + v.frames')
     await page.waitForTimeout(2000)
-    check((await L(page, 'v.cooks')) === rested, 'off screen it stops cooking and drawing')
+    check((await L(page, 'v.cooks + v.frames')) === rested, 'off screen it stops cooking and drawing')
     const links = await page.locator('a[href^="studio.html"], a[href^="viewer.html"]').count()
     check(links >= 8 && (await page.locator('a[href^="/"]').count()) === 0, `links to the studio and viewer are relative (${links})`)
     await page.context().close()
@@ -174,9 +181,9 @@ try {
     const { page } = await open({ width: 1000, height: 700 }, '', { reducedMotion: 'reduce' })
     await live(page)
     await page.waitForTimeout(2500)
-    const cooks = await L(page, 'v.cooks')
+    const [cooks, frames] = await L(page, '[v.cooks, v.frames]')
     await page.waitForTimeout(2500)
-    check(!(await L(page, 'v.error')) && (await L(page, 'v.cooks')) === cooks && cooks >= 1, `with reduced motion the picture holds still (${cooks} cook)`)
+    check(!(await L(page, 'v.error')) && (await L(page, 'v.cooks')) === cooks && (await L(page, 'v.frames')) === frames && cooks >= 1, `with reduced motion the picture holds still (${cooks} cook, ${frames} frame, ${await L(page, 'v.error')})`)
     await page.context().close()
   }
 

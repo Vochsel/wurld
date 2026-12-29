@@ -679,6 +679,7 @@ async function start() {
   }
   weather.onchange = () => {
     state.weather = weather.value
+    engine.setLook({ rain: state.weather === 'rain' ? 0.8 : 0 })
     change('weather', state.weather === params.get('weather')?.default ? null : state.weather)
     labelClock()
     pending = true
@@ -735,6 +736,7 @@ async function start() {
         const old = quality
         quality = b.dataset.quality as Quality
         change('quality', quality)
+        engine.setLook({ quality })
         showQuality()
         if (fixedRatio == null) ratio = quality === 'smooth' ? Math.min(0.85, ceiling()) : ceiling()
         resize()
@@ -746,6 +748,7 @@ async function start() {
       }),
   )
   showQuality()
+  engine.setLook({ quality, rain: state.weather === 'rain' ? 0.8 : 0 })
   let frames = { count: 0, at: performance.now(), fps: 60, slow: 0, fast: 0 }
   let drawn = 0
   engine.onStats = (stats) => {
@@ -917,6 +920,8 @@ async function start() {
   // A place that moves by itself (a walker, a flag) is cooked again as time
   // passes, when a frame of it is cheap enough to keep up.
   let live: 'unknown' | 'probing' | 'yes' | 'no' = still || q.has('frozen') ? 'no' : 'unknown'
+  /** Plants that no cook moves are moved by the renderer, with the place's own wind. */
+  const blow = () => engine.setLook({ wind: !reduced() })
   async function animate() {
     if (live === 'unknown') {
       if (cooking) return
@@ -924,6 +929,7 @@ async function start() {
       // asked for another frame to see whether it moves.
       if (cookSeconds > 4) {
         live = 'no'
+        blow()
         return
       }
       live = 'probing'
@@ -936,6 +942,7 @@ async function start() {
       } finally {
         cooking = false
       }
+      if ((live as string) === 'no') blow()
       return
     }
     if (live !== 'yes' || cooking) return

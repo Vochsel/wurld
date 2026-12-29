@@ -69,7 +69,7 @@
           <li><h3>Story</h3><p><code>story.json</code> lists beats and shots: place, timing, camera, captions. Templates such as <i>establishing</i>, <i>reveal</i> and <i>follow</i> do the framing.</p></li>
           <li><h3>Shots</h3><p>Each shot cooks its place at its own hour and weather, with walkers, wind and effects. Departments adjust shots through small override files.</p></li>
           <li><h3>Render</h3><p>Frames are path traced on the CPU or the GPU, graded and cut. Stages are cached by hash, so an edit renders only what it touches.</p></li>
-          <li><h3>Sound</h3><p>Procedural sound is laid under the cut and mixed to a loudness target.</p></li>
+          <li><h3>Sound</h3><p>Voices, footsteps, weather and a generated tune are laid under the cut and mixed to a loudness target.</p></li>
         </ol>
         <pre class="shell" tabindex="0"><code>wurld make tiny      <span># every stage of a small film, in about five seconds</span>
 wurld review tiny    <span># framing, feet on the ground, continuity, pacing</span></code></pre>
@@ -87,7 +87,7 @@ wurld review tiny    <span># framing, feet on the ground, continuity, pacing</sp
               <li>Places and assets as scripts that compile to node graphs, with a cache that recooks only what changed.</li>
               <li>Trees grown from thirteen species presets, with a rig that bends them limb by limb in the wind.</li>
               <li>A CPU path tracer as the reference, a GPU path tracer, and a realtime renderer on WebGPU and WebGL&nbsp;2.</li>
-              <li>The studio: a code editor beside a live viewport, in the browser. The viewer: a place to walk round.</li>
+              <li>The studio: a code editor beside a live viewport, in the browser. The viewer: places to walk through and fly over, with a clock and weather.</li>
               <li><code>wurld make</code>: story, layout, animation, effects, lighting, render, grade, edit, sound and checks.</li>
             </ul>
           </div>
@@ -95,7 +95,7 @@ wurld review tiny    <span># framing, feet on the ground, continuity, pacing</sp
             <h3>Not yet</h3>
             <ul>
               <li>The story is still written by a person or an agent. The pipeline starts from it.</li>
-              <li>The realtime renderer draws no volumes, depth of field, motion blur or image textures, and has no hierarchical level of detail.</li>
+              <li>The realtime renderer thins the leaves of distant trees instead of simplifying them, so woods look bare. Lamps cast no shadows in it.</li>
               <li>WebGPU in a browser is untested on real hardware here. The tests cover WebGL&nbsp;2 and the CPU path tracer.</li>
               <li>No cloth on characters and no fluid surface simulation.</li>
               <li>GLB export carries no skins, animation or textures.</li>
@@ -131,7 +131,7 @@ cd web &amp;&amp; npm install &amp;&amp; npm run dev          <span># the site, 
         <li><a href="https://github.com/Vochsel/wurld/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
         <li><a href="credits.html">Credits</a></li>
       </ul>
-      <p>The oak, its meadow and the pictures on this page are made with WURLD and released under CC0&nbsp;1.0.</p>
+      <p>The oak, its meadow and every picture on this page are made with WURLD.</p>
     </footer>
     <script type="module" src="/src/landing/main.ts"></script>
   </body>
