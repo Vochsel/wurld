@@ -1,0 +1,16 @@
+[package]
+name = "wurld-nodes"
+description = "The WURLD node library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+parallel = ["wurld-graph/parallel"]
+
+[dependencies]
+wurld-core.workspace = true
+wurld-graph.workspace = true
+wurld-anim.workspace = true
+wurld-fx.workspace = true

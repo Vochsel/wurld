@@ -1,0 +1,11 @@
+[package]
+name = "wurld-fx"
+description = "WURLD effects: particles, smoke, ribbons and debris as deterministic simulations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wurld-core.workspace = true
+wurld-graph.workspace = true

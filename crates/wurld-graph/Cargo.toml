@@ -1,0 +1,19 @@
+[package]
+name = "wurld-graph"
+description = "WURLD node graphs: schema, files, expressions, assets and memoised evaluation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Cook independent nodes in parallel. Leave off for wasm.
+parallel = ["dep:rayon"]
+
+[dependencies]
+wurld-core.workspace = true
+libm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rayon = { workspace = true, optional = true }

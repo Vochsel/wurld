@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+wurld-core = { path = "crates/wurld-core" }
+wurld-graph = { path = "crates/wurld-graph" }
+wurld-nodes = { path = "crates/wurld-nodes" }
+wurld-anim = { path = "crates/wurld-anim" }
+wurld-fx = { path = "crates/wurld-fx" }
+wurld-render = { path = "crates/wurld-render" }
+wurld-gpu = { path = "crates/wurld-gpu" }
+wurld-io = { path = "crates/wurld-io" }
+
+# `libm` makes glam use the pure-Rust libm, so results match on native and wasm.
+glam = { version = "0.34", features = ["serde", "libm", "scalar-math"] }
+libm = "0.2"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+thiserror = "2"
+rayon = "1.12"
+clap = { version = "4.6", features = ["derive"] }
+wasm-bindgen = "0.2"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"

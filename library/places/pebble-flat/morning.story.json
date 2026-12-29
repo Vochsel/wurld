@@ -1,0 +1,53 @@
+{
+  "wurld": 1,
+  "id": "pebble-flat/morning",
+  "title": "Morning on the flat",
+  "fps": 24,
+  "resolution": [1920, 1080],
+  "beats": [
+    {
+      "id": "arrive",
+      "title": "Arrival",
+      "shots": [
+        {
+          "id": "wide",
+          "place": "pebble-flat",
+          "duration": 6,
+          "hour": 6.5,
+          "weather": "clear",
+          "camera": { "move": "orbit", "target": [0, 0.5, 0], "distance": 24, "height": 6, "from": 150, "to": 210 },
+          "captions": [{ "at": 1, "duration": 3, "text": "Pebble Flat" }]
+        },
+        {
+          "id": "low",
+          "place": "pebble-flat",
+          "duration": 4,
+          "hour": 7,
+          "camera": { "move": "view", "view": "main" },
+          "params": { "stones": 900 },
+          "transition": { "kind": "fade", "seconds": 0.5 }
+        }
+      ]
+    },
+    {
+      "id": "leave",
+      "title": "Rising away",
+      "shots": [
+        {
+          "id": "rise",
+          "place": "pebble-flat",
+          "duration": 5,
+          "hour": 9,
+          "weather": "overcast",
+          "camera": {
+            "move": "keys",
+            "keys": [
+              { "time": 0, "position": [0, 2, 12], "target": [0, 0.5, 0] },
+              { "time": 5, "position": [0, 30, 20], "target": [0, 0, 0], "fov": 30 }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

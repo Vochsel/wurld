@@ -1,0 +1,76 @@
+{
+  "wurld": 1,
+  "kind": "place",
+  "meta": {
+    "id": "pebble-flat",
+    "name": "Pebble Flat",
+    "category": "example",
+    "tags": ["example", "rocks", "plain"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Invented.",
+    "description": "A rolling sand flat strewn with boulders: the smallest complete place. It shows an asset varied in a loop, instanced by scattering, and a scene output."
+  },
+  "params": [
+    { "name": "hour", "type": "float", "default": 8, "min": 0, "max": 24, "doc": "Local hour of day. Sets the height of the sun." },
+    { "name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "overcast"], "doc": "Overcast dims the sun and thickens the haze." },
+    { "name": "stones", "type": "int", "default": 400, "min": 0, "max": 20000, "doc": "Number of boulders." }
+  ],
+  "nodes": {
+    "flat": { "type": "grid", "params": { "size": [80, 0, 80], "columns": 80, "rows": 80 } },
+    "dunes": {
+      "type": "noise_displace",
+      "inputs": { "in": "flat" },
+      "params": { "amplitude": 0.6, "frequency": 0.06, "octaves": 3, "direction": "up", "seed": 3 }
+    },
+    "sand": {
+      "type": "material",
+      "params": {
+        "name": "pebble-flat/sand",
+        "base_color": [0.62, 0.55, 0.42],
+        "roughness": 0.95,
+        "pattern": "noise",
+        "pattern_space": "world",
+        "pattern_scale": 0.7,
+        "pattern_color": [0.5, 0.43, 0.32]
+      }
+    },
+    "ground": { "type": "material_assign", "inputs": { "in": "dunes", "material": "sand" } },
+    "boulder": {
+      "type": "asset:rock/boulder",
+      "params": { "seed": "=$ITER", "lumpiness": "=0.12 + 0.04 * $ITER" },
+      "note": "Cooked once per iteration of `variants`, with a different seed each time."
+    },
+    "variants": { "type": "foreach", "inputs": { "body": "boulder" }, "params": { "count": 5, "mode": "pack" } },
+    "spots": { "type": "scatter", "inputs": { "surface": "ground" }, "params": { "count": "=ch(\"../stones\")", "seed": 7 } },
+    "sized": {
+      "type": "wrangle",
+      "inputs": { "in": "spots" },
+      "params": {
+        "code": "r = rand(@id); @pscale = 0.25 + 1.6 * r * r * r; @Cd = lerp(vec3(0.8, 0.76, 0.7), vec3(1.05, 1, 0.96), rand(@id, 1));"
+      },
+      "note": "Mostly small stones and a few large ones, each with its own tint."
+    },
+    "stones": {
+      "type": "copy_to_points",
+      "inputs": { "geometry": "variants", "points": "sized" },
+      "params": { "random_yaw": true }
+    },
+    "out": {
+      "type": "scene_output",
+      "inputs": { "geometry": ["ground", "stones"] },
+      "params": {
+        "sun_azimuth": "=ch(\"../hour\") * 15",
+        "sun_elevation": "=max(2, 62 - abs(ch(\"../hour\") - 12) * 9)",
+        "sun_intensity": "=ch(\"../weather\") == \"overcast\" ? 0.15 : 1",
+        "turbidity": "=ch(\"../weather\") == \"overcast\" ? 9 : 3",
+        "camera_position": [0, 1.6, 14],
+        "camera_target": [0, 0.5, 0],
+        "fov": 40,
+        "fstop": 4
+      }
+    }
+  },
+  "output": "out",
+  "place": { "stories": ["morning.story.json"] }
+}
