@@ -10,12 +10,16 @@
 //! - a sky from the scene's environment, which also lights surfaces through
 //!   spherical harmonics and glossy reflection;
 //! - height fog, water with waves and Fresnel reflection, particles and ribbons;
-//! - high dynamic range, 4x multisampling and a filmic tone map.
+//! - high dynamic range and a filmic tone map; by [`Quality`], either 4x multisampling or
+//!   a temporal pass with ambient occlusion, marched clouds, water that reflects and
+//!   refracts, glow and depth of field.
 //!
 //! Buffers are keyed by the `Arc` of the geometry they were built from, so
 //! setting a scene that shares geometry with the last one uploads only what is new.
 
+mod field;
 pub mod flat;
+mod fx;
 pub mod pt;
 mod renderer;
 mod scene;
@@ -24,11 +28,85 @@ pub mod sky;
 use renderer::Inner;
 use wurld_core::{Camera, Image, Pattern, Scene, Vec3};
 
+/// How much a frame is worth: what is drawn besides the plain scene. See "Quality" in
+/// `docs/ARCHITECTURE.md` for the table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quality {
+    /// The plain scene, multisampled: for weak devices and for motion above all.
+    Smooth,
+    /// Everything a frame can afford: the temporal pass and what rests on it.
+    #[default]
+    Auto,
+    /// The same with more samples, sharper shadows and trees kept as geometry for longer.
+    High,
+}
+
+impl Quality {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Smooth => "smooth",
+            Self::Auto => "auto",
+            Self::High => "high",
+        }
+    }
+}
+
+impl std::str::FromStr for Quality {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name {
+            "smooth" => Ok(Self::Smooth),
+            "auto" => Ok(Self::Auto),
+            "high" => Ok(Self::High),
+            other => Err(format!("no quality `{other}`: it is smooth, auto or high")),
+        }
+    }
+}
+
+/// The wind that moves plants, as a place's `wind` nodes take it. The renderer animates it
+/// in the vertex shader, so time can pass without the place being cooked again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wind {
+    /// Metres per second. 0 is still air.
+    pub speed: f32,
+    /// Compass bearing the wind blows towards, in degrees; 90 is +X.
+    pub direction: f32,
+    /// 0 steady, 1 all gusts.
+    pub gustiness: f32,
+    /// Flutter of boughs and leaves; 1 is usual.
+    pub turbulence: f32,
+}
+
+/// Microseconds the GPU spent in each part of the last frame that was measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PassTimes {
+    /// False where the device cannot time passes (WebGL2, and WebGPU without
+    /// `timestamp-query`): everything else is then 0.
+    pub measured: bool,
+    pub shadows: u32,
+    /// Probes, reflections and impostors drawn before the frame.
+    pub prepare: u32,
+    pub opaque: u32,
+    /// Ambient occlusion, clouds and sunlit air.
+    pub effects: u32,
+    /// Water, particles and ribbons.
+    pub transparent: u32,
+    /// The temporal pass.
+    pub resolve: u32,
+    /// Glow, depth of field and the tone map.
+    pub post: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GpuSettings {
     pub width: u32,
     pub height: u32,
-    /// Multisampling: 1 or 4. Falls back to 1 where the device cannot multisample float targets.
+    pub quality: Quality,
+    /// The scene is drawn at this fraction of the size, from 0.25 to 2, and scaled to the
+    /// display at the end: the lever for a host that keeps a frame rate.
+    pub render_scale: f32,
+    /// Multisampling at `smooth`, where there is no temporal pass: 1 or 4. Falls back to 1 where the device cannot multisample float targets.
     pub msaa: u32,
     pub shadows: bool,
     /// Size in texels of one shadow cascade. 0 picks 2048, or 1024 on WebGL.
@@ -43,7 +121,8 @@ pub struct GpuSettings {
     /// A ceiling the budget does not have: the budget only thins what is small on screen,
     /// so a forest of heavy trees still draws hundreds of millions of triangles. Beyond
     /// this many, the instances smallest on screen are left out altogether: the distance
-    /// of a heavy place empties. For software rasterisers and tests. 0 is no ceiling.
+    /// of a heavy place thins and then empties. 0 is the ceiling of the quality: 4 million
+    /// at `smooth`, 6 at `auto`, 16 at `high`.
     pub triangle_limit: usize,
     /// Most mesh placements to keep on the GPU. A scene with more (a forest
     /// of trees with leaves) is thinned as [`flat::flatten`] describes.
@@ -59,6 +138,8 @@ impl Default for GpuSettings {
         Self {
             width: 1280,
             height: 720,
+            quality: Quality::default(),
+            render_scale: 1.0,
             msaa: 4,
             shadows: true,
             shadow_resolution: 0,
@@ -116,7 +197,18 @@ pub struct RenderStats {
     pub triangles: usize,
     /// Frames drawn so far.
     pub frames: u64,
+    /// Trees drawn as impostors in the last frame.
+    pub impostors: usize,
+    /// Frames averaged into the picture while nothing moved; 0 while something does.
+    /// A host can stop drawing once this reaches [`STILL_FRAMES`].
+    pub accumulated: u32,
+    /// The size the scene was drawn at, after the render scale.
+    pub render_size: (u32, u32),
+    pub passes: PassTimes,
 }
+
+/// Frames after which a still picture no longer improves.
+pub const STILL_FRAMES: u32 = 64;
 
 /// A renderer bound to a surface or an offscreen target.
 pub struct Renderer {
@@ -197,6 +289,44 @@ impl Renderer {
 
     pub fn set_shadows(&mut self, on: bool) {
         self.inner.set_shadows(on);
+    }
+
+    /// Changes what a frame is made of. Pipelines and targets are rebuilt, the scene is kept.
+    pub fn set_quality(&mut self, quality: Quality) {
+        self.inner.set_quality(quality);
+    }
+
+    /// Draws the scene at a fraction of the display's size (0.25 to 2). A host that
+    /// measures its frame time lowers this when frames run long and raises it again.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.inner.set_render_scale(scale);
+    }
+
+    /// Sets the wind that moves plants from now on.
+    pub fn set_wind(&mut self, wind: Wind) {
+        self.inner.set_wind(wind);
+    }
+
+    /// Starts a ring of ripples on the water at a point in the world, as a tap or a
+    /// dropped stone would, at `time` seconds on the clock given to [`Renderer::render`].
+    /// The last eight are kept; each dies away in a few seconds.
+    pub fn add_ripple(&mut self, position: Vec3, time: f32, strength: f32) {
+        self.inner.add_ripple(position, time, strength);
+    }
+
+    pub fn clear_ripples(&mut self) {
+        self.inner.clear_ripples();
+    }
+
+    /// Rain, 0 to 1: streaks in the air, ground that darkens and shines, rings on water.
+    pub fn set_rain(&mut self, amount: f32) {
+        self.inner.set_rain(amount);
+    }
+
+    /// Depth of field other than the camera's own: an f-number and a distance in metres.
+    /// `None` goes back to the camera's `fstop` and `focus`.
+    pub fn set_focus(&mut self, focus: Option<(f32, f32)>) {
+        self.inner.set_focus(focus);
     }
 
     /// Uploads a scene. Meshes are keyed by their `Arc`, so setting a scene

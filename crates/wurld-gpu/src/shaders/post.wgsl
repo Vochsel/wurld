@@ -1,18 +1,7 @@
-// Exposure, the AgX filmic tone map and display encoding.
+// Glow, exposure, the AgX filmic tone map and display encoding.
 
 @group(1) @binding(0) var hdr: texture_2d<f32>;
-
-struct PostOut {
-    @builtin(position) clip: vec4<f32>,
-}
-
-@vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> PostOut {
-    let xy = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u)) * 2.0 - 1.0;
-    var out: PostOut;
-    out.clip = vec4<f32>(xy, 0.0, 1.0);
-    return out;
-}
+@group(1) @binding(1) var glow: texture_2d<f32>;
 
 // AgX (Troy Sobotka) by the polynomial fit of Benjamin Wrensch, as in
 // `wurld_render::comp`: scene-linear in, display-linear out.
@@ -47,14 +36,15 @@ fn encode_srgb(c: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs_main(in: PostOut) -> @location(0) vec4<f32> {
-    let texel = vec2<i32>(in.clip.xy);
-    let scene = max(textureLoad(hdr, texel, 0).rgb, vec3<f32>(0.0));
+fn fs_main(in: ScreenOut) -> @location(0) vec4<f32> {
+    // The scene may have been drawn smaller than the display.
+    var scene = max(textureSampleLevel(hdr, screen_sampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
+    scene += textureSampleLevel(glow, screen_sampler, in.uv, 0.0).rgb * frame.lens.w;
     var color = agx(scene * frame.sky.w);
     if frame.forward.w > 0.5 {
         color = encode_srgb(color);
         // Break up banding in smooth skies.
-        color += (dither(in.clip.xy) - 0.5) / 255.0;
+        color += (fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
     }
     return vec4<f32>(color, 1.0);
 }

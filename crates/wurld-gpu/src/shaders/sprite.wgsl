@@ -117,8 +117,14 @@ fn hair_light(color: vec3<f32>, t: vec3<f32>, n: vec3<f32>, v: vec3<f32>, l: vec
 }
 
 // Hair, fur and yarn: solid curves lit as round.
+// Strands leave the motion target at "the camera's only", with their depth.
+struct CurveLit {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec4<f32>,
+}
+
 @fragment
-fn fs_curve(in: RibbonOut) -> @location(0) vec4<f32> {
+fn fs_curve(in: RibbonOut) -> CurveLit {
     if in.kind < 0.5 {
         discard;
     }
@@ -149,5 +155,5 @@ fn fs_curve(in: RibbonOut) -> @location(0) vec4<f32> {
             color += beam.power * in.color.rgb * max(dot(n, beam.dir) * 0.85 + 0.15, 0.0);
         }
     }
-    return vec4<f32>(apply_fog(color * shade, in.world), 1.0);
+    return CurveLit(vec4<f32>(apply_fog(color * shade, in.world), 1.0), vec4<f32>(0.0, 0.0, sqrt(max(in.clip.z, 0.0)), 0.0));
 }

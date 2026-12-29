@@ -295,11 +295,73 @@ impl Viewport {
             .map_err(|e| JsError::new(&e.to_string()))
     }
 
-    /// Counters of the last upload and frame, as JSON.
+    /// What a frame is made of: `smooth`, `auto` or `high`. See "Quality" in the architecture.
+    #[wasm_bindgen(js_name = setQuality)]
+    pub fn set_quality(&mut self, quality: &str) -> Result<(), JsError> {
+        self.renderer
+            .set_quality(quality.parse().map_err(|e: String| JsError::new(&e))?);
+        Ok(())
+    }
+
+    /// Draws the scene at a fraction of the canvas (0.25 to 2) and scales it up: lower it
+    /// when `stats().passes` or the host's own frame time run long.
+    #[wasm_bindgen(js_name = setRenderScale)]
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.renderer.set_render_scale(scale);
+    }
+
+    /// The wind on plants: metres per second, compass bearing blown towards, gustiness 0 to 1.
+    #[wasm_bindgen(js_name = setWind)]
+    pub fn set_wind(&mut self, speed: f32, direction: f32, gustiness: f32) {
+        self.renderer.set_wind(wurld_gpu::Wind {
+            speed,
+            direction,
+            gustiness,
+            turbulence: 1.0,
+        });
+    }
+
+    /// Takes the wind from the session's place (its `wind`, `wind_direction` and `gustiness`
+    /// at `time`). Returns false if the place has none.
+    #[wasm_bindgen(js_name = setWindFromPlace)]
+    pub fn set_wind_from_place(&mut self, session: &Session, time: f32) -> bool {
+        let Some([speed, direction, gustiness, turbulence]) = session.engine.wind(time) else {
+            return false;
+        };
+        self.renderer.set_wind(wurld_gpu::Wind {
+            speed,
+            direction,
+            gustiness,
+            turbulence,
+        });
+        true
+    }
+
+    /// Starts rings on the water at a point in the world (a tap), at `time` on the render clock.
+    #[wasm_bindgen(js_name = addRipple)]
+    pub fn add_ripple(&mut self, x: f32, y: f32, z: f32, time: f32, strength: f32) {
+        self.renderer.add_ripple(wurld_core::Vec3::new(x, y, z), time, strength);
+    }
+
+    /// Rain, 0 to 1.
+    #[wasm_bindgen(js_name = setRain)]
+    pub fn set_rain(&mut self, amount: f32) {
+        self.renderer.set_rain(amount);
+    }
+
+    /// Depth of field: an f-number and a distance in metres; an f-number of 0 goes back to the camera's own.
+    #[wasm_bindgen(js_name = setFocus)]
+    pub fn set_focus(&mut self, fstop: f32, distance: f32) {
+        self.renderer.set_focus((fstop > 0.0).then_some((fstop, distance)));
+    }
+
+    /// Counters of the last upload and frame, as JSON. `accumulated` counts the frames averaged
+    /// into a still (stop drawing at 64); `passes` are microseconds on the GPU, where measured.
     pub fn stats(&self) -> String {
         let s = self.renderer.stats();
+        let p = s.passes;
         format!(
-            r#"{{"meshes":{},"meshes_uploaded":{},"materials":{},"instances":{},"placed":{},"visible_instances":{},"draw_calls":{},"triangles":{},"frames":{},"msaa":{}}}"#,
+            r#"{{"meshes":{},"meshes_uploaded":{},"materials":{},"instances":{},"placed":{},"visible_instances":{},"draw_calls":{},"triangles":{},"frames":{},"msaa":{},"quality":"{}","accumulated":{},"render_width":{},"render_height":{},"passes":{{"measured":{},"shadows":{},"prepare":{},"opaque":{},"effects":{},"transparent":{},"resolve":{},"post":{}}}}}"#,
             s.meshes,
             s.meshes_uploaded,
             s.materials,
@@ -309,7 +371,19 @@ impl Viewport {
             s.draw_calls,
             s.triangles,
             s.frames,
-            self.renderer.settings().msaa
+            self.renderer.settings().msaa,
+            self.renderer.settings().quality.name(),
+            s.accumulated,
+            s.render_size.0,
+            s.render_size.1,
+            p.measured,
+            p.shadows,
+            p.prepare,
+            p.opaque,
+            p.effects,
+            p.transparent,
+            p.resolve,
+            p.post,
         )
     }
 }

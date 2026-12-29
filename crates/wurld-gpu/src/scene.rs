@@ -27,6 +27,8 @@ pub(crate) struct Vertex {
 pub(crate) struct InstanceRaw {
     pub rows: [[f32; 4]; 3],
     pub tint: [f32; 4],
+    /// The plant this is part of: where it stands and how tall it is. See `shaders/wind.wgsl`.
+    pub anchor: [f32; 4],
 }
 
 #[repr(C)]
@@ -444,7 +446,7 @@ impl GpuScene {
             if mesh.buffers.is_none() {
                 continue;
             }
-            let (raw, chunks) = build_chunks(mesh, run, &flat.instances, limit);
+            let (raw, chunks) = build_chunks(mesh, run, &flat.instances, &flat.anchors, limit);
             for chunk in &chunks {
                 let (c, r) = (chunk.sphere.truncate(), chunk.sphere.w);
                 bounds.add(c - Vec3::splat(r));
@@ -589,6 +591,7 @@ fn build_chunks(
     mesh: &GpuMesh,
     run: &[u32],
     instances: &[wurld_core::FlatInstance],
+    anchors: &[[f32; 4]],
     limit: usize,
 ) -> (Vec<InstanceRaw>, Vec<Chunk>) {
     struct Item {
@@ -612,7 +615,10 @@ fn build_chunks(
     let extent = Aabb::from_points(items.iter().map(|i| &i.centre));
     let size = extent.size().max(Vec3::splat(1e-3));
     // About 128 chunks a draw, so a few hundred tests cull millions of instances.
-    let chunk_size = (items.len() / 128).next_power_of_two().clamp(8, 4096);
+    // A heavy mesh, such as a whole tree, is a chunk of its own: each is culled and sized
+    // by itself, so a ceiling on triangles keeps the near ones.
+    let least = if mesh.triangles >= 2000 { 1 } else { 8 };
+    let chunk_size = (items.len() / 128).next_power_of_two().clamp(least, 4096);
     for (n, item) in items.iter_mut().enumerate() {
         let u = ((item.centre.x - extent.min.x) / size.x * 65535.0) as u32;
         let v = ((item.centre.z - extent.min.z) / size.z * 65535.0) as u32;
@@ -638,6 +644,7 @@ fn build_chunks(
             raw.push(InstanceRaw {
                 rows: [t.x_axis.to_array(), t.y_axis.to_array(), t.z_axis.to_array()],
                 tint: [instance.tint.x, instance.tint.y, instance.tint.z, instance.id as f32],
+                anchor: anchors[item.index as usize],
             });
         }
         chunks.push(Chunk {

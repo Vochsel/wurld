@@ -10,13 +10,16 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use wurld_core::{FlatInstance, Geometry, Mat4, Vec3, names};
+use wurld_core::{AttribClass, FlatInstance, Geometry, Mat4, Vec3, names};
 
 /// A scene's meshes and where they go, thinned to a budget.
 #[derive(Clone, Debug, Default)]
 pub struct Flat {
     pub meshes: Vec<Arc<Geometry>>,
     pub instances: Vec<FlatInstance>,
+    /// For each instance, the plant it is part of: where the plant stands (xyz) and its
+    /// height (w). 0 for what is not part of a plant; the wind moves the rest.
+    pub anchors: Vec<[f32; 4]>,
     /// Placements in the scene before thinning.
     pub placed: u64,
 }
@@ -57,10 +60,53 @@ struct Walk<'a> {
     /// Per mesh: how much a kept placement grows.
     growth: &'a [f32],
     out: Vec<FlatInstance>,
+    anchors: Vec<[f32; 4]>,
+    /// Per geometry: its height if the wind moves it.
+    plants: HashMap<*const Geometry, f32>,
+}
+
+/// Whether wind moves this geometry itself: a grown tree's rig, or weights on a herb.
+fn sways(geo: &Geometry) -> bool {
+    geo.attribs(AttribClass::Detail).has("wind_joints") || geo.points().has("flex") || geo.instances.attribs.has("flex")
 }
 
 impl Walk<'_> {
-    fn visit(&mut self, geo: &Arc<Geometry>, transform: Mat4, tint: Vec3, id: i32, seed: u32, grow: f32) {
+    /// The height of a plant, or 0 for anything else. A plant is the outermost geometry
+    /// that sways: a trunk with its sprays, a tussock with its blades.
+    fn plant(&mut self, geo: &Arc<Geometry>) -> f32 {
+        let key = Arc::as_ptr(geo);
+        if let Some(height) = self.plants.get(&key) {
+            return *height;
+        }
+        let height = if sways(geo) {
+            let bounds = geo.bounds();
+            if bounds.is_empty() { 0.0 } else { bounds.max.y.max(0.05) }
+        } else {
+            0.0
+        };
+        self.plants.insert(key, height);
+        height
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        &mut self,
+        geo: &Arc<Geometry>,
+        transform: Mat4,
+        tint: Vec3,
+        id: i32,
+        seed: u32,
+        grow: f32,
+        mut anchor: [f32; 4],
+    ) {
+        if anchor[3] == 0.0 {
+            let height = self.plant(geo);
+            if height > 0.0 {
+                let base = transform.transform_point3(Vec3::ZERO);
+                let scale = transform.transform_vector3(Vec3::Y).length();
+                anchor = [base.x, base.y, base.z, height * scale];
+            }
+        }
         if geo.num_points() > 0 {
             let mesh = self.index[&Arc::as_ptr(geo)];
             let transform = if grow > 1.0 {
@@ -74,6 +120,7 @@ impl Walk<'_> {
                 tint,
                 id,
             });
+            self.anchors.push(anchor);
         }
         let instances = &geo.instances;
         if instances.is_empty() {
@@ -107,6 +154,7 @@ impl Walk<'_> {
                 ids.map_or(id, |ids| ids[i]),
                 hash,
                 grow,
+                anchor,
             );
         }
     }
@@ -138,11 +186,16 @@ pub fn flatten(root: &Arc<Geometry>, budget: usize) -> Flat {
         keep: &keep,
         growth: &growth,
         out: Vec::with_capacity(kept as usize + kept as usize / 64 + 16),
+        anchors: Vec::with_capacity(kept as usize + kept as usize / 64 + 16),
+        plants: HashMap::new(),
     };
-    walk.visit(root, Mat4::IDENTITY, Vec3::ONE, -1, 0x5eed, 1.0);
+    // The root is the whole place, never one plant.
+    walk.plants.insert(Arc::as_ptr(root), 0.0);
+    walk.visit(root, Mat4::IDENTITY, Vec3::ONE, -1, 0x5eed, 1.0, [0.0; 4]);
     Flat {
         meshes: census.meshes.into_iter().map(|(mesh, _)| mesh).collect(),
         instances: walk.out,
+        anchors: walk.anchors,
         placed: counts.iter().fold(0, |s, c| s.saturating_add(*c)),
     }
 }

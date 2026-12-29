@@ -42,3 +42,22 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> f32 {
     lit = mix(lit, 1.0, smooth01(end * 0.85, end, depth));
     return lit;
 }
+
+// The same from one tap, for marching through air.
+fn sun_shadow_one(world: vec3<f32>) -> f32 {
+    let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
+    var c = 0;
+    if depth > frame.cascade_far.x { c = 1; }
+    if depth > frame.cascade_far.y { c = 2; }
+    if depth > frame.cascade_far.z { c = 3; }
+    if c >= i32(frame.shadow.y) {
+        return 1.0;
+    }
+    let clip = frame.cascade_vp[c] * vec4<f32>(world + frame.sun_dir.xyz * frame.cascade_texel[c], 1.0);
+    let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || clip.z > 1.0 {
+        return 1.0;
+    }
+    let origin = vec2<f32>(f32(c % 2), f32(c / 2)) * 0.5;
+    return textureSampleCompareLevel(shadow_map, shadow_sampler, origin + uv * 0.5, clip.z);
+}

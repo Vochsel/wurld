@@ -21,6 +21,7 @@ struct VertexIn {
     @location(4) m1: vec4<f32>,
     @location(5) m2: vec4<f32>,
     @location(6) tint: vec4<f32>,
+    @location(7) anchor: vec4<f32>,
 }
 
 struct VertexOut {
@@ -29,12 +30,23 @@ struct VertexOut {
     @location(1) object: vec3<f32>,
     @location(2) normal: vec3<f32>,
     @location(3) color: vec3<f32>,
+    // Where the point is on screen without jitter (x, y, w), now and in the last frame.
+    @location(4) now: vec3<f32>,
+    @location(5) before: vec3<f32>,
+}
+
+struct Lit {
+    @location(0) color: vec4<f32>,
+    // How far the surface moved since the last frame, in screen widths and heights.
+    @location(1) motion: vec4<f32>,
 }
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
     let p = vec4<f32>(in.position, 1.0);
-    let world = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
+    let rest = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
+    let world = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.camera.w);
+    let was = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.wind_time.y);
     let r0 = in.m0.xyz;
     let r1 = in.m1.xyz;
     let r2 = in.m2.xyz;
@@ -45,6 +57,12 @@ fn vs_main(in: VertexIn) -> VertexOut {
     // The cofactor matrix keeps normals perpendicular under any scale.
     out.normal = vec3<f32>(dot(cross(r1, r2), in.normal), dot(cross(r2, r0), in.normal), dot(cross(r0, r1), in.normal));
     out.color = in.color * in.tint.rgb;
+    out.now = (frame.plain_view_proj * vec4<f32>(world, 1.0)).xyw;
+    out.before = (frame.prev_view_proj * vec4<f32>(was, 1.0)).xyw;
+    // A tree far enough away is drawn as its impostor instead.
+    if in.anchor.w < 0.0 && distance(frame.camera.xyz, in.anchor.xyz) > -in.anchor.w * frame.wind_time.z {
+        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
     return out;
 }
 
@@ -77,6 +95,13 @@ fn layer_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, size: f32) -> vec3<f
     return sum;
 }
 
+// How far the point moved on screen since the last frame, and the root of its depth for
+// where the depth buffer cannot be read (WebGL2).
+fn motion_of(in: VertexOut) -> vec4<f32> {
+    let d = in.now.xy / in.now.z - in.before.xy / in.before.z;
+    return vec4<f32>(d * vec2<f32>(0.5, -0.5), sqrt(max(in.clip.z, 0.0)), 1.0);
+}
+
 // A thin clear shell, such as a cornea, shows only what it reflects.
 fn shell(in: VertexOut, n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec4<f32> {
     let e = (material.params.w - 1.0) / (material.params.w + 1.0);
@@ -97,7 +122,11 @@ fn shell(in: VertexOut, n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec4<f32>
 }
 
 @fragment
-fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
+    return Lit(shade(in, front), motion_of(in));
+}
+
+fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     var n = normalize(in.normal);
     if !front {
         n = -n;
@@ -129,6 +158,21 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         discard;
     }
     base *= in.color;
+    // Ground and stones at the water's edge are wet, and everything open to the rain:
+    // darker and smoother, as in `wurld_render`.
+    if material.emission.w <= 0.0 && material.params.z <= 0.0 {
+        var wet = bank_wetness(in.world);
+        if frame.effects.w > 0.0 {
+            // Rain lies on what faces up, and gathers in the hollows as puddles.
+            let pool = 0.5 + 0.25 * (sin(in.world.x * 0.9 + 1.3 * sin(in.world.z * 0.7)) + sin(in.world.z * 1.3 + 1.7 * sin(in.world.x * 0.5)));
+            wet = max(wet, frame.effects.w * smooth01(0.2, 0.8, n.y) * mix(0.55, 1.0, smooth01(0.35, 0.75, pool)));
+        }
+        base *= 1.0 - 0.5 * wet;
+        roughness *= 1.0 - 0.45 * wet;
+        if frame.effects.w > 0.0 {
+            roughness = mix(roughness, 0.06, smooth01(0.8, 1.0, wet) * frame.effects.w);
+        }
+    }
     roughness = clamp(roughness, 0.03, 1.0);
     let metallic = material.params.y;
     let transmission = material.params.z;
@@ -150,7 +194,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     var lit = 0.0;
     let subsurface = material.emission.w;
     if (nl > 0.0 || subsurface > 0.0) && dot(sun, sun) > 0.0 {
-        lit = sun_shadow(in.world, n * sign(nl + 1e-5), in.clip.xy);
+        lit = sun_shadow(in.world, n * sign(nl + 1e-5), in.clip.xy) * cloud_shadow(in.world);
     }
     color += sun * lit * (albedo * soft_diffuse(nl, softness()) + gloss * PI * ggx_specular(n, v, l, roughness, f0));
     // Light coming through a thin surface, such as a leaf seen against the sun.

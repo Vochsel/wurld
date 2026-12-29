@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>wurld realtime viewport</title>
+<canvas id="view"></canvas>
+<script type="module">
+  // The realtime renderer on a canvas: ?place=pebble-flat&size=320x180&quality=auto&frames=4&webgl=1
+  import init, { Session, createViewport } from './pkg/wurld.js'
+  const query = new URLSearchParams(location.search)
+  const [width, height] = (query.get('size') ?? '320x180').split('x').map(Number)
+  const canvas = document.getElementById('view')
+  canvas.width = width
+  canvas.height = height
+  try {
+    await init()
+    const session = new Session()
+    for (const url of await (await fetch('/assets.json')).json()) session.addAsset(await (await fetch(url)).text())
+    const place = query.get('place') ?? 'pebble-flat'
+    for (const url of await (await fetch(`/data.json?place=${place}`)).json()) {
+      session.addData(url.slice('/library/'.length), new Uint8Array(await (await fetch(url)).arrayBuffer()))
+    }
+    session.setGraph(await (await fetch(`/library/places/${place}/place.json`)).text())
+    for (const pair of (query.get('set') ?? '').split(',').filter(Boolean)) {
+      const [name, value] = pair.split(':')
+      session.setOverride(name, value)
+    }
+    console.log('loaded')
+    const cooked = JSON.parse(session.cookOpen(0, 24, 0, ''))
+    if (cooked.ok === false) throw new Error(JSON.stringify(cooked.error))
+    const cameras = cooked.scene?.cameras ?? cooked.info?.cameras ?? []
+    const named = cameras.find((c) => c.name === query.get('camera')) ?? cameras[0]
+    console.log('cooked')
+    const viewport = await createViewport(canvas, width, height, query.get('webgl') !== '0')
+    console.log('viewport ' + viewport.backend())
+    viewport.setQuality(query.get('quality') ?? 'auto')
+    if (query.get('scale')) viewport.setRenderScale(Number(query.get('scale')))
+    viewport.setWindFromPlace(session, 0)
+    const frames = Number(query.get('frames') ?? 4)
+    const started = performance.now()
+    for (let i = 0; i < frames; i++) {
+      viewport.render(session, JSON.stringify(named), 0)
+      console.log('frame ' + i)
+      // The drawing is read in the task that made it: a browser clears it once shown.
+      if (i + 1 < frames) await new Promise((next) => requestAnimationFrame(next))
+    }
+    const picture = document.createElement('canvas')
+    picture.width = width
+    picture.height = height
+    const context = picture.getContext('2d')
+    context.drawImage(canvas, 0, 0)
+    const pixels = context.getImageData(0, 0, width, height).data
+    let sum = 0
+    let dark = 0
+    for (let i = 0; i < pixels.length; i += 4) {
+      const level = pixels[i] + pixels[i + 1] + pixels[i + 2]
+      sum += level
+      dark += level < 12
+    }
+    window.result = {
+      backend: viewport.backend(),
+      adapter: viewport.adapter(),
+      stats: JSON.parse(viewport.stats()),
+      mean: sum / (pixels.length / 4) / 3,
+      dark: dark / (pixels.length / 4),
+      seconds: (performance.now() - started) / 1000,
+    }
+  } catch (error) {
+    window.result = { error: String(error?.message ?? error) }
+  }
+</script>

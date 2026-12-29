@@ -21,14 +21,30 @@ struct Frame {
     fog: vec4<f32>,         // density, base, ln 2 / falloff, unused
     fog_color: vec4<f32>,   // radiance of thick fog
     clouds: vec4<f32>,      // coverage, base, top, density
-    clouds_wind: vec4<f32>, // wind x, wind z, seed, unused
+    clouds_wind: vec4<f32>, // wind x, wind z, seed, seconds since the cloud field was baked
     sh: array<vec4<f32>, 9>,
     cascade_vp: array<mat4x4<f32>, 4>,
     cascade_far: vec4<f32>,   // view distance where each cascade ends
     cascade_texel: vec4<f32>, // metres per shadow texel
     shadow: vec4<f32>,        // 1 / atlas size, cascade count, unused
-    light_count: vec4<u32>,
-    lights: array<Light, 8>,
+    light_count: vec4<u32>,   // lights, ripples, lights with shadows, unused
+    lights: array<Light, 16>,
+    prev_view_proj: mat4x4<f32>,  // the last frame, without its jitter
+    plain_view_proj: mat4x4<f32>, // this frame without its jitter
+    jitter: vec4<f32>,      // this frame's offset in clip space (x, y), frame number for noise (0: none), frames averaged
+    proj: vec4<f32>,        // near plane, pixels per radian, quality (0 smooth, 1 auto, 2 high), internal height
+    wind: vec4<f32>,        // unit direction the wind blows towards (x, z), speed in m/s, gustiness
+    wind_time: vec4<f32>,   // turbulence, time of the last frame, distance over height beyond which a tree is an impostor, unused
+    effects: vec4<f32>,     // ambient occlusion, mist and sun shafts, rain, wetness of open ground
+    lens: vec4<f32>,        // focus distance, pixels of blur per unit of |1 - focus / depth|, largest blur, bloom
+    cloud_field: vec4<f32>, // min x, min z, 1 / extent of the baked cloud grid, 1 if there is one
+    cloud_more: vec4<f32>,  // extinction per metre, then the drift of the fine detail (x, y, z)
+    water_map: vec4<f32>,   // min x, min z, 1 / size x, 1 / size z of the map of water levels
+    water_base: vec4<f32>,  // height the map is relative to, 1 if there is water, unused
+    probe: vec4<f32>,       // where the local reflection probe was taken, 1 if it can be used
+    ripples: array<vec4<f32>, 8>, // x, z, time it began, strength
+    spot_vp: array<mat4x4<f32>, 4>,
+    fog_sun: vec4<f32>,     // the part of the fog's light that comes straight from the sun
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -39,6 +55,57 @@ const PI: f32 = 3.14159265;
 
 @group(0) @binding(3) var sky_map: texture_2d<f32>;
 @group(0) @binding(4) var sky_sampler: sampler;
+// Linear and clamped, for everything read by position on screen.
+@group(0) @binding(5) var screen_sampler: sampler;
+// Linear and repeating.
+@group(0) @binding(6) var tile_sampler: sampler;
+// Red: sunlight that passes the cloud layer, by where its ray crosses the base. Green: how much cloud is overhead.
+@group(0) @binding(7) var cloud_map: texture_2d<f32>;
+// Height of the nearest water surface, relative to `frame.water_base.x`; far below where there is none.
+@group(0) @binding(8) var water_level: texture_2d<f32>;
+
+// ---- depth -----------------------------------------------------------
+
+// Distance along the view direction for a value of the (reversed, endless) depth buffer.
+fn view_depth(raw: f32) -> f32 {
+    return frame.proj.x / max(raw, 1e-9);
+}
+
+fn world_at(uv: vec2<f32>, raw: f32) -> vec3<f32> {
+    let p = frame.inv_view_proj * vec4<f32>((uv * 2.0 - 1.0) * vec2<f32>(1.0, -1.0), raw, 1.0);
+    return p.xyz / p.w;
+}
+
+// ---- clouds ----------------------------------------------------------
+
+// Where a ray from `world` towards `dir` crosses the base of the cloud layer, in the cloud map.
+fn cloud_map_uv(world: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
+    let q = world + dir * ((frame.clouds.y - world.y) / max(dir.y, 0.02));
+    // The field was baked a while ago and has drifted with the wind since.
+    return (q.xz - frame.clouds_wind.xy * frame.clouds_wind.w - frame.cloud_field.xy) * frame.cloud_field.z;
+}
+
+// Fraction of sunlight that the clouds let through to a point under them.
+fn cloud_shadow(world: vec3<f32>) -> f32 {
+    if frame.cloud_field.w < 0.5 || frame.sun_dir.y < 0.02 {
+        return 1.0;
+    }
+    return textureSampleLevel(cloud_map, screen_sampler, cloud_map_uv(world, frame.sun_dir.xyz), 0.0).r;
+}
+
+// ---- water's edge ----------------------------------------------------
+
+// How wet a point is from the water beside it: 1 under water, fading out 0.28 m above it,
+// as `wurld_render` has it.
+fn bank_wetness(world: vec3<f32>) -> f32 {
+    if frame.water_base.y < 0.5 {
+        return 0.0;
+    }
+    let uv = (world.xz - frame.water_map.xy) * frame.water_map.zw;
+    let level = textureSampleLevel(water_level, screen_sampler, uv, 0.0).r + frame.water_base.x;
+    let dry = clamp((world.y - level) / 0.28, 0.0, 1.0);
+    return 1.0 - dry * dry;
+}
 
 // Radiance of the sky dome (no sun disc, no clouds) in a direction. The map
 // is `sky::SkyDome`: rows crowd towards the horizon, columns turn with the sun.
@@ -123,7 +190,9 @@ fn env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
     return f0 * ab.x + ab.y;
 }
 
-fn dither(frag: vec2<f32>) -> f32 {
+fn dither(at: vec2<f32>) -> f32 {
+    // A different pattern each frame when frames are averaged, so the grain averages away.
+    let frag = at + frame.jitter.z * vec2<f32>(5.588238, 3.1415927);
     return fract(52.9829189 * fract(dot(frag, vec2<f32>(0.06711056, 0.00583715))));
 }
 
@@ -150,5 +219,5 @@ fn light_beam(i: u32, world: vec3<f32>) -> Beam {
 }
 
 fn light_total() -> u32 {
-    return min(frame.light_count.x, 8u);
+    return min(frame.light_count.x, 16u);
 }

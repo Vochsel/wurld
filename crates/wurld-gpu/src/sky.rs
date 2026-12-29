@@ -301,7 +301,7 @@ impl SkyDome {
 }
 
 /// The bits of the nearest half float (round to nearest; overflow saturates).
-fn f16_bits(value: f32) -> u16 {
+pub(crate) fn f16_bits(value: f32) -> u16 {
     let bits = value.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
     let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;

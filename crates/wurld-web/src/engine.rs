@@ -217,6 +217,32 @@ impl Engine {
         Ok(())
     }
 
+    /// The wind of the open place at `time` seconds, for the realtime renderer to animate:
+    /// its promoted `wind` (m/s), `wind_direction` (bearing blown towards) and `gustiness`,
+    /// each a number or keys written `seconds:value`, with any override: speed, direction,
+    /// gustiness and turbulence (1 unless the place promotes it). `None` when the graph
+    /// promotes no `wind`.
+    pub fn wind(&self, time: f32) -> Option<[f32; 4]> {
+        let graph = self.graph.as_ref()?;
+        let value = |name: &str| {
+            let spec = self
+                .overrides
+                .get(name)
+                .or_else(|| graph.params.iter().find(|p| p.name == name).map(|p| &p.default))?;
+            match spec {
+                ParamSpec::Num(n) => Some(*n as f32),
+                ParamSpec::Str(text) => keyed(text, time),
+                _ => None,
+            }
+        };
+        Some([
+            value("wind")?,
+            value("wind_direction").unwrap_or(90.0),
+            value("gustiness").unwrap_or(0.5),
+            value("turbulence").unwrap_or(1.0),
+        ])
+    }
+
     /// Checks the open graph without cooking it: `{"ok":true,"planned":n}` or the error.
     pub fn check(&self, frame: f64, seed: u32) -> String {
         let Some(graph) = &self.graph else {
@@ -464,6 +490,29 @@ fn parse_spec(value: &str) -> Result<Option<ParamSpec>, String> {
 }
 
 /// What an editor needs to know about a scene: its extent, views and contents.
+/// The value at `time` of a number or of keys written `seconds:value`, as the `wind` node reads them.
+fn keyed(text: &str, time: f32) -> Option<f32> {
+    let mut keys = Vec::new();
+    for word in text.split_whitespace() {
+        keys.push(match word.split_once(':') {
+            Some((at, value)) => (at.parse::<f32>().ok()?, value.parse::<f32>().ok()?),
+            None => (0.0, word.parse::<f32>().ok()?),
+        });
+    }
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (first, last) = (*keys.first()?, *keys.last()?);
+    if time <= first.0 {
+        return Some(first.1);
+    }
+    for pair in keys.windows(2) {
+        if time <= pair[1].0 {
+            let t = (time - pair[0].0) / (pair[1].0 - pair[0].0).max(1e-6);
+            return Some(pair[0].1 + (pair[1].1 - pair[0].1) * t);
+        }
+    }
+    Some(last.1)
+}
+
 pub fn scene_info(scene: &Scene) -> Json {
     let extent = preview::scene_extent(scene);
     let bounds = extent.bounds;
