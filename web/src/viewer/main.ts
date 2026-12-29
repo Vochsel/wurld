@@ -748,7 +748,7 @@ async function start() {
       }),
   )
   showQuality()
-  engine.setLook({ quality, rain: state.weather === 'rain' ? 0.8 : 0 })
+  engine.setLook({ quality, meter: true, rain: state.weather === 'rain' ? 0.8 : 0 })
   let frames = { count: 0, at: performance.now(), fps: 60, slow: 0, fast: 0 }
   let drawn = 0
   engine.onStats = (stats) => {

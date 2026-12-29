@@ -2,6 +2,7 @@
 
 @group(1) @binding(0) var hdr: texture_2d<f32>;
 @group(1) @binding(1) var glow: texture_2d<f32>;
+@group(1) @binding(2) var metered: texture_2d<f32>;
 
 // AgX (Troy Sobotka) by the polynomial fit of Benjamin Wrensch, as in
 // `wurld_render::comp`: scene-linear in, display-linear out.
@@ -40,7 +41,7 @@ fn fs_main(in: ScreenOut) -> @location(0) vec4<f32> {
     // The scene may have been drawn smaller than the display.
     var scene = max(textureSampleLevel(hdr, screen_sampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
     scene += textureSampleLevel(glow, screen_sampler, in.uv, 0.0).rgb * frame.lens.w;
-    var color = agx(scene * frame.sky.w);
+    var color = agx(scene * exposure(metered));
     if frame.forward.w > 0.5 {
         color = encode_srgb(color);
         // Break up banding in smooth skies.

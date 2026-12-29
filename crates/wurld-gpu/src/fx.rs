@@ -60,6 +60,8 @@ pub(crate) struct Layouts {
     pub one: wgpu::BindGroupLayout,
     /// Two colours.
     pub two: wgpu::BindGroupLayout,
+    /// Three colours.
+    pub three: wgpu::BindGroupLayout,
     /// Whether depth is read from the motion target (WebGL2).
     pub packed: bool,
     /// The depth buffer.
@@ -79,6 +81,7 @@ impl Layouts {
             packed,
             one: reads_layout(device, "one colour", &[Colour]),
             two: reads_layout(device, "two colours", &[Colour, Colour]),
+            three: reads_layout(device, "three colours", &[Colour; 3]),
             depth: reads_layout(device, "depth", &[depth()]),
             colour_depth: reads_layout(device, "colour and depth", &[Colour, depth()]),
             three_depth: reads_layout(device, "three colours and depth", &[Colour, Colour, Colour, depth()]),
@@ -101,8 +104,13 @@ pub(crate) struct Targets {
     pub depth_group: Option<wgpu::BindGroup>,
     /// Everything below is only there with the temporal pass (`auto` and `high`).
     pub fine: Option<Fine>,
-    /// What the last pass reads when there is no temporal pass: the scene, and black for glow.
-    pub plain_post: wgpu::BindGroup,
+    /// What the last pass reads when there is no temporal pass: the scene, black for glow and
+    /// each of the two exposures.
+    pub plain_post: [wgpu::BindGroup; 2],
+    /// One pixel each: what the light meter read in the last frame and in this one.
+    pub meter: [wgpu::TextureView; 2],
+    /// The meter's pass for each it writes: the finished scene, and the other reading.
+    pub meter_groups: [wgpu::BindGroup; 2],
 }
 
 pub(crate) struct Fine {
@@ -121,13 +129,15 @@ pub(crate) struct Fine {
     pub history: [wgpu::TextureView; 2],
     pub taa_groups: [wgpu::BindGroup; 2],
     pub glow: Vec<(wgpu::TextureView, (u32, u32))>,
-    /// For each history, then for each glow level but the last: reading it.
+    /// Each history with the exposure of its frame; then each glow level.
     pub history_read: [wgpu::BindGroup; 2],
     pub glow_read: Vec<wgpu::BindGroup>,
     pub focus: wgpu::TextureView,
     pub focus_groups: [wgpu::BindGroup; 2],
-    /// The last pass reading each history, or the focused picture, with the glow.
-    pub post: [wgpu::BindGroup; 3],
+    /// The last pass reading each history, or the focused picture, with the glow and the
+    /// exposure of its frame.
+    pub post: [wgpu::BindGroup; 2],
+    pub post_focus: [wgpu::BindGroup; 2],
 }
 
 impl Targets {
@@ -163,7 +173,8 @@ impl Targets {
         };
         let depth = view(&texture(device, "depth", size, DEPTH, samples, depth_usage));
         let depth_group = old_depth_layout.map(|layout| reads_group(device, layout, &[&depth]));
-        let plain_post = reads_group(device, &layouts.two, &[&hdr_view, black]);
+        let meter = [colour("meter", (1, 1), hdr_format), colour("meter", (1, 1), hdr_format)];
+        let plain_post = [0, 1].map(|to| reads_group(device, &layouts.three, &[&hdr_view, black, &meter[to]]));
         let fine = fine.then(|| {
             let half = (size.0.div_ceil(2), size.1.div_ceil(2));
             let motion = colour("motion", size, hdr_format);
@@ -195,17 +206,16 @@ impl Targets {
                     &[&hdr_view, &history[from], &motion, depth_read],
                 )
             };
-            let post = |source: &wgpu::TextureView| reads_group(device, &layouts.two, &[source, &glow[0].0]);
+            let post = |source: &wgpu::TextureView, to: usize| {
+                reads_group(device, &layouts.three, &[source, &glow[0].0, &meter[to]])
+            };
             Fine {
                 ao_group: reads_group(device, &layouts.depth, &[depth_read]),
                 air_group: reads_group(device, &layouts.depth, &[depth_read]),
                 composite_group: reads_group(device, &layouts.three_depth, &[&ao, &cloud, &shaft, depth_read]),
                 water_group: reads_group(device, &layouts.colour_depth, &[&copy_view, depth_read]),
                 taa_groups: [taa(0), taa(1)],
-                history_read: [
-                    reads_group(device, &layouts.one, &[&history[0]]),
-                    reads_group(device, &layouts.one, &[&history[1]]),
-                ],
+                history_read: [0, 1].map(|to| reads_group(device, &layouts.two, &[&history[to], &meter[to]])),
                 glow_read: glow
                     .iter()
                     .map(|(view, _)| reads_group(device, &layouts.one, &[view]))
@@ -214,7 +224,8 @@ impl Targets {
                     reads_group(device, &layouts.colour_depth, &[&history[0], depth_read]),
                     reads_group(device, &layouts.colour_depth, &[&history[1], depth_read]),
                 ],
-                post: [post(&history[0]), post(&history[1]), post(&focus)],
+                post: [post(&history[0], 0), post(&history[1], 1)],
+                post_focus: [post(&focus, 0), post(&focus, 1)],
                 motion,
                 ao,
                 cloud,
@@ -225,6 +236,10 @@ impl Targets {
                 focus,
             }
         });
+        let meter_groups = [0, 1].map(|to| {
+            let scene = fine.as_ref().map_or(&hdr_view, |f| &f.history[to]);
+            reads_group(device, &layouts.two, &[scene, &meter[1 - to]])
+        });
         Self {
             size,
             msaa,
@@ -234,6 +249,8 @@ impl Targets {
             depth_group,
             fine,
             plain_post,
+            meter,
+            meter_groups,
         }
     }
 }

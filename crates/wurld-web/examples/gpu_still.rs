@@ -74,6 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         height,
         quality: option("quality").map_or(Ok(Default::default()), str::parse)?,
         render_scale: number("scale", 1.0),
+        auto_exposure: number("meter", 1.0) > 0.0,
         triangle_limit: number("limit", 0.0) as usize,
         ..Default::default()
     };

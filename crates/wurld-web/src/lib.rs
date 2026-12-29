@@ -295,6 +295,12 @@ impl Viewport {
         self.renderer.set_exposure(stops);
     }
 
+    /// Meters the picture as `wurld render` does, instead of a fixed exposure.
+    #[wasm_bindgen(js_name = setAutoExposure)]
+    pub fn set_auto_exposure(&mut self, on: bool) {
+        self.renderer.set_auto_exposure(on);
+    }
+
     #[wasm_bindgen(js_name = setShadows)]
     pub fn set_shadows(&mut self, on: bool) {
         self.renderer.set_shadows(on);

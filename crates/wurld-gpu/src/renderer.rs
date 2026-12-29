@@ -211,6 +211,7 @@ struct Pipelines {
     ribbon: wgpu::RenderPipeline,
     curve: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
+    meter: wgpu::RenderPipeline,
     ao: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     taa: wgpu::RenderPipeline,
@@ -295,6 +296,8 @@ pub(crate) struct Inner {
     frame_number: u64,
     /// Which of the two histories holds the average so far.
     history_at: usize,
+    /// Whether the last frame left a meter reading to go on from.
+    metered: bool,
     averaged: u32,
     still: Option<Still>,
     prev_view_proj: Mat4,
@@ -808,6 +811,7 @@ impl Inner {
             stats: RenderStats::default(),
             frame_number: 0,
             history_at: 0,
+            metered: false,
             averaged: 0,
             still: None,
             prev_view_proj: Mat4::IDENTITY,
@@ -1048,6 +1052,7 @@ impl Inner {
         );
         self.still = None;
         self.frame_number = 0;
+        self.metered = false;
     }
 
     fn pipelines(
@@ -1359,8 +1364,16 @@ impl Inner {
             "post",
             include_str!("shaders/post.wgsl"),
             "fs_main",
-            &fx.two,
+            &fx.three,
             target_format,
+            None,
+        );
+        let meter = screen(
+            "meter",
+            include_str!("shaders/meter.wgsl"),
+            "fs_meter",
+            &fx.two,
+            hdr_format,
             None,
         );
         let ao = screen(
@@ -1431,7 +1444,7 @@ impl Inner {
             })
         };
         let glow = include_str!("shaders/bloom.wgsl");
-        let bright = screen("glow bright", glow, "fs_bright", &fx.one, hdr_format, None);
+        let bright = screen("glow bright", glow, "fs_bright", &fx.two, hdr_format, None);
         let down = screen("glow down", glow, "fs_down", &fx.one, hdr_format, None);
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -1465,6 +1478,7 @@ impl Inner {
             ribbon,
             curve,
             post,
+            meter,
             ao,
             composite,
             taa,
@@ -1507,6 +1521,11 @@ impl Inner {
 
     pub fn set_exposure(&mut self, stops: f32) {
         self.settings.exposure = stops;
+    }
+
+    /// Meters the picture as `wurld render` does, instead of a fixed exposure.
+    pub fn set_auto_exposure(&mut self, on: bool) {
+        self.settings.auto_exposure = on;
     }
 
     pub fn set_shadows(&mut self, on: bool) {
@@ -1866,7 +1885,11 @@ impl Inner {
             sun_color: v4(direct, (cascades.count > 0) as u32 as f32),
             sky: [
                 sun.sun_bearing,
-                0.0,
+                match (self.settings.auto_exposure, self.metered) {
+                    (false, _) => 0.0,
+                    (true, false) => 1.0,
+                    (true, true) => 0.1,
+                },
                 0.0,
                 // The key is the path tracer's, so the two expose alike.
                 pow(2.0, environment.exposure + self.settings.exposure) * wurld_render::comp::KEY,
@@ -2471,6 +2494,7 @@ impl Inner {
         }
 
         let frame = &self.frame_bind_group;
+        let metering = self.settings.auto_exposure;
         let post_reads = if let Some(fine) = fine {
             let (from, to) = (self.history_at, 1 - self.history_at);
             Self::screen_pass(
@@ -2483,6 +2507,18 @@ impl Inner {
                 &fine.taa_groups[from],
                 stamps(4, true, true),
             );
+            if metering {
+                Self::screen_pass(
+                    &mut encoder,
+                    "meter",
+                    &self.targets.meter[to],
+                    false,
+                    &self.pipelines.meter,
+                    frame,
+                    &self.targets.meter_groups[to],
+                    None,
+                );
+            }
             // Glow: halve, halve again, then spread each level over the one above.
             for (level, (view, _)) in fine.glow.iter().enumerate() {
                 let (pipeline, reads) = if level == 0 {
@@ -2516,12 +2552,25 @@ impl Inner {
                     &fine.focus_groups[to],
                     None,
                 );
-                &fine.post[2]
+                &fine.post_focus[to]
             } else {
                 &fine.post[to]
             }
         } else {
-            &self.targets.plain_post
+            let to = 1 - self.history_at;
+            if metering {
+                Self::screen_pass(
+                    &mut encoder,
+                    "meter",
+                    &self.targets.meter[to],
+                    false,
+                    &self.pipelines.meter,
+                    frame,
+                    &self.targets.meter_groups[to],
+                    None,
+                );
+            }
+            &self.targets.plain_post[to]
         };
         Self::screen_pass(
             &mut encoder,
@@ -2544,8 +2593,9 @@ impl Inner {
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
         }
+        self.metered = metering;
+        self.history_at = 1 - self.history_at;
         if self.fine {
-            self.history_at = 1 - self.history_at;
             self.frame_number += 1;
         }
         self.prev_view_proj = plain;

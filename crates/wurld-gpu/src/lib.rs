@@ -117,6 +117,9 @@ pub struct GpuSettings {
     pub shadow_distance: f32,
     /// Stops of exposure added to the scene's own.
     pub exposure: f32,
+    /// Meter the picture as `wurld_render::comp::meter` does for `wurld render`, and follow it
+    /// within a few frames. Off, a scene is exposed by its own setting alone.
+    pub auto_exposure: bool,
     /// How many triangles a frame aims for. Beyond it everything small on screen is drawn
     /// with less detail (simpler copies, fewer and larger leaves), down to a quarter. At
     /// `smooth` it counts as at most 2.5 million, at `auto` as at most 5. 0 is no aim.
@@ -147,6 +150,7 @@ impl Default for GpuSettings {
             shadow_resolution: 0,
             shadow_distance: 0.0,
             exposure: 0.0,
+            auto_exposure: false,
             triangle_budget: 12_000_000,
             triangle_limit: 0,
             // A browser tab has far less memory to spend than a workstation.
@@ -287,6 +291,11 @@ impl Renderer {
     /// Stops of exposure added to the scene's own.
     pub fn set_exposure(&mut self, stops: f32) {
         self.inner.set_exposure(stops);
+    }
+
+    /// Meters the picture as `wurld render` does, instead of a fixed exposure.
+    pub fn set_auto_exposure(&mut self, on: bool) {
+        self.inner.set_auto_exposure(on);
     }
 
     pub fn set_shadows(&mut self, on: bool) {

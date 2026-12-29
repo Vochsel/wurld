@@ -16,7 +16,7 @@ struct Frame {
     viewport: vec4<f32>,    // width, height, 1 / width, 1 / height
     sun_dir: vec4<f32>,     // towards the sun, cos of the disc's half angle
     sun_color: vec4<f32>,   // radiance of a white surface facing the sun, 1 if shadows are drawn
-    sky: vec4<f32>,         // bearing of the sun in the XZ plane, unused, unused, exposure multiplier
+    sky: vec4<f32>,         // bearing of the sun in the XZ plane, share of a new meter reading taken (0: no meter), unused, exposure multiplier
     haze: vec4<f32>,        // extinction of clear air per metre
     fog: vec4<f32>,         // density, base, ln 2 / falloff, unused
     fog_color: vec4<f32>,   // radiance of thick fog

@@ -714,13 +714,15 @@ What a frame holds:
 | Water | waves, sky, depth tint (even tint on WebGL2) | screen-space reflection of banks, trees and buildings; refraction and depth colour from a copy of the scene, on WebGL2 too; sun glitter; rings from taps and rain | longer, finer reflection rays |
 | Wet banks, rain on the ground, wind | yes | yes | yes |
 | Glow, depth of field | no | yes; 16 taps | yes; 40 taps |
-| Triangles | budget 2.5 million, ceiling 4 million | budget 2.5 million, ceiling 6 million | `triangle_budget`, ceiling 16 million |
+| Triangles | aim 2.5 million, ceiling 5 million | aim 5 million, ceiling 8 million | `triangle_budget` (12 million), ceiling 20 million |
+| Light meter (`set_auto_exposure`) | yes | yes | yes |
 
 How the temporal tiers draw a frame: shadows; the opaque scene into colour and a motion target (meshes write how far each point moved on screen, wind included; where nothing wrote, the temporal pass follows the camera through depth); occlusion from depth (`ao.wgsl`); the air at half size, clouds and sunlit mist to two targets (`air.wgsl`); one blended draw lays those over the scene (`composite.wgsl`); the scene is copied and water is drawn reading the copy and the depth buffer (it tests depth in its shader, so nothing is bound twice and WebGL2 can do it); particles; the temporal pass (`taa.wgsl`); glow down and up five levels (`bloom.wgsl`); depth of field if the camera has an `fstop` or `set_focus` gave one (`dof.wgsl`, the path tracer's lens: a 24 mm frame); tone map, scaled to the display. WebGL2 can neither load from a depth texture nor mask its targets separately, so there the passes read depth from the third channel of the motion target (meshes and strands write its square root, which half floats hold evenly) and sky and strands write that target themselves; `crates/wurld-web/test/viewport.mjs` draws pebble-flat, fernwater and warrenview that way in headless Chromium at each quality and fails on an error or a black picture.
 
 - **Clouds** are `wurld_render`'s layer: `field.rs` asks the path tracer's packer for the layer of an empty scene under the same sky and uploads its grids as volumes (448 by 448 by 32, a light grid, the puffs) and a map (sun let through, cover overhead). The field is baked once and read where the air was then, so clouds drift with the wind without baking again until they or the camera have gone 4 km. Baking takes about a second natively.
 - **Wet banks.** `field::WaterLevels` rasterises the water surfaces to a 512 by 512 map of levels, spread a few metres outwards; a surface within 0.28 m above the water beside it darkens and smooths as in the path tracer. `set_rain` wets what faces up and puts rings on water.
 - **Wind.** `flat::flatten` gives every placement the plant it belongs to (the outermost geometry with a wind rig or `flex`: where it stands and its height). `wind.wgsl` sways each plant about its cooked pose, sends gust fronts downwind and flutters small parts, from `Renderer::set_wind` and the time given to `render`: no cook. Shadows sway too.
+- **Light meter.** `meter.wgsl` reads the finished scene at 48 by 27 points into one pixel, by the rules of `wurld_render::comp::meter`: the middle counts most, highlights are held back, dim light is followed half of the way. Glow and the tone map multiply by it. A new view is met within about twenty frames, the first one at once. It is off unless asked for, as `Grade::auto_exposure` is; the viewer asks for it, so it is as bright as `wurld render`.
 - **Render scale and timing.** `set_render_scale(0.25..2)` draws the scene smaller and scales it at the end; `RenderStats::passes` gives GPU microseconds for shadows, opaque, effects, transparent, resolve and post where the device has timestamp queries (`measured` is false on WebGL2), a frame or two late; `accumulated` counts frames averaged into a still, so a host can stop drawing at `STILL_FRAMES`.
 
 **Parity with the Three.js renderer in `legacy/`.**
@@ -737,7 +739,7 @@ How the temporal tiers draw a frame: shadows; the opaque scene into colour and a
 | Clouds | volumetric, own field | done: the path tracer's field, half size |
 | Cloud shadows | advected map | done |
 | Tree shadows, leaf translucency | cascades, canopy map | as before: four cascades, thin-sheet translucency. No canopy map: partly |
-| Distant trees | atlas impostors | missing: no impostors or merged meshes. Under the ceiling every chunk is thinned, the small on screen the most (a tree of 2000 triangles or more is a chunk of its own, so near trees stay); leaves are thinned hard, so far trees are bare |
+| Distant trees | atlas impostors | done with geometry instead: whole trees with simpler wood and fewer, larger leaf cards, down to a few triangles (see "Large scenes") |
 | Wind | vertex shader | done, without the per-joint rig: whole-plant sway, boughs and flutter |
 | Depth of field | thin lens | done |
 | Glow | yes | done |
@@ -750,12 +752,13 @@ The light scale is the path tracer's: a white surface facing the sun at intensit
 
 **Updates.** `set_scene` compares what it is given with what it holds. Meshes are kept by the address of their `Arc<Geometry>`, so a geometry the evaluator's cache returned again is not uploaded again; materials are one buffer, rewritten only if a byte changed; each mesh's instances are hashed and their buffer kept when the hash is the same. Moving the sun or changing one material uploads a few hundred bytes. `RenderStats` reports what was uploaded and drawn.
 
-**Large scenes.** A place can hold more than fits on a GPU: `teven` places 38 million meshes (trees with their leaves). Three steps bring that down to a frame:
+**Large scenes.** A place can hold more than fits on a GPU: `fernwater` places 353 million meshes, counting every leaf. These steps bring that down to a frame:
 
-1. `flat::flatten(root, budget)` resolves nested instancing to at most `GpuSettings::instance_budget` placements (3 million natively, 1 million in a browser). It counts first (`Geometry::census`, which never builds the list) and shares the budget by water-filling: meshes placed a few times are kept whole, and the commonest (leaves, blades) are thinned at random and enlarged, at most four times, so their total area stays what it was.
-2. Each mesh's instances are sorted along a Morton curve and cut into chunks of about 128 with a bounding sphere, shuffled inside. Per view (the camera and each shadow cascade) chunks outside the frustum are skipped, and a chunk whose instances are small on screen draws only a leading part of itself: nothing below 0.6 pixels, everything above 4.
-3. If the frame is still over `triangle_budget`, small instances are thinned further. The budget is soft: what is large on screen is always drawn, so a forest of heavy trees can still be hundreds of millions of triangles (`frostwood`: 780 million).
-4. `GpuSettings::triangle_limit` is a hard ceiling: beyond it the instances smallest on screen are left out altogether, so the distance of a heavy place empties. Before anything is left out, every chunk is thinned by its size on screen (the share kept is proportional to its pixels, found by bisection, at least one instance a chunk); only where one instance of every chunk is still too much does the ceiling fall back to largest first. With no limit set the quality gives one: 4, 6 or 16 million.
+1. **Flattening** (`flat.rs`). `flat::flatten(root, budget)` resolves nested instancing to at most `GpuSettings::instance_budget` placements (3 million natively, 1 million in a browser). A plant that sways, has 32 leaves or more and stands in at least three places is kept whole: one placement, whose leaves are listed only when a view wants them. Placements of the same plant in the same pose share one `Pose`. The rest are counted first (`Geometry::census`, which never builds the list) and share the budget by water-filling: meshes placed a few times are all kept, and the commonest are thinned at random and enlarged, at most four times, so their total area stays what it was.
+2. **Simpler copies** (`lod.rs`). Each mesh of any weight gets up to six copies, for 256 pixels on screen down to 8, by merging the vertices that share a cell of a grid. A whole plant gets its own six, from 384 pixels to 12: its wood simplified the same way, and one enlarged card for each spray of leaves. Wood that is only seen from close by is uploaded when a view first wants it.
+3. **Choosing** (`cull.rs`). Instances are sorted along a Morton curve into a tree of chunks with bounding spheres, in an order that thins evenly when only the first part is drawn. For each view (the camera and each shadow cascade) `cull::select` walks the trees, skips what is outside the frustum or below 0.6 pixels (2.5 in shadows), and picks a copy for each instance by its size on screen. Small instances are thinned, the kept ones growing to cover the same. Near plants are listed leaf by leaf.
+4. **The budget.** One number, the detail, scales every size on screen. It is found by bisection so that the frame comes to `triangle_budget`, and falls to a quarter at most. Where that is not enough, `triangle_limit` is a hard ceiling: instances are thinned, the smallest on screen the most, and then left out.
+5. **Drawing.** The chosen instances of a view go into one compact buffer, so that a run of the same copy is one draw: about 700 draws for `teven` with its shadows, 6 million triangles at `auto`. A view is kept while the camera moves less than a margin and chosen anew when it rests, so a still depends only on where it was taken from.
 
 **Curves and particles.** Ribbon vertices (two per curve point, 64 bytes each) are made from the geometry at every `set_scene` and streamed into buffers of at most 64 MB, one draw each; nothing relies on a device allowing large buffers, and no second copy is kept. Over `GpuSettings::curve_budget` vertices (16 million natively, 4 million in a browser; the cast's hair is 25 million) every mesh's curves are thinned by the same fraction and the kept ones widened to cover the same, by at most 8 times. Meshes that left the scene are freed before new ones are uploaded.
 
@@ -778,7 +781,7 @@ Tests (`cargo test -p wurld-gpu`) render on any adapter; with no GPU they use Me
 | `toJs(json)`, `graphHash(json)`, `scriptMathNames()`, `scriptMath(op, a, b)` | Free functions for scripts: a graph as the script that makes it, a graph's hash, and the `libm` maths the script host installs |
 | `exportObj()`, `exportGlb()`, `render(...)` | The last result as OBJ or GLB; a path-traced still as RGBA bytes |
 | `await createPathTrace(session, w, h, samples, cameraJson, time, device)` | A progressive path trace of the scene on show; see "Path tracing in the browser" |
-| `createViewport(canvas, w, h, webgl)` then `render(session, camera, time)`, `resize`, `setExposure`, `setShadows`, `stats` | The realtime renderer on a canvas or an offscreen canvas |
+| `createViewport(canvas, w, h, webgl)` then `render(session, camera, time)`, `resize`, `setExposure`, `setAutoExposure`, `setShadows`, `stats` | The realtime renderer on a canvas or an offscreen canvas |
 | `setQuality('smooth'\|'auto'\|'high')`, `setRenderScale(s)`, `setWind(speed, bearing, gustiness)`, `setWindFromPlace(session, time)`, `addRipple(x, y, z, time, strength)`, `setRain(0..1)`, `setFocus(fstop, metres)` | The viewport's settings: see "Quality". `stats()` also gives `quality`, `accumulated`, `render_width`, `render_height` and `passes` |
 
 A value that is not a scene still shows: geometry in a neutral studio, a height field as its mesh, a material on a ball (`preview.rs`).
@@ -877,11 +880,11 @@ Parity with the previous viewer:
 | Map drawn from the scene, with views, routes and where you are | Done |
 | Place chooser; seed and "New landscape" | Done |
 | Share link (`world, view, hour, day, weather, seed, quality, ratio, fstop, still, fly, at, people`) | Done; `fstop` and `people` are kept in the link but nothing reads them yet (no depth of field in realtime, no place with a `people` parameter) |
-| Tap water to ripple and hear it | Partly: a ring drawn by the page and the splash sound; the water itself ripples once the viewport has `addRipple(x, z)` (looked for at start) |
+| Tap water to ripple and hear it | Done: the realtime renderer's own rings and the splash sound |
 | Sound: the previous viewer's loops mixed by where you are (water, trees, rain, hour), footsteps; `M` | Done; `scripts/build-media.mjs` makes MP3s from `legacy/sound` at build time (needs ffmpeg; without it the viewer is silent) |
 | `H` hides the interface, `F` full screen, `?` the keys | Done |
 | Touch layout; reduced motion (cuts, no drift) | Done |
-| Quality smooth, auto, high with adaptive resolution | Done by the canvas's size; the viewport's own render scale is used when it has `setRenderScale` |
+| Quality smooth, auto, high with adaptive resolution | Done, with the renderer's qualities and render scale; the light meter is on |
 | Loading screen with progress; a clear message without WebGPU or WebGL 2 | Done; the bar creeps during a cook, which reports no progress |
 | The Earth as intro and outro | Partly: a lazily loaded globe for places from a survey (Teven, Warren View), simpler than the old one (no atmosphere scattering or night lights) |
 | Golf: holes and tees, following a ball, stroke sounds | Missing: the new library has no course |
@@ -890,7 +893,7 @@ Credits and licences of the sounds and Earth pictures are in `web/public/credits
 
 ### Known limits
 
-- No hierarchical level of detail: a forest over the instance budget is thinned evenly everywhere, so near trees lose leaves too, and nothing is merged into impostors. `smooth` and `auto` hold a frame under a ceiling of triangles instead, and the distance of a heavy place empties; `high` draws all of `teven`, about 20 million triangles, which wants a real GPU.
+- Simplified copies of trees swap without a blend, and the terrain has one level of detail and is drawn whole into every shadow cascade. The realtime renderer has only been run on software drivers (Mesa's, and Chromium's WebGL 2), never on a graphics card or on WebGPU in a browser.
 - Not drawn in real time: smoke volumes, motion blur, shadows from local lights, image textures, reflections off anything but water. See the parity table for what is partly there.
 - The realtime renderer's sky table and tone curve are copies of `wurld-render`'s, from before `wurld-gpu` depended on it; they belong in one place, shared.
 - A cook cannot be interrupted or sliced: the worker keeps the interface live, but the viewport waits for the cook, and in `?inline` mode the page waits too. `wasm32` has four gigabytes at most; a place can cook natively and still be too large for a tab.

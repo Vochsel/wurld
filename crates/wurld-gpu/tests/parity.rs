@@ -199,6 +199,42 @@ fn a_still_settles_and_matches_the_path_tracer() {
     assert_eq!(renderer.stats().render_size, (WIDTH / 2, HEIGHT / 2));
 }
 
+/// The meter opens up in dim light and stops down in bright light, as `wurld render` does.
+#[test]
+fn the_light_meter_reads_as_the_path_tracers() {
+    let Some(mut renderer) = renderer_or_skip() else {
+        return;
+    };
+    for quality in [Quality::Auto, Quality::Smooth] {
+        renderer.set_quality(quality);
+        for light in [1.0, 4.0, 0.01] {
+            let mut scene = yard();
+            scene.environment.sun.intensity *= light;
+            let settings = RenderSettings {
+                width: WIDTH,
+                height: HEIGHT,
+                samples: 48,
+                camera: Some(eye()),
+                ..Default::default()
+            };
+            let linear = wurld_render::render(&scene, &settings);
+            let grade = Grade {
+                auto_exposure: true,
+                ..Grade::default()
+            };
+            let reference = Picture(grade.apply(&linear, grade.stops(&linear, 0.0), None, 0).to_srgb8());
+            renderer.set_auto_exposure(false);
+            let fixed = still(&mut renderer, &scene, &eye(), 0.0, 8).apart(&reference);
+            renderer.set_auto_exposure(true);
+            let metered = still(&mut renderer, &scene, &eye(), 0.0, 48);
+            save(&format!("meter-{light}"), &metered, &reference);
+            let metered = metered.apart(&reference);
+            assert!(metered < 0.07, "{quality:?} at {light}: {metered}, unmetered {fixed}");
+            assert!(metered < fixed * 0.6, "{metered} is no better than {fixed}");
+        }
+    }
+}
+
 #[test]
 fn clouds_are_the_path_tracers_and_shade_the_ground() {
     let Some(mut renderer) = renderer_or_skip() else {

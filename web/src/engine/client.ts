@@ -204,8 +204,9 @@ export class Engine {
   setRenderScale(scale: number) {
     return this.send({ op: 'renderScale', scale }) as Promise<boolean>
   }
-  /** How the renderer draws: its own wind on the plants (no cook), a quality, and rain from 0 to 1. */
-  setLook(look: { wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number }) {
+  /** How the renderer draws: its own wind on the plants (no cook), a quality, rain from 0 to 1,
+   *  and a light meter as `wurld render` has instead of a fixed exposure. */
+  setLook(look: { wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number; meter?: boolean }) {
     void this.send({ op: 'look', ...look })
   }
   pathTrace(width: number, height: number, samples: number, camera: Camera, time: number) {

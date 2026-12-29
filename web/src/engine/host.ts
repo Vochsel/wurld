@@ -34,7 +34,7 @@ export type Request =
   | { op: 'subjects' }
   | { op: 'ripple'; x: number; z: number; strength: number }
   | { op: 'renderScale'; scale: number }
-  | { op: 'look'; wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number }
+  | { op: 'look'; wind?: boolean; quality?: 'smooth' | 'auto' | 'high'; rain?: number; meter?: boolean }
   | { op: 'pathTrace'; width: number; height: number; samples: number; camera: Camera; time: number }
 
 export type HostEvent = { event: 'stats'; stats: string; ms: number } | { event: 'renderError'; message: string }
@@ -195,6 +195,7 @@ export class EngineHost {
       case 'look':
         if (request.quality) this.viewport?.setQuality(request.quality)
         if (request.rain !== undefined) this.viewport?.setRain(request.rain)
+        if (request.meter !== undefined) this.viewport?.setAutoExposure(request.meter)
         if (request.wind !== undefined) this.wind = request.wind
         if (request.wind === false) this.viewport?.setWind(0, 0, 0)
         this.touch()
