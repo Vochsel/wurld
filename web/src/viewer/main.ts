@@ -288,7 +288,11 @@ async function start() {
         },
       }
     })
-    const cameras = scene.cameras.length ? scene.cameras : [scene.framing]
+    // A scene nobody gave a camera has a stock one called `main`; beside
+    // authored views it is not a view of anything.
+    const stock = (c: Camera) => c.name === 'main' && Math.hypot(c.position[0], c.position[1] - 1.7, c.position[2] - 10) < 1e-3 && Math.hypot(c.target[0], c.target[1] - 1, c.target[2]) < 1e-3
+    const authored = scene.cameras.filter((c) => !stock(c))
+    const cameras = authored.length ? authored : scene.cameras.length ? scene.cameras : [scene.framing]
     // The view called `main` is home, wherever the place lists it.
     const main = Math.max(0, cameras.findIndex((c) => c.name === 'main'))
     const ordered = [cameras[main], ...cameras.filter((_, i) => i !== main)]
@@ -367,7 +371,7 @@ async function start() {
     name: entry.name,
     places: index.places.map((p) => ({ id: p.id, name: p.name, region: region(p), href: link(p), current: p.id === entry.id })),
     shuffle: state.seed != null ? link(entry, Math.floor(Math.random() * 2147483647)) : null,
-    studio: `./?open=${encodeURIComponent(entry.id)}`,
+    studio: `studio.html?open=${encodeURIComponent(entry.id)}`,
     weathers: (params.get('weather')?.choices ?? []).map((key) => [key, WEATHER[key] ?? title(key)]),
     hasClock: has('hour'),
     hasWalk: true,
@@ -1010,6 +1014,15 @@ async function start() {
     taps,
     go: (key: string) => go(views.find((v) => v.key === key)),
     play,
+    /** The picture as a coarse grid of colours, for tests. */
+    snapshot(width = 48, height = 27) {
+      const small = document.createElement('canvas')
+      small.width = width
+      small.height = height
+      const g = small.getContext('2d')!
+      g.drawImage(canvas, 0, 0, width, height)
+      return [...g.getImageData(0, 0, width, height).data]
+    },
     pick: pickAt,
     get ground() {
       return ground

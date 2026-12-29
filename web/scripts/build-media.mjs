@@ -1,7 +1,7 @@
 // Carries the legacy viewer's sound and Earth pictures into public/, where
 // the viewer loads them on demand.
 //
-//   public/sound/<name>.m4a, index.json   the loops the viewer plays, from
+//   public/sound/<name>.mp3, index.json   the loops the viewer plays, from
 //                                         legacy/sound/*.flac (needs ffmpeg)
 //   public/earth/day.jpg, clouds.jpg      the globe's textures, made smaller
 //
@@ -31,16 +31,16 @@ else {
   let bytes = 0
   for (const name of [...beds, ...shots]) {
     const from = join(source, `${name}.flac`)
-    const to = join(sound, `${name}.m4a`)
+    const to = join(sound, `${name}.mp3`)
     if (!fresh(from, to)) {
-      const made = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', from, '-c:a', 'aac', '-b:a', '112k', '-movflags', '+faststart', to], { stdio: 'inherit' })
+      const made = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', from, '-c:a', 'libmp3lame', '-q:a', '4', to], { stdio: 'inherit' })
       if (made.status !== 0) process.exit(made.status ?? 1)
     }
     bytes += statSync(to).size
   }
   const loops = JSON.parse(readFileSync(join(source, 'loops.json'), 'utf8'))
   const repairs = JSON.parse(readFileSync(join(source, 'repairs.json'), 'utf8'))
-  const index = { format: 'm4a', loops: Object.fromEntries(beds.map((name) => [name, loops[name]])), repairs, shots }
+  const index = { format: 'mp3', loops: Object.fromEntries(beds.map((name) => [name, loops[name]])), repairs, shots }
   writeFileSync(join(sound, 'index.json'), JSON.stringify(index))
   console.log(`media: ${beds.length + shots.length} sounds (${(bytes / 1048576).toFixed(1)} MB)`)
 }

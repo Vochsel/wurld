@@ -25,11 +25,13 @@ const UNIQUE: usize = 4;
 /// `window` is `[min_x, min_z, size_x, size_z]` for a part of the scene at a
 /// finer grain; without it the grids cover everything.
 ///
-/// - **height**: the ground in metres. The ground is the upward-facing faces of
-///   the place's own large meshes; where several overlap the highest wins.
+/// - **height**: the ground in metres: the upward-facing faces of the place's
+///   own meshes that fill their footprint (terrain), the highest where they
+///   overlap; where there is none, the lowest face of anything else.
 /// - **cover**: what stands in each cell: the height in metres of the tallest
 ///   instanced object there (a tree), or minus the height of a structure (a
-///   mesh of the place itself that is not ground). 0 where the ground is bare.
+///   mesh of the place itself, over two metres above the ground). 0 where the
+///   ground is bare.
 /// - **water**: the level of the water surface over the cell, or NaN. A
 ///   surface can run under its banks: there is water to see only where it is
 ///   above the ground.
@@ -75,23 +77,53 @@ pub fn ground_map(scene: &Scene, n: usize, window: Option<[f32; 4]>) -> Vec<f32>
     let mut own = Vec::new();
     let mut objects = Vec::new();
     collect(&scene.root, Mat4::IDENTITY, 0, &mut own, &mut objects, &mut sizes);
-    let footprint = |(geometry, transform): &(Arc<Geometry>, Mat4)| {
+    // Each of the place's own meshes is drawn from above by itself. One that
+    // fills its footprint is land: where land overlaps, the highest is the
+    // ground (a near terrain over a far one). Anything else (a block of
+    // buildings, a bridge, a road laid on the land) is ground only where
+    // there is no land under it, and stands on the map as a structure.
+    let extent = grid.size_x * grid.size_z;
+    let mut land = vec![f32::NAN; n * n];
+    let mut low = vec![f32::NAN; n * n];
+    let mut high = vec![f32::NAN; n * n];
+    let mut layer = vec![f32::NAN; n * n];
+    for (geometry, transform) in &own {
         let b = Aabb::from_points(geometry.positions()).transformed(transform);
-        if b.is_empty() {
-            0.0
-        } else {
-            (b.max.x - b.min.x) * (b.max.z - b.min.z)
+        let Some((i0, i1, j0, j1)) = grid.span(&b) else {
+            continue;
+        };
+        for j in j0..=j1 {
+            layer[j * n + i0..=j * n + i1].fill(f32::NAN);
         }
-    };
-    let largest = own.iter().map(footprint).fold(0.0f32, f32::max);
-    for mesh in &own {
-        if footprint(mesh) >= 0.1 * largest && largest > 0.0 {
-            grid.raster(&mesh.0, &mesh.1, true, &mut height);
-        } else {
-            let b = Aabb::from_points(mesh.0.positions()).transformed(&mesh.1);
-            if !b.is_empty() && b.max.y - b.min.y > 1.0 {
-                grid.stamp_box(&b, -(b.max.y - b.min.y), &mut cover);
+        grid.raster(geometry, transform, true, &mut layer);
+        let mut covered = 0usize;
+        for j in j0..=j1 {
+            covered += layer[j * n + i0..=j * n + i1].iter().filter(|h| !h.is_nan()).count();
+        }
+        let cells = (i1 - i0 + 1) * (j1 - j0 + 1);
+        let footprint = (b.max.x - b.min.x) * (b.max.z - b.min.z);
+        let is_land = covered as f32 > 0.6 * cells as f32 && footprint > 0.02 * extent;
+        for j in j0..=j1 {
+            for index in j * n + i0..=j * n + i1 {
+                let h = layer[index];
+                if h.is_nan() {
+                    continue;
+                }
+                if is_land {
+                    land[index] = if land[index].is_nan() { h } else { land[index].max(h) };
+                } else {
+                    low[index] = if low[index].is_nan() { h } else { low[index].min(h) };
+                    high[index] = if high[index].is_nan() { h } else { high[index].max(h) };
+                }
+                layer[index] = f32::NAN;
             }
+        }
+    }
+    for index in 0..n * n {
+        height[index] = if land[index].is_nan() { low[index] } else { land[index] };
+        let above = high[index] - height[index];
+        if above > 2.0 {
+            cover[index] = -above;
         }
     }
     for (b, transform) in &objects {
@@ -320,20 +352,17 @@ impl Grid {
         }
     }
 
-    fn stamp_box(&self, bounds: &Aabb, value: f32, out: &mut [f32]) {
+    /// The cells whose centres a box covers: first and last column, first and last row.
+    fn span(&self, bounds: &Aabb) -> Option<(usize, usize, usize, usize)> {
+        if bounds.is_empty() {
+            return None;
+        }
         let (u0, v0) = self.cell(bounds.min.x, bounds.min.z);
         let (u1, v1) = self.cell(bounds.max.x, bounds.max.z);
         let last = self.n as f32 - 1.0;
-        let mut j = (v0 - 0.5).ceil().max(0.0);
-        while j <= (v1 - 0.5).floor().min(last) {
-            let mut i = (u0 - 0.5).ceil().max(0.0);
-            while i <= (u1 - 0.5).floor().min(last) {
-                let slot = &mut out[j as usize * self.n + i as usize];
-                *slot = slot.min(value);
-                i += 1.0;
-            }
-            j += 1.0;
-        }
+        let (i0, i1) = ((u0 - 0.5).ceil().max(0.0), (u1 - 0.5).floor().min(last));
+        let (j0, j1) = ((v0 - 0.5).ceil().max(0.0), (v1 - 0.5).floor().min(last));
+        (i0 <= i1 && j0 <= j1).then_some((i0 as usize, i1 as usize, j0 as usize, j1 as usize))
     }
 }
 
@@ -409,8 +438,8 @@ pub fn routes_json(scene: &Scene, step: f32) -> Json {
     Json::Array(routes)
 }
 
-/// The named groups of a scene, which is what cameras frame as subjects, each
-/// with the box round its members now: `[{name, min, max}]`.
+/// The subjects of a scene (what the `subject` node marked for cameras to
+/// frame), each with the box round it now: `[{name, min, max}]`.
 pub fn subjects_json(scene: &Scene) -> Json {
     let mut found = std::collections::BTreeSet::new();
     group_names(&scene.root, 0, &mut found);
@@ -425,11 +454,19 @@ pub fn subjects_json(scene: &Scene) -> Json {
 }
 
 fn group_names(geometry: &Geometry, depth: usize, out: &mut std::collections::BTreeSet<String>) {
-    for class in [AttribClass::Point, AttribClass::Prim] {
-        for name in geometry.attribs(class).names() {
-            if let Some(group) = name.strip_prefix(names::GROUP_PREFIX) {
-                out.insert(group.to_owned());
-            }
+    // `subject` marks everything in a geometry: all its points and all its
+    // instances. A group of only some of a mesh's points is a selection made
+    // while modelling (the bark, the kerb), not something to follow.
+    let points = geometry.attribs(AttribClass::Point);
+    for name in points.names() {
+        let Some(group) = name.strip_prefix(names::GROUP_PREFIX) else {
+            continue;
+        };
+        if points
+            .get::<i32>(name)
+            .is_some_and(|m| !m.is_empty() && m.iter().all(|v| *v != 0))
+        {
+            out.insert(group.to_owned());
         }
     }
     for name in geometry.instances.attribs.names() {
