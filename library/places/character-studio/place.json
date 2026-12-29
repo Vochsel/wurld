@@ -169,8 +169,8 @@
     "fill": {
       "type": "scene_light",
       "inputs": { "scene": "halo" },
-      "params": { "name": "fill", "kind": "area", "position": [0.8, 0.02, 0.95], "target": [0, 0, 0], "color": [1, 0.88, 0.8], "intensity": 1.3, "size": [0.8, 0.8, 0] },
-      "note": "Keeps the shadow side of the face readable."
+      "params": { "name": "fill", "kind": "spot", "position": [0.8, 0.02, 0.95], "target": [0, 0, 0], "color": [1, 0.88, 0.8], "intensity": 0.83, "cone": 70, "blend": 0.6 },
+      "note": "Keeps the shadow side of the face readable. A spot, so that it leaves no reflection in the eyes."
     },
     "close": {
       "type": "scene_camera",
