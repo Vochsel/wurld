@@ -48,5 +48,9 @@
   "hair": {
     "fringe": 6.2,
     "lift": 1.7
+  },
+  "figure": {
+    "legs": 31,
+    "trousers": {"bib": true}
   }
 }

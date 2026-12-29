@@ -108,5 +108,14 @@
     "color": [0.02, 0.036, 0.085],
     "accent": [0.55, 0.5, 0.42],
     "pattern": "plain"
+  },
+  "figure": {
+    "legs": 27,
+    "hands": 1.22,
+    "feet": 1.25,
+    "fingers": 0.95,
+    "belly": 0.7,
+    "trousers": {"color": [0.16, 0.085, 0.035], "cuff": [0.3, 0.19, 0.09], "thread": [0.55, 0.38, 0.16], "bib": true, "thigh": 5.0, "ankle": 4.1},
+    "shoes": {"color": [0.075, 0.032, 0.014], "sole": [0.1, 0.06, 0.035], "laces": [0.42, 0.26, 0.1], "cap": false}
   }
 }

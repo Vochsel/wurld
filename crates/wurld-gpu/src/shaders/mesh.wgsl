@@ -7,6 +7,8 @@ struct Material {
     pattern_a: vec4<f32>,
     pattern_b: vec4<f32>,        // bump in metres, layer roughness, 1 for world space
     pattern_color: vec4<f32>,
+    scatter: vec4<f32>,          // how far light travels inside in metres, 1 for a thin clear shell
+    layers: vec4<f32>,           // coat, coat roughness, sheen, sheen roughness
 }
 
 @group(1) @binding(0) var<uniform> material: Material;
@@ -44,6 +46,54 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.normal = vec3<f32>(dot(cross(r1, r2), in.normal), dot(cross(r2, r0), in.normal), dot(cross(r0, r1), in.normal));
     out.color = in.color * in.tint.rgb;
     return out;
+}
+
+// How far round a corner light creeps under the surface, per colour. Skin is soft in red.
+fn softness() -> vec3<f32> {
+    return min(material.scatter.xyz * 75.0, vec3<f32>(0.5));
+}
+
+fn soft_diffuse(nl: f32, wrap: vec3<f32>) -> vec3<f32> {
+    let one = 1.0 + wrap;
+    return max((nl + wrap) / (one * one), vec3<f32>(0.0));
+}
+
+// The clear coat and the fuzz of cloth, times the cosine.
+fn layer_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, size: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let layers = material.layers;
+    if layers.x > 0.0 {
+        let rough = clamp(layers.y + size * 0.4, 0.03, 1.0);
+        sum += layers.x * ggx_specular(n, v, l, rough, vec3<f32>(0.04));
+    }
+    let nl = dot(n, l);
+    if layers.z > 0.0 && nl > 0.0 {
+        let nv = max(dot(n, v), 1e-3);
+        let nh = clamp(dot(n, normalize(v + l)), 0.0, 1.0);
+        let inv = 1.0 / clamp(layers.w, 0.1, 1.0);
+        let ndf = (2.0 + inv) * pow(max(1.0 - nh * nh, 0.0), inv * 0.5) / (2.0 * PI);
+        sum += vec3<f32>(layers.z * ndf * nl / (4.0 * (nl + nv - nl * nv)));
+    }
+    return sum;
+}
+
+// A thin clear shell, such as a cornea, shows only what it reflects.
+fn shell(in: VertexOut, n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let e = (material.params.w - 1.0) / (material.params.w + 1.0);
+    let f0 = vec3<f32>(e * e);
+    var color = vec3<f32>(0.0);
+    for (var i = 0u; i < light_total(); i++) {
+        let beam = light_beam(i, in.world);
+        color += beam.power * PI * ggx_specular(n, v, beam.dir, clamp(roughness + beam.size * 0.9, 0.03, 1.0), f0);
+    }
+    let sun = max(ggx_specular(n, v, frame.sun_dir.xyz, 0.06, f0), vec3<f32>(0.0));
+    color += frame.sun_color.rgb * sun * PI;
+    let bright = max(color.r, max(color.g, color.b));
+    // Opaque passes can't add light, so the rest of the shell is left out and the eye shows through.
+    if smooth01(0.04, 0.3, bright) <= dither(in.clip.xy) {
+        discard;
+    }
+    return vec4<f32>(apply_fog(color, in.world), 1.0);
 }
 
 @fragment
@@ -85,7 +135,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let v = normalize(frame.camera.xyz - in.world);
     let nv = max(dot(n, v), 0.0);
     let albedo = base * (1.0 - metallic) * (1.0 - transmission);
-    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    let step = (material.params.w - 1.0) / (material.params.w + 1.0);
+    let f0 = mix(vec3<f32>(step * step), base, metallic);
+    // A surface that bends no light, such as an eyeball under its cornea, has no gloss at all.
+    let gloss = min(max(f0.r, max(f0.g, f0.b)) * 50.0, 1.0);
+    if material.scatter.w > 0.5 {
+        return shell(in, n, v, roughness);
+    }
     let l = frame.sun_dir.xyz;
     let sun = frame.sun_color.rgb;
     var color = vec3<f32>(0.0);
@@ -96,7 +152,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     if (nl > 0.0 || subsurface > 0.0) && dot(sun, sun) > 0.0 {
         lit = sun_shadow(in.world, n * sign(nl + 1e-5), in.clip.xy);
     }
-    color += sun * lit * (albedo * max(nl, 0.0) + PI * ggx_specular(n, v, l, roughness, f0));
+    color += sun * lit * (albedo * soft_diffuse(nl, softness()) + gloss * PI * ggx_specular(n, v, l, roughness, f0));
     // Light coming through a thin surface, such as a leaf seen against the sun.
     color += sun * lit * subsurface * material.subsurface_color.rgb * base * max(-nl, 0.0);
 
@@ -105,11 +161,22 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     color += subsurface * material.subsurface_color.rgb * base * sky_irradiance(-n) * 0.5;
     let r = reflect(-v, n);
     let glossy = mix(sky_radiance(r), sky_irradiance(r), roughness);
-    color += glossy * env_brdf(f0, roughness, nv) * (1.0 + transmission * 2.0);
+    color += gloss * glossy * env_brdf(f0, roughness, nv) * (1.0 + transmission * 2.0);
 
-    if frame.light_count.x > 0u {
-        color += local_lights(in.world, n, v, albedo, roughness, f0);
+    let wrap = softness();
+    for (var i = 0u; i < light_total(); i++) {
+        let beam = light_beam(i, in.world);
+        // A wide light gives a wide highlight.
+        let wide = clamp(roughness + beam.size * 0.4, 0.0, 1.0);
+        color += beam.power * (albedo * soft_diffuse(dot(n, beam.dir), wrap) + gloss * PI * ggx_specular(n, v, beam.dir, wide, f0));
+        color += beam.power * PI * layer_specular(n, v, beam.dir, beam.size);
     }
+    color += sun * lit * PI * layer_specular(n, v, l, 0.0);
+    let coat = material.layers.x;
+    if coat > 0.0 {
+        color += coat * mix(sky_radiance(r), sky_irradiance(r), material.layers.y) * env_brdf(vec3<f32>(0.04), material.layers.y, nv);
+    }
+    color += material.layers.z * pow(1.0 - nv, 3.0) * ambient;
     color += material.emission.rgb;
     return vec4<f32>(apply_fog(color, in.world), 1.0);
 }

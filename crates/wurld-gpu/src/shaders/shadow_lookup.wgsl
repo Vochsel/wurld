@@ -42,22 +42,3 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> f32 {
     lit = mix(lit, 1.0, smooth01(end * 0.85, end, depth));
     return lit;
 }
-
-fn local_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
-    let count = min(frame.light_count.x, 8u);
-    for (var i = 0u; i < count; i++) {
-        let light = frame.lights[i];
-        let to = light.position.xyz - world;
-        let d2 = max(dot(to, to), light.position.w * light.position.w + 1e-4);
-        let l = normalize(to);
-        var power = light.color.rgb / d2;
-        if light.color.w > 0.5 {
-            let c = dot(-l, light.direction.xyz);
-            power *= smooth01(light.direction.w, light.cone.x, c);
-        }
-        let nl = max(dot(n, l), 0.0);
-        sum += power * (albedo * nl + PI * ggx_specular(n, v, l, roughness, f0));
-    }
-    return sum;
-}

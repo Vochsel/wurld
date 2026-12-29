@@ -1,0 +1,80 @@
+{
+  "wurld": 1,
+  "id": "character-stage/pip-arrives",
+  "title": "Pip arrives",
+  "fps": 24,
+  "resolution": [
+    1280,
+    720
+  ],
+  "beats": [
+    {
+      "id": "arrive",
+      "title": "Pip arrives",
+      "shots": [
+        {
+          "id": "arrive",
+          "place": "character-stage",
+          "duration": 7.25,
+          "camera": {
+            "move": "keys",
+            "keys": [
+              {
+                "time": 0,
+                "position": [
+                  -0.15,
+                  0.62,
+                  6.0
+                ],
+                "target": [
+                  -0.4,
+                  0.52,
+                  0
+                ],
+                "fov": 15.5
+              },
+              {
+                "time": 2.8,
+                "position": [
+                  0.2,
+                  0.62,
+                  5.7
+                ],
+                "target": [
+                  0,
+                  0.53,
+                  0
+                ],
+                "fov": 15.5
+              },
+              {
+                "time": 7.25,
+                "position": [
+                  0.25,
+                  0.64,
+                  5.2
+                ],
+                "target": [
+                  0,
+                  0.56,
+                  0
+                ],
+                "fov": 15.5
+              }
+            ]
+          },
+          "params": {
+            "who": "pip",
+            "quality": 0.25,
+            "wall": [
+              0.05,
+              0.13,
+              0.17
+            ],
+            "performance": "{\"seed\":4,\"blink_every\":0,\"blinks\":[1.5,3.05,5.4],\"walks\":[{\"start\":0,\"end\":2.7,\"from\":[-1.35,-0.35],\"to\":[0,0]}],\"keys\":[{\"at\":0,\"head\":[-26,0,0],\"look\":[0.6,0.3,3.0],\"body\":\"\",\"face\":{\"mouthSmile\":0.35,\"browInnerUp\":0.2,\"browOuterUp\":0,\"jawOpen\":0,\"cheekSquint\":0,\"eyeWide\":0,\"mouthUpperUp\":0}},{\"at\":2.1,\"ease\":0.15,\"look\":[0.2,0.05,3.5]},{\"at\":2.7,\"ease\":0.7,\"head\":[2,0,0]},{\"at\":3.4,\"ease\":0.5,\"body\":\"right wave, weight 0.6\",\"head\":[4,-2,-6],\"face\":{\"mouthSmile\":0.85,\"browInnerUp\":0.5,\"browOuterUp\":0.4,\"cheekSquint\":0.25,\"jawOpen\":0.18,\"mouthUpperUp\":0.2}},{\"at\":3.65,\"ease\":0.25,\"body\":\"right wave_out, weight 0.6\"},{\"at\":3.9,\"ease\":0.25,\"body\":\"right wave, weight 0.6\"},{\"at\":4.15,\"ease\":0.25,\"body\":\"right wave_out, weight 0.6\"},{\"at\":4.4,\"ease\":0.25,\"body\":\"right wave, weight 0.6\"},{\"at\":4.95,\"ease\":0.3,\"body\":\"both fist, hips 0 -0.10 0, chest 0 9 0\",\"head\":[0,6,0],\"face\":{\"jawOpen\":0,\"eyeWide\":0,\"browOuterUp\":0.1}},{\"at\":5.25,\"ease\":0.24,\"body\":\"both cheer, feet 0.03, jump 0.32\",\"head\":[0,-8,0],\"face\":{\"mouthSmile\":1,\"jawOpen\":0.42,\"browOuterUp\":0.7,\"eyeWide\":0.4,\"mouthUpperUp\":0.4}},{\"at\":5.55,\"ease\":0.26,\"body\":\"both cheer, feet 0.03, hips 0 -0.09 0\"},{\"at\":5.8,\"ease\":0.25,\"body\":\"both cheer, feet 0.03\"},{\"at\":6.6,\"ease\":0.7,\"body\":\"left thumb, right hip, weight -0.7\",\"head\":[-3,0,6],\"face\":{\"jawOpen\":0.05,\"mouthSmile\":0.8,\"eyeWide\":0,\"browOuterUp\":0.2,\"cheekSquint\":0.35}}]}"
+          }
+        }
+      ]
+    }
+  ]
+}

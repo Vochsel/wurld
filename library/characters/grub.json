@@ -92,5 +92,14 @@
     "accent": [0.62, 0.5, 0.34],
     "pattern": "stars",
     "collar": 0.3
+  },
+  "figure": {
+    "legs": 22,
+    "hands": 1.6,
+    "feet": 1.55,
+    "fingers": 0.88,
+    "belly": 0.45,
+    "trousers": {"color": [0.1, 0.085, 0.06], "cuff": [0.17, 0.14, 0.1], "thread": [0.45, 0.33, 0.16], "thigh": 4.7, "ankle": 3.8},
+    "shoes": {"color": [0.16, 0.075, 0.025], "sole": [0.05, 0.035, 0.025], "laces": [0.5, 0.13, 0.03], "cap": false}
   }
 }

@@ -1,5 +1,6 @@
 //! A whole character: built once from a [`CharacterSpec`], then posed per frame.
 
+use crate::body::{Body, Figure};
 use crate::extras::{Glasses, Horns};
 use crate::eye::EyeLook;
 use crate::face::{Expression, FaceRig};
@@ -7,7 +8,8 @@ use crate::hair::{Brows, HairStyle, Lashes, Strands, hair_color};
 use crate::head::{Complexion, FaceShape, Head};
 use crate::knit::{self, Knit, Sweater};
 use crate::mouth;
-use crate::pelt::{Grown, Pelt, Region};
+use crate::pelt::{Grown, Pelt};
+use crate::rig::{Hang, Posed, Stance};
 use crate::sdf::{mesh, par_map};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -37,6 +39,8 @@ pub struct CharacterSpec {
     pub lash_length: Lash,
     /// Width, height and depth of the body against the standard build.
     pub build: Vec3,
+    /// Limbs, hands, feet, and the clothes on them.
+    pub figure: Figure,
     /// Without a sweater the body shows, and grows any fur there is.
     pub sweater: Option<Sweater>,
     pub glasses: Option<Glasses>,
@@ -57,6 +61,7 @@ impl Default for CharacterSpec {
             brows: Brows::default(),
             lash_length: Lash::default(),
             build: Vec3::ONE,
+            figure: Figure::default(),
             sweater: Some(Sweater::default()),
             glasses: None,
             horns: None,
@@ -104,6 +109,11 @@ pub struct CharacterPose {
     pub trail: Quat,
     /// How full the lungs are, 0 to 1.
     pub breath: f32,
+    /// How the body is held.
+    pub stance: Stance,
+    /// Where the character has gone, in metres, and which way they face, in radians to their left.
+    pub at: Vec3,
+    pub facing: f32,
 }
 
 impl Default for CharacterPose {
@@ -113,6 +123,9 @@ impl Default for CharacterPose {
             head: Quat::IDENTITY,
             trail: Quat::IDENTITY,
             breath: 0.0,
+            stance: Stance::default(),
+            at: Vec3::ZERO,
+            facing: 0.0,
         }
     }
 }
@@ -127,12 +140,13 @@ pub struct Character {
     cornea: Geometry,
     hair: Option<Strands>,
     pelts: Vec<(Grown, String)>,
-    body: Option<(Geometry, Vec<(Grown, String)>)>,
+    body: Body,
     dyes: [Vec3; 2],
     glasses: Option<Geometry>,
     horns: Option<Geometry>,
     name: String,
     build: Vec3,
+    belly: f32,
     brows: Strands,
     lashes: Lashes,
     knit: Option<Knit>,
@@ -143,6 +157,13 @@ pub struct Character {
 fn dyed(geo: &mut Geometry, dye: Vec3) {
     let colors = vec![dye; geo.num_points()];
     geo.points_mut().set("Cd", colors).expect("one colour per point");
+}
+
+/// Scales the thickness of curves.
+fn scale_width(geo: &mut Geometry, by: f32) {
+    if let Some(widths) = geo.points_mut().get_mut::<f32>("width") {
+        widths.iter_mut().for_each(|w| *w *= by);
+    }
 }
 
 /// Where the head turns on the neck.
@@ -170,32 +191,6 @@ impl Character {
         let pelts = (spec.pelts.iter().enumerate())
             .map(|(i, p)| (p.grow(&head, &coarse, 4000 + 100 * i as u32), pelt_name(i)))
             .collect();
-        // A bare body, with fur if the head has any.
-        let body = spec.sweater.is_none().then(|| {
-            let bounds = Aabb::new(Vec3::new(-20.0, -48.0, -14.0), Vec3::new(20.0, -10.0, 8.0));
-            let mut skin = mesh(&knit::body, bounds, 0.3);
-            let colors = vec![spec.complexion.base; skin.num_points()];
-            skin.points_mut().set("Cd", colors).expect("one colour per point");
-            let fur = (spec.pelts.iter().enumerate())
-                .filter(|(_, p)| p.region == Region::Fur)
-                .map(|(i, p)| {
-                    let thick = Pelt {
-                        length: p.length * 1.35,
-                        ..p.clone()
-                    };
-                    let belly = |p: Vec3| {
-                        smoothstep(5.8, 4.2, ((p.x * p.x) + 0.10 * (p.y + 30.0) * (p.y + 30.0)).sqrt())
-                            * smoothstep(0.0, 2.0, p.z)
-                    };
-                    let lie = |p: Vec3| (Vec3::new(p.x * 0.03, -1.0, 0.05), 1.0, belly(p));
-                    (
-                        thick.grow_on(&skin, 6000 + 100 * i as u32, &knit::body, |_| 1.0, lie),
-                        pelt_name(i),
-                    )
-                })
-                .collect();
-            (skin, fur)
-        });
         let named = |name: &str, m: Material| {
             Arc::new(Material {
                 name: format!("{}/{name}", spec.name),
@@ -295,6 +290,45 @@ impl Character {
                 },
             ),
         ];
+        materials.push(named(
+            "cloth",
+            Material {
+                base_color: white,
+                roughness: 0.88,
+                sheen: 0.12,
+                // A twill weave.
+                pattern: Some(PatternLayer {
+                    pattern: Pattern::Stripes {
+                        direction: Vec3::new(0.62, 0.62, 0.48),
+                        width: 0.0011,
+                        duty: 0.5,
+                    },
+                    space: PatternSpace::Object,
+                    color: Vec3::splat(1.35),
+                    roughness: 0.9,
+                    bump: 0.0002,
+                }),
+                ..Default::default()
+            },
+        ));
+        materials.push(named(
+            "shoe",
+            Material {
+                base_color: white,
+                roughness: 0.6,
+                sheen: 0.1,
+                ..Default::default()
+            },
+        ));
+        materials.push(named(
+            "brass",
+            Material {
+                base_color: Vec3::new(0.78, 0.52, 0.20),
+                metallic: 1.0,
+                roughness: 0.3,
+                ..Default::default()
+            },
+        ));
         for (i, p) in spec.pelts.iter().enumerate() {
             materials.push(named(&format!("pelt{i}"), pigment(p.melanin, p.redness)));
         }
@@ -329,16 +363,17 @@ impl Character {
             cornea: spec.eyes.cornea(r),
             hair,
             pelts,
-            body,
             glasses: spec.glasses.map(|g| g.build(&head)),
             horns: spec.horns.map(|h| h.build(&head)),
             dyes: [spec.hair_pigment.dye, brow.dye],
             name: spec.name.clone(),
             build: spec.build,
+            belly: spec.figure.belly,
             brows: spec.brows.grow(&head),
-            knit: spec.sweater.as_ref().map(Sweater::knit),
+            knit: spec.sweater.as_ref().map(|s| s.knit(spec.figure.belly)),
             lashes: Lashes::grow(&head, spec.lash_length.0),
             materials,
+            body: Body::build(spec, detail),
             head,
         }
     }
@@ -354,6 +389,14 @@ impl Character {
             let pitch = atan2(d.y, Vec2::new(d.x, d.z).length());
             e.look_one(s, side, yaw, pitch);
         }
+    }
+
+    /// Points a pose's eyes at a target in metres from the middle of the head at rest,
+    /// wherever the body has taken the head.
+    pub fn look_from(&self, pose: &mut CharacterPose, target: Vec3) {
+        let (at, q) = self.head_at(pose);
+        let target = Quat::from_rotation_y(-pose.facing) * (target - pose.at);
+        self.look_at(&mut pose.expression, pose.head, q.inverse() * (target - at));
     }
 
     /// Turns a point with the head; the neck follows part of the way.
@@ -426,45 +469,67 @@ impl Character {
         parts.push(self.lashes.strands.geometry(&named("lashes"), UNIT, |s, _, p| {
             stiff(self.lashes.place(&rig, s, p)) * UNIT
         }));
-        // Breathing lifts the chest and shoulders a little.
-        let breathe = |p: Vec3| {
-            let w = smoothstep(-13.0, -20.0, p.y);
-            let c = Vec3::new(0.0, -15.0, -3.0);
-            let p = c + (p - c) * self.build;
-            p + Vec3::new(p.x * 0.012, 0.32, 0.30) * (w * pose.breath) - Vec3::Y * 1.5
-        };
-        if let Some(knit) = &self.knit {
-            parts.push(solid(&knit.lining, "yarn", &breathe));
-            let mut yarn = knit.yarn.clone();
-            let moved = par_map(yarn.num_points(), |i| breathe(knit.yarn.positions()[i]) * UNIT);
-            *yarn.positions_mut() = moved;
-            let wide = UNIT * (self.build.x + self.build.y) * 0.5;
-            if let Some(widths) = yarn.points_mut().get_mut::<f32>("width") {
-                widths.iter_mut().for_each(|w| *w *= wide);
+        // The head rides on the chest.
+        let bones = self.posed(pose);
+        let (at, q) = bones.head();
+        let ride = Mat4::from_rotation_translation(q, at * UNIT);
+        for part in &mut parts {
+            part.transform(&ride);
+        }
+        for piece in &self.body.pieces {
+            let mut geo = solid(&piece.geo, &piece.material, &|p| bones.place(piece.hang, p).0);
+            if geo.points().get::<f32>("width").is_some() {
+                scale_width(&mut geo, UNIT);
             }
+            parts.push(geo);
+        }
+        // Loose hairs keep their shape and ride on their roots.
+        let ridden = |strands: &Strands, name: &str, colors: &[Vec3], hang: &(dyn Fn(usize) -> (Hang, Vec3) + Sync)| {
+            let feet = par_map(strands.len(), |i| {
+                let (h, root) = hang(i);
+                (root, bones.place(h, root))
+            });
+            let mut geo = strands.geometry(&named(name), UNIT, |s, _, p| {
+                let (root, (at, q)) = feet[s];
+                (at + q * (p - root)) * UNIT
+            });
+            geo.points_mut()
+                .set("Cd", colors.to_vec())
+                .expect("one colour per point");
+            geo
+        };
+        for coat in &self.body.coats {
+            let g = &coat.grown;
+            parts.push(ridden(&g.strands, &coat.material, &g.colors, &|i| {
+                (coat.hang, g.roots[i])
+            }));
+        }
+        if let Some(knit) = &self.knit {
+            for (geo, hang) in &knit.lining {
+                parts.push(solid(geo, "yarn", &|p| bones.place(*hang, p).0));
+            }
+            let mut yarn = knit.yarn.clone();
+            let moved = par_map(yarn.num_points(), |i| {
+                bones.place(knit.hang[i], knit.yarn.positions()[i]).0 * UNIT
+            });
+            *yarn.positions_mut() = moved;
+            scale_width(&mut yarn, UNIT * (self.build.x + self.build.y) * 0.5);
             yarn.prims_mut().set_constant_str("material", &named("yarn"));
             parts.push(yarn);
-            let mut fuzz = knit.fuzz.geometry(&named("yarn"), UNIT, |_, _, p| breathe(p) * UNIT);
-            fuzz.points_mut()
-                .set("Cd", knit.fuzz_colors.clone())
-                .expect("one colour per point");
-            parts.push(fuzz);
-        }
-        if let Some((skin, fur)) = &self.body {
-            parts.push(solid(skin, "skin", &breathe));
-            for (g, name) in fur {
-                let mut geo = g
-                    .strands
-                    .geometry(name, UNIT, |s, _, p| (breathe(g.roots[s]) + p - g.roots[s]) * UNIT);
-                geo.points_mut()
-                    .set("Cd", g.colors.clone())
-                    .expect("one colour per point");
-                parts.push(geo);
-            }
+            let n = knit.fuzz.per_strand;
+            parts.push(ridden(&knit.fuzz, "yarn", &knit.fuzz_colors, &|i| {
+                (knit.fuzz_hang[i], knit.fuzz.points[i * n])
+            }));
         }
         let mut all = Geometry::new();
         for part in &parts {
             all.merge(part).expect("parts agree on their attributes");
+        }
+        if pose.facing != 0.0 || pose.at != Vec3::ZERO {
+            all.transform(&Mat4::from_rotation_translation(
+                Quat::from_rotation_y(pose.facing),
+                pose.at,
+            ));
         }
         for m in &self.materials {
             all.materials.insert(m.name.clone(), m.clone());
@@ -472,8 +537,31 @@ impl Character {
         all
     }
 
-    /// The pose's geometry moved so the character's feet would be at the origin.
-    pub fn standing(geo: &mut Geometry, eye_height: f32) {
-        geo.transform(&Mat4::from_translation(Vec3::Y * eye_height));
+    fn posed(&self, pose: &CharacterPose) -> Posed {
+        Posed::new(
+            &self.body.skeleton,
+            &self.body.digits,
+            self.build,
+            pose.breath,
+            &pose.stance,
+            |p| knit::torso(p, self.belly),
+        )
+    }
+
+    /// Length of a leg from hip to ankle, in metres.
+    pub fn leg(&self) -> f32 {
+        let bones = self.body.skeleton.fitted(self.build);
+        (bones.hip.y - bones.ankle.y) * UNIT
+    }
+
+    /// Height of the ground under the feet, in metres from the middle of the head at rest.
+    pub fn floor(&self) -> f32 {
+        self.body.skeleton.fitted(self.build).floor * UNIT
+    }
+
+    /// Where the middle of the head goes in a stance, in metres, and how the chest turns it.
+    pub fn head_at(&self, pose: &CharacterPose) -> (Vec3, Quat) {
+        let (at, q) = self.posed(pose).head();
+        (at * UNIT, q)
     }
 }

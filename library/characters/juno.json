@@ -80,5 +80,11 @@
     "accent": [0.7, 0.6, 0.44],
     "pattern": "stripes",
     "collar": 0.1
+  },
+  "figure": {
+    "legs": 32,
+    "hands": 0.95,
+    "trousers": {"color": [0.055, 0.11, 0.1], "cuff": [0.42, 0.2, 0.05], "thread": [0.5, 0.4, 0.2], "thigh": 5.1, "ankle": 3.9},
+    "shoes": {"color": [0.6, 0.2, 0.03]}
   }
 }

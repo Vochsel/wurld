@@ -126,3 +126,29 @@ fn env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
 fn dither(frag: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(frag, vec2<f32>(0.06711056, 0.00583715))));
 }
+
+// A local light as it reaches a point.
+struct Beam {
+    dir: vec3<f32>,   // towards the light
+    power: vec3<f32>, // radiance of a white surface that faces it
+    size: f32,        // how wide the light looks: its radius over its distance
+}
+
+fn light_beam(i: u32, world: vec3<f32>) -> Beam {
+    let light = frame.lights[i];
+    let to = light.position.xyz - world;
+    let d2 = max(dot(to, to), light.position.w * light.position.w + 1e-4);
+    var beam: Beam;
+    beam.dir = normalize(to);
+    // Lights hold radiant intensity, and a white surface spreads what it gets over PI.
+    beam.power = light.color.rgb / (d2 * PI);
+    beam.size = light.position.w / sqrt(d2);
+    if light.color.w > 0.5 {
+        beam.power *= smooth01(light.direction.w, light.cone.x, dot(-beam.dir, light.direction.xyz));
+    }
+    return beam;
+}
+
+fn light_total() -> u32 {
+    return min(frame.light_count.x, 8u);
+}

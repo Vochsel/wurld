@@ -3,9 +3,10 @@
 use crate::character::{Character, CharacterPose, CharacterSpec};
 use crate::face::Expression;
 use crate::perform::Performance;
+use crate::rig::{Stance, turn};
 use std::sync::{Arc, Mutex};
 use wurld_core::math::lerp;
-use wurld_core::{Geometry, Quat, Vec3};
+use wurld_core::{Geometry, Mat4, Vec3};
 use wurld_graph::{NodeDef, ParamDef, Registry};
 
 /// The characters in `library/characters`, by name.
@@ -85,13 +86,15 @@ pub fn register(registry: &mut Registry) {
     let mut names: Vec<&str> = CAST.iter().map(|c| c.0).collect();
     names.push("custom");
     registry.add(
-        NodeDef::new("character", "character", "A character from the chest up: skin, eyes, teeth, hair and clothes, posed or performing. The origin is the middle of the head, and the face looks along +Z.")
+        NodeDef::new("character", "character", "A whole character: skin, eyes, teeth, hair and clothes, posed or performing. The face looks along +Z.")
             .param(ParamDef::choice("who", &names).doc("Who it is. `custom` uses `spec` alone."))
             .param(ParamDef::string("spec", "").doc("A character file's JSON, for `custom`. See `library/characters`."))
             .param(ParamDef::float("quality", 1.0).range(0.02, 1.0).doc("Share of the hair and fibres to grow, and fineness of the skin. 1 is for close-ups."))
             .param(ParamDef::string("expression", "").doc("Face channels, such as `mouthSmile 0.6, jawOpen 0.2`. Names are ARKit's; without Left or Right they set both sides."))
             .param(ParamDef::vec3("head", [0.0; 3]).doc("Turn of the head in degrees: yaw to the character's left, pitch down, roll."))
-            .param(ParamDef::vec3("look", [0.0, 0.0, 2.0]).doc("Point the eyes look at, in metres from the middle of the head."))
+            .param(ParamDef::vec3("look", [0.0, 0.0, 2.0]).doc("Point the eyes look at, in metres from the middle of the head at rest."))
+            .param(ParamDef::string("pose", "").doc("How the body is held, such as `right wave, left hip, weight 0.6`, `sit` or `walk 0.25`."))
+            .param(ParamDef::choice("origin", &["head", "feet"]).doc("What is at the origin: the middle of the head at rest, or the ground between the feet."))
             .param(ParamDef::float("breath", 0.5).range(0.0, 1.0).doc("How full the lungs are."))
             .param(ParamDef::string("performance", "").doc("A performance's JSON. When it is set it drives the face, head, eyes and breath."))
             .param(ParamDef::float("time", 0.0).doc("Seconds into the performance. Use `=$T` to play it."))
@@ -104,12 +107,20 @@ pub fn register(registry: &mut Registry) {
                 let quality = c.f32("quality").clamp(0.02, 1.0);
                 thin(&mut spec, quality);
                 let who = built(spec, lerp(0.42, 0.10, quality.sqrt()));
+                let stance = Stance::read(c.str("pose"))?;
+                let feet = c.str("origin") == "feet";
+                let stand = |geo: &mut Geometry| {
+                    if feet {
+                        geo.transform(&Mat4::from_translation(Vec3::NEG_Y * who.floor()));
+                    }
+                };
                 if c.str("performance").is_empty() {
-                    let d = c.vec3("head");
-                    let head = Quat::from_rotation_y(d.x.to_radians()) * Quat::from_rotation_x(d.y.to_radians()) * Quat::from_rotation_z(-d.z.to_radians());
-                    let mut expression = read_expression(c.str("expression"))?;
-                    who.look_at(&mut expression, head, c.vec3("look"));
-                    return Ok(who.pose(&CharacterPose { expression, head, trail: head, breath: c.f32("breath") }).into());
+                    let head = turn(c.vec3("head"));
+                    let mut pose = CharacterPose { expression: read_expression(c.str("expression"))?, head, trail: head, breath: c.f32("breath"), stance, ..Default::default() };
+                    who.look_from(&mut pose, c.vec3("look"));
+                    let mut geo = who.pose(&pose);
+                    stand(&mut geo);
+                    return Ok(geo.into());
                 }
                 let acting = Performance::from_json(c.str("performance"))?;
                 let t = c.f32("time");
@@ -120,6 +131,7 @@ pub fn register(registry: &mut Registry) {
                     let v = geo.positions().iter().zip(next.positions()).map(|(a, b)| (*b - *a) / STEP).collect::<Vec<Vec3>>();
                     geo.points_mut().set("v", v).expect("one velocity per point");
                 }
+                stand(&mut geo);
                 Ok(geo.into())
             }),
     );
@@ -143,7 +155,7 @@ mod tests {
             let rest = who.pose(&CharacterPose::default());
             rest.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(
-                rest.positions().iter().all(|p| p.is_finite() && p.length() < 1.0),
+                rest.positions().iter().all(|p| p.is_finite() && p.length() < 2.0),
                 "{name} has stray points"
             );
             let expression = read_expression("jawOpen 1, mouthSmile 1, eyeBlink 1, browInnerUp 1").unwrap();

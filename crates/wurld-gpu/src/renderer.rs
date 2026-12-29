@@ -114,6 +114,7 @@ struct Pipelines {
     water: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
     ribbon: wgpu::RenderPipeline,
+    curve: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
 }
 
@@ -971,6 +972,20 @@ impl Inner {
             blend: Some(premultiplied),
             samples,
         });
+        let curve = build(Spec {
+            label: "curve",
+            layout: &frame_layout,
+            module: &sprite_module,
+            entries: ("vs_ribbon", Some("fs_curve")),
+            buffers: &ribbon_buffers,
+            cull: None,
+            strip: false,
+            depth: Some((true, wgpu::CompareFunction::Greater)),
+            bias: Default::default(),
+            format: Some(hdr_format),
+            blend: None,
+            samples,
+        });
 
         let post_layout = layout("post", &[Some(frame), Some(post)]);
         let post_module = shader(device, "post", &[NOISE, FRAME, include_str!("shaders/post.wgsl")]);
@@ -997,6 +1012,7 @@ impl Inner {
             water,
             sprite,
             ribbon,
+            curve,
             post,
         }
     }
@@ -1440,6 +1456,13 @@ impl Inner {
                         stats.draw_calls += 1;
                     }
                 }
+            }
+            if let Some((vertex, index, count)) = &self.scene.ribbons {
+                pass.set_pipeline(&self.pipelines.curve);
+                pass.set_vertex_buffer(0, vertex.slice(..));
+                pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..1);
+                stats.draw_calls += 1;
             }
             stats.triangles = view.triangles;
             pass.set_pipeline(&self.pipelines.sky);

@@ -139,7 +139,13 @@ impl Pelt {
                     Vec3::new(side * 0.2, -1.0, -0.1),
                     smoothstep(5.0, 13.0, from.length()) * 0.8,
                 );
-                (lie, 1.0 - 0.66 * face, face)
+                // Short round the mouth and combed away from it, so that nothing hangs over it like teeth.
+                let wide = head.shape.mouth_width;
+                let y = p.y - head.mouth_y(p.x.clamp(-wide, wide));
+                let beyond = Vec3::new((p.x.abs() - wide).max(0.0), y, 0.0).length();
+                let mouth = smoothstep(2.4, 0.5, beyond) * smoothstep(1.0, 4.0, p.z);
+                let away = Vec3::new(side, if y > 0.0 { 0.7 } else { -0.7 }, 0.0);
+                (lie.lerp(away, mouth), (1.0 - 0.66 * face) * (1.0 - 0.72 * mouth), face)
             }
         }
     }
