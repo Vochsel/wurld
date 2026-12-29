@@ -696,12 +696,55 @@ What a frame holds:
 
 - Instanced meshes with per-instance tint. Materials are the principled `Material` (GGX specular, diffuse, metal), with emission, opacity by dither, thin sheets lit from both sides, and the procedural `Pattern` evaluated in the shader for colour and bump. `shaders/noise.wgsl` is a port of `Pattern::eval`; `tests/pattern.rs` evaluates every pattern on the GPU and compares it with the CPU.
 - The sun's shadows from four cascades in one atlas, filtered with rotated taps. Local lights without shadows, up to eight.
-- The sky of the scene's `Environment`: the same single-scattering table as the path tracer (`sky.rs`, 128 by 64), drawn as the background with the sun's disc and the cloud layer, and reduced to nine spherical-harmonic coefficients for ambient light. Haze with distance comes from the same numbers, as does fog.
-- Water surfaces with moving waves, Fresnel reflection of the sky, and depth tint read from the depth buffer (not on WebGL2, where water is tinted evenly).
+- The sky of the scene's `Environment`: the same single-scattering table as the path tracer (`sky.rs`, 128 by 64), drawn as the background with the sun's disc, and reduced to nine spherical-harmonic coefficients for ambient light. Haze with distance comes from the same numbers, as does fog.
+- Water surfaces with moving waves, Fresnel reflection and depth colour (see "Quality" for what each tier adds).
 - Loose points as camera-facing sprites (`pscale`, `Cd`, `Alpha`, `age` and `life`, `emission`), and polylines with `width` as ribbons: particles, rain, trails and curves.
 - Hair, fur and yarn as solid curves: any polyline that neither glows nor fades. A material with `fibre` gets two highlights, light from behind and a colour worked out from its pigment; roots are darkened because strands cast no shadows here.
 - Approximations of the path tracer's character materials: skin (`scatter_radius` wraps light round the edge of the shadow, most in red), `coat`, `sheen`, and `shell` (a cornea draws only its highlights).
-- HDR in half floats, 4x multisampling where the device allows it for float targets, and the AgX tone curve of `wurld_render::comp`, so exposure and colour match a graded path-traced frame.
+- HDR in half floats and the AgX tone curve and exposure key of `wurld_render::comp`, so exposure and colour match a graded path-traced frame (`tests/parity.rs` compares stills with the CPU path tracer).
+
+**Quality.** `GpuSettings::quality` (and `Renderer::set_quality`, which rebuilds pipelines and targets and keeps the scene) chooses what a frame is made of. Everything is written for WebGL2 as well; where a tier cannot do something there, the table says so.
+
+| | `smooth` | `auto` (default) | `high` |
+| --- | --- | --- | --- |
+| Antialiasing | 4x MSAA | temporal: jitter, motion vectors, history held to the neighbourhood; a still view averages up to 64 frames | the same |
+| Ambient occlusion and contact shadow | no | 6 taps at two reaches | 12 taps |
+| Clouds | the flat layer | marched at half size through the path tracer's own baked field; their shadow on the ground and in mist; mirrored in water | more steps, five light taps |
+| Mist | fog by distance | sun shafts: fog lit or shadowed along the ray through the cascades, 12 steps | 28 steps |
+| Water | waves, sky, depth tint (even tint on WebGL2) | screen-space reflection of banks, trees and buildings; refraction and depth colour from a copy of the scene, on WebGL2 too; sun glitter; rings from taps and rain | longer, finer reflection rays |
+| Wet banks, rain on the ground, wind | yes | yes | yes |
+| Glow, depth of field | no | yes; 16 taps | yes; 40 taps |
+| Triangles | budget 2.5 million, ceiling 4 million | budget 2.5 million, ceiling 6 million | `triangle_budget`, no ceiling |
+
+How the temporal tiers draw a frame: shadows; the opaque scene into colour and a motion target (meshes write how far each point moved on screen, wind included; where nothing wrote, the temporal pass follows the camera through depth); occlusion from depth (`ao.wgsl`); the air at half size, clouds and sunlit mist to two targets (`air.wgsl`); one blended draw lays those over the scene (`composite.wgsl`); the scene is copied and water is drawn reading the copy and the depth buffer (it tests depth in its shader, so nothing is bound twice and WebGL2 can do it); particles; the temporal pass (`taa.wgsl`); glow down and up five levels (`bloom.wgsl`); depth of field if the camera has an `fstop` or `set_focus` gave one (`dof.wgsl`, the path tracer's lens: a 24 mm frame); tone map, scaled to the display.
+
+- **Clouds** are `wurld_render`'s layer: `field.rs` asks the path tracer's packer for the layer of an empty scene under the same sky and uploads its grids as volumes (448 by 448 by 32, a light grid, the puffs) and a map (sun let through, cover overhead). The field is baked once and read where the air was then, so clouds drift with the wind without baking again until they or the camera have gone 4 km. Baking takes about a second natively.
+- **Wet banks.** `field::WaterLevels` rasterises the water surfaces to a 512 by 512 map of levels, spread a few metres outwards; a surface within 0.28 m above the water beside it darkens and smooths as in the path tracer. `set_rain` wets what faces up and puts rings on water.
+- **Wind.** `flat::flatten` gives every placement the plant it belongs to (the outermost geometry with a wind rig or `flex`: where it stands and its height). `wind.wgsl` sways each plant about its cooked pose, sends gust fronts downwind and flutters small parts, from `Renderer::set_wind` and the time given to `render`: no cook. Shadows sway too.
+- **Render scale and timing.** `set_render_scale(0.25..2)` draws the scene smaller and scales it at the end; `RenderStats::passes` gives GPU microseconds for shadows, opaque, effects, transparent, resolve and post where the device has timestamp queries (`measured` is false on WebGL2), a frame or two late; `accumulated` counts frames averaged into a still, so a host can stop drawing at `STILL_FRAMES`.
+
+**Parity with the Three.js renderer in `legacy/`.**
+
+| Feature | Legacy | Now |
+| --- | --- | --- |
+| Contact shadow, ambient occlusion | depth-based, accumulated | done (`auto`, `high`) |
+| Accumulation of jittered frames | many shifted frames averaged | done: temporal pass with motion vectors and clamping; clean still when nothing moves. Things moved by a new `set_scene` (walkers) have camera motion only: partly |
+| Water reflection | planar, mirrored camera | done in screen space: what is off screen is not mirrored (sky and clouds instead) |
+| Water refraction, depth colour, shore | yes | done, WebGL2 too |
+| Sun glitter, ripples, rain rings | yes | done; `add_ripple(position, time, strength)` |
+| Wet banks | yes | done, as the path tracer |
+| Mist with sun shafts | marched through cascades | done; needs the scene's fog |
+| Clouds | volumetric, own field | done: the path tracer's field, half size |
+| Cloud shadows | advected map | done |
+| Tree shadows, leaf translucency | cascades, canopy map | as before: four cascades, thin-sheet translucency. No canopy map: partly |
+| Distant trees | atlas impostors | missing: far instances are thinned (budget and ceiling above), so a heavy place empties with distance |
+| Wind | vertex shader | done, without the per-joint rig: whole-plant sway, boughs and flutter |
+| Depth of field | thin lens | done |
+| Glow | yes | done |
+| Reflections indoors | mirror texture | missing: glossy surfaces mirror the sky |
+| Shadows from local lights | some | missing; lights are now the 16 that matter most to the view, unshadowed |
+| Rain | streaks, wet ground, covered spaces | partly: wet ground, puddle gloss, rings; no streaks, no dry under roofs |
+| Dynamic resolution | yes | done as a hook: `set_render_scale`; the host decides |
 
 The light scale is the path tracer's: a white surface facing the sun at intensity 1 has radiance 1. Depth is reversed and infinite, so a 3 km golf course and a daisy in front of the lens both resolve.
 
@@ -735,6 +778,7 @@ Tests (`cargo test -p wurld-gpu`) render on any adapter; with no GPU they use Me
 | `exportObj()`, `exportGlb()`, `render(...)` | The last result as OBJ or GLB; a path-traced still as RGBA bytes |
 | `await createPathTrace(session, w, h, samples, cameraJson, time, device)` | A progressive path trace of the scene on show; see "Path tracing in the browser" |
 | `createViewport(canvas, w, h, webgl)` then `render(session, camera, time)`, `resize`, `setExposure`, `setShadows`, `stats` | The realtime renderer on a canvas or an offscreen canvas |
+| `setQuality('smooth'\|'auto'\|'high')`, `setRenderScale(s)`, `setWind(speed, bearing, gustiness)`, `setWindFromPlace(session, time)`, `addRipple(x, y, z, time, strength)`, `setRain(0..1)`, `setFocus(fstop, metres)` | The viewport's settings: see "Quality". `stats()` also gives `quality`, `accumulated`, `render_width`, `render_height` and `passes` |
 
 A value that is not a scene still shows: geometry in a neutral studio, a height field as its mesh, a material on a ball (`preview.rs`).
 
@@ -800,11 +844,11 @@ URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a
 
 ### Known limits
 
-- No hierarchical level of detail: a forest over the instance budget is thinned evenly everywhere, so near trees lose leaves too, and nothing is merged into impostors. A place the size of `teven` draws about 20 million triangles a frame, which wants a real GPU.
-- Not drawn in real time: volumes (smoke, clouds as bodies), depth of field, motion blur, reflections of anything but the sky, shadows from local lights, image textures. Clouds are a flat layer. Antialiasing is 4x MSAA; there is no temporal pass.
+- No hierarchical level of detail: a forest over the instance budget is thinned evenly everywhere, so near trees lose leaves too, and nothing is merged into impostors. `smooth` and `auto` hold a frame under a ceiling of triangles instead, and the distance of a heavy place empties; `high` draws all of `teven`, about 20 million triangles, which wants a real GPU.
+- Not drawn in real time: smoke volumes, motion blur, shadows from local lights, image textures, reflections off anything but water. See the parity table for what is partly there.
 - The realtime renderer's sky table and tone curve are copies of `wurld-render`'s, from before `wurld-gpu` depended on it; they belong in one place, shared.
 - A cook cannot be interrupted or sliced: the worker keeps the interface live, but the viewport waits for the cook, and in `?inline` mode the page waits too. `wasm32` has four gigabytes at most; a place can cook natively and still be too large for a tab.
-- WebGPU has not been run to a picture in a browser here. Headless Chromium's only adapter without a GPU is SwiftShader; it accepts the path tracer's shader (Tint compiles it) but needs over 5 GB to build it, and the GPU process is killed. The same code is tested natively on Vulkan; the realtime renderer in the browser on WebGL2; the CPU path of `createPathTrace` in Chromium.
+- WebGPU has not been run to a picture in a browser here. Headless Chromium's only adapter without a GPU is SwiftShader; it accepts the path tracer's shader (Tint compiles it) but needs over 5 GB to build it, and the GPU process is killed. The same code is tested natively on Vulkan; the realtime renderer in the browser on WebGL2 (`node crates/wurld-web/test/viewport.mjs pebble-flat fernwater warrenview` draws each at every quality in headless Chromium and fails on an error or a black frame); the CPU path of `createPathTrace` in Chromium.
 - The studio does not draw thumbnails in the library, show routes, or look inside an asset node (open the asset instead). Story files are played, not edited. A script opened from disk in the studio is one file: it can import `wurld` and the library's scripts, but not other files of your own. Completions come from the catalogue, not from a type checker, so they do not know the type of an arbitrary expression. The graph inspector still shows parameter fields, though it refuses changes.
 
 ## Pipeline
