@@ -38,6 +38,8 @@ pub struct InputDef {
 
 type CookFn = Arc<dyn Fn(&mut Cook) -> CookResult + Send + Sync>;
 type StampFn = fn(&Params) -> Result<Stamps, String>;
+/// The data files a node reads, given its resolved parameters.
+type DataFilesFn = fn(&Params) -> Vec<String>;
 
 /// A node type: schema and cook function in one place.
 ///
@@ -70,6 +72,8 @@ pub struct NodeDef {
     #[serde(skip)]
     pub(crate) stamps: Option<StampFn>,
     #[serde(skip)]
+    pub(crate) data_files: Option<DataFilesFn>,
+    #[serde(skip)]
     pub(crate) cook: CookFn,
 }
 
@@ -92,6 +96,7 @@ impl NodeDef {
             time_dependent: false,
             feedback: false,
             stamps: None,
+            data_files: None,
             cook: Arc::new(|c| Err(format!("the node type `{}` has no cook function", c.def.name).into())),
         }
     }
@@ -138,6 +143,16 @@ impl NodeDef {
     /// Marks the result as depending on the frame even when no parameter does.
     pub fn time_dependent(mut self) -> Self {
         self.time_dependent = true;
+        self
+    }
+
+    /// Declares the data files the node reads with [`Cook::data`], as library
+    /// paths worked out from its resolved parameters. Their contents become
+    /// part of the node's hash, so a changed file is a changed result: the
+    /// node recooks, and caches keyed on the scene (film takes, thumbnails)
+    /// notice. Without this a node's hash covers only the path.
+    pub fn reads_data(mut self, files: fn(&Params) -> Vec<String>) -> Self {
+        self.data_files = Some(files);
         self
     }
 

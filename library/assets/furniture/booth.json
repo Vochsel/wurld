@@ -1,0 +1,86 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/booth",
+    "name": "Booth bench",
+    "category": "furniture",
+    "tags": [
+      "booth",
+      "bench",
+      "banquette",
+      "pub",
+      "seat",
+      "upholstered"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A padded bench with a high panelled back, for a booth or a wall: seat pads and back pads about 62 cm wide on a timber plinth. The sitter faces +Z.",
+    "bounds": {
+      "min": [
+        -1.23,
+        -0.01,
+        -0.35
+      ],
+      "max": [
+        1.23,
+        1.28,
+        0.33
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          2.78,
+          2.07,
+          3.22
+        ],
+        "target": [
+          0.0,
+          0.64,
+          -0.01
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "length",
+      "type": "float",
+      "default": 2.4,
+      "doc": "Length in metres.",
+      "min": 0.6,
+      "max": 12
+    },
+    {
+      "name": "color",
+      "type": "string",
+      "default": "#a8382c",
+      "doc": "Colour of the upholstery. As `#rrggbb`."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "booth",
+        "materials": "fitting/booth",
+        "length": "=ch(\"../length\")",
+        "color": "=ch(\"../color\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

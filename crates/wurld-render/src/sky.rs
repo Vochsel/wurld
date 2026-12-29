@@ -14,8 +14,12 @@ const RAYLEIGH: Vec3 = Vec3::new(5.8e-6, 13.5e-6, 33.1e-6);
 const RAYLEIGH_HEIGHT: f32 = 8000.0;
 const MIE_HEIGHT: f32 = 1200.0;
 const OZONE: Vec3 = Vec3::new(0.65e-6, 1.88e-6, 0.085e-6);
-/// Single scattering leaves out light scattered twice or more; this makes up for it.
-const MULTIPLE_SCATTERING: f32 = 1.45;
+/// Single scattering leaves out light scattered twice or more and light the ground sends back
+/// up, which together about double a clear sky and are whiter than the first scattering. With
+/// this the sky lights level ground with about a sixth of what the sun does when it stands
+/// high, and the zenith is about a tenth as bright as a white card in the sun, as measured
+/// skies are (CIE clear sky, 100 klx of sun and 15 to 20 klx of sky).
+const MULTIPLE_SCATTERING: Vec3 = Vec3::new(2.5, 2.15, 1.85);
 
 /// Mie scattering per metre at sea level for a turbidity.
 fn mie_coefficient(turbidity: f32) -> f32 {
@@ -109,6 +113,8 @@ impl Atmosphere {
 /// The environment as renderers need it.
 pub struct SkyDome {
     table: Vec<Vec3>,
+    /// The sky as it lights the scene: with the cloud layer in front, when there is one.
+    lit: Option<Vec<Vec3>>,
     /// Cumulative probability over texels, row by row.
     cdf: Vec<f32>,
     /// Probability of each texel.
@@ -212,6 +218,28 @@ impl SkyDome {
         }
         mean /= solid_total;
 
+        let (cdf, weights, total) = Self::distribution(&table);
+        Self {
+            table,
+            lit: None,
+            cdf,
+            weights,
+            total,
+            sun_direction,
+            sun_radiance: if sun.intensity > 0.0 {
+                sun_irradiance / sun_solid_angle
+            } else {
+                Vec3::ZERO
+            },
+            sun_cos,
+            sun_solid_angle,
+            haze,
+            mean,
+        }
+    }
+
+    /// The table as a distribution to draw directions from: cumulative weights, weights, and their sum.
+    fn distribution(table: &[Vec3]) -> (Vec<f32>, Vec<f32>, f32) {
         // Sum in double precision: texels at the horizon are tiny next to the running total.
         let mut cdf = Vec::with_capacity(WIDTH * HEIGHT);
         let mut weights = Vec::with_capacity(WIDTH * HEIGHT);
@@ -229,22 +257,29 @@ impl SkyDome {
         for weight in &mut weights {
             *weight /= total;
         }
-        Self {
-            table,
-            cdf,
-            weights,
-            total,
-            sun_direction,
-            sun_radiance: if sun.intensity > 0.0 {
-                sun_irradiance / sun_solid_angle
-            } else {
-                Vec3::ZERO
-            },
-            sun_cos,
-            sun_solid_angle,
-            haze,
-            mean,
+        (cdf, weights, total)
+    }
+
+    /// Puts the cloud layer, as seen from `eye`, in front of the sky that lights the scene:
+    /// an overcast sky then lights grey and soft, and a bright cloud lights what faces it.
+    /// What the camera sees of the sky itself ([`SkyDome::radiance`]) stays clear, because
+    /// there the clouds are traced.
+    pub fn add_clouds(&mut self, clouds: &crate::media::CloudLayer, eye: Vec3) {
+        let sun = self.sun_radiance * self.sun_solid_angle;
+        let mut lit = self.table.clone();
+        for y in HEIGHT / 2..HEIGHT {
+            let up = height_of_row((y as f32 + 0.5) / HEIGHT as f32);
+            let flat = (1.0 - up * up).max(0.0).sqrt();
+            for x in 0..WIDTH {
+                let azimuth = (x as f32 + 0.5) / WIDTH as f32 * TAU;
+                let dir = Vec3::new(flat * cos(azimuth), up, flat * sin(azimuth));
+                let seen = clouds.march(eye, dir, f32::MAX, 0.5, false, dir.dot(self.sun_direction));
+                let texel = &mut lit[y * WIDTH + x];
+                *texel = *texel * seen.through + sun * seen.sun + self.mean * seen.ambient;
+            }
         }
+        (self.cdf, self.weights, self.total) = Self::distribution(&lit);
+        self.lit = Some(lit);
     }
 
     fn texel_solid_angle(y: usize) -> f32 {
@@ -259,8 +294,17 @@ impl SkyDome {
         (azimuth / TAU * WIDTH as f32, row_of_height(dir.y) * HEIGHT as f32)
     }
 
-    /// Sky radiance towards `dir`, without the sun's disc.
+    /// Sky radiance towards `dir`, without the sun's disc and without clouds.
     pub fn radiance(&self, dir: Vec3) -> Vec3 {
+        Self::lookup(&self.table, dir)
+    }
+
+    /// The light arriving from `dir`: the sky with the cloud layer in front, without the sun's disc.
+    pub fn light(&self, dir: Vec3) -> Vec3 {
+        Self::lookup(self.lit.as_ref().unwrap_or(&self.table), dir)
+    }
+
+    fn lookup(table: &[Vec3], dir: Vec3) -> Vec3 {
         let (x, y) = Self::coordinates(dir);
         let (fx, fy) = (x - 0.5, (y - 0.5).clamp(0.0, HEIGHT as f32 - 1.0));
         let (x0, y0) = (fx.floor(), fy.floor());
@@ -269,7 +313,7 @@ impl SkyDome {
         let xb = (xa + 1) % WIDTH;
         let ya = y0 as usize;
         let yb = (ya + 1).min(HEIGHT - 1);
-        let row = |y: usize| self.table[y * WIDTH + xa].lerp(self.table[y * WIDTH + xb], tx);
+        let row = |y: usize| table[y * WIDTH + xa].lerp(table[y * WIDTH + xb], tx);
         row(ya).lerp(row(yb), ty)
     }
 

@@ -1,0 +1,76 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "prop/pint-glass",
+    "name": "Pint of beer",
+    "category": "prop",
+    "tags": [
+      "glass",
+      "pint",
+      "beer",
+      "bar",
+      "drink"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A conical pint glass 15 cm tall, full, with a head on it.",
+    "bounds": {
+      "min": [
+        -0.05,
+        -0.01,
+        -0.05
+      ],
+      "max": [
+        0.05,
+        0.16,
+        0.05
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          0.22,
+          0.19,
+          0.25
+        ],
+        "target": [
+          0.0,
+          0.07,
+          0.0
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "color",
+      "type": "string",
+      "default": "#c8861c",
+      "doc": "Colour of the beer. As `#rrggbb`."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "pint_glass",
+        "materials": "fitting/pint_glass",
+        "color": "=ch(\"../color\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

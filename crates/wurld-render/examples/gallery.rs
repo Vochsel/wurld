@@ -289,9 +289,16 @@ fn sky_scene() -> (Scene, RenderSettings) {
     }];
     let root = with_materials(ground(12_000.0, 300, "grass", hills), &mats);
     let mut scene = Scene::new(Arc::new(root)).unwrap();
-    scene.environment = clear_day(34.0, 250.0);
+    // For trying skies: `SKY=cover,elevation,azimuth`.
+    let knobs: Vec<f32> = std::env::var("SKY")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let knob = |i: usize, default: f32| knobs.get(i).copied().unwrap_or(default);
+    scene.environment = clear_day(knob(1, 34.0), knob(2, 250.0));
     scene.environment.clouds = Clouds {
-        coverage: 0.45,
+        coverage: knob(0, 0.45),
         ..Default::default()
     };
     scene.cameras.push(Camera {
@@ -467,8 +474,35 @@ fn motion_scene() -> (Scene, RenderSettings) {
             roughness: 0.2,
             ..Material::named("spark")
         },
+        Material {
+            base_color: Vec3::new(0.75, 0.12, 0.1),
+            roughness: 0.35,
+            double_sided: true,
+            ..Material::named("vane")
+        },
+        Material {
+            base_color: Vec3::new(0.16, 0.36, 0.08),
+            roughness: 0.5,
+            subsurface: 0.5,
+            subsurface_color: Vec3::new(0.7, 1.0, 0.3),
+            double_sided: true,
+            ..Material::named("leaf")
+        },
+        Material {
+            base_color: Vec3::splat(0.85),
+            roughness: 0.5,
+            pattern: Some(wurld_core::material::PatternLayer {
+                pattern: Pattern::Checker { size: 0.22 },
+                space: wurld_core::PatternSpace::Object,
+                color: Vec3::new(0.08, 0.1, 0.3),
+                roughness: 0.5,
+                bump: 0.0,
+            }),
+            ..Material::named("check")
+        },
     ];
     let mut root = with_materials(ground(80.0, 2, "floor", |_, _| 0.0), &mats);
+    let mut rng = Rng::new(2);
     // Balls flying sideways at different speeds.
     let ball = Arc::new(with_materials(sphere(0.35, "ball"), &mats));
     let id = root.instances.add_prototype(ball);
@@ -480,11 +514,87 @@ fn motion_scene() -> (Scene, RenderSettings) {
         );
         velocities.push(Vec3::new(i as f32 * 6.0, 0.0, 0.0));
     }
+    // A fan: four blades spinning about the hub, 25 radians a second.
+    let mut blades = Geometry::new();
+    for k in 0..4 {
+        let a = std::f32::consts::FRAC_PI_2 * k as f32;
+        let (along, across) = (Vec3::new(cos(a), sin(a), 0.0), Vec3::new(-sin(a), cos(a), 0.06));
+        let i = blades.add_points([
+            along * 0.08 - across * 0.05,
+            along * 0.95 - across * 0.16,
+            along * 0.95 + across * 0.16,
+            along * 0.08 + across * 0.05,
+        ]);
+        blades.add_polygon(&[i, i + 1, i + 2, i + 3]);
+    }
+    blades.compute_normals();
+    blades.prims_mut().set_constant_str(names::MATERIAL, "vane");
+    let mut spins = vec![Vec3::ZERO; 5];
+    let id = root.instances.add_prototype(Arc::new(with_materials(blades, &mats)));
+    root.instances
+        .push(id, Mat4::from_translation(Vec3::new(-3.3, 2.1, 0.0)));
+    velocities.push(Vec3::ZERO);
+    spins.push(Vec3::new(0.0, 0.0, 25.0));
+    // A ball that rolls: it moves and turns at once, so its top smears and its foot stays sharp.
+    let id = root
+        .instances
+        .add_prototype(Arc::new(with_materials(sphere(0.45, "check"), &mats)));
+    root.instances
+        .push(id, Mat4::from_translation(Vec3::new(2.2, 0.0, 1.6)));
+    velocities.push(Vec3::new(5.0, 0.0, 0.0));
+    spins.push(Vec3::new(0.0, 0.0, -5.0 / 0.45));
+    // A sapling whipped by wind: the crown swings about its foot and every leaf flutters on it.
+    let mut leaf = Geometry::new();
+    leaf.add_points([
+        Vec3::ZERO,
+        Vec3::new(0.035, 0.0, 0.05),
+        Vec3::new(0.0, 0.01, 0.12),
+        Vec3::new(-0.035, 0.0, 0.05),
+    ]);
+    leaf.add_polygon(&[0, 1, 2, 3]);
+    leaf.compute_normals();
+    leaf.prims_mut().set_constant_str(names::MATERIAL, "leaf");
+    let mut sapling = Geometry::new();
+    let stem = sapling.add_points([Vec3::ZERO, Vec3::new(0.05, 0.9, 0.0), Vec3::new(0.0, 1.7, 0.03)]);
+    sapling.add_polyline(&[stem, stem + 1, stem + 2]);
+    sapling.points_mut().set("width", vec![0.07f32, 0.05, 0.02]).unwrap();
+    sapling.prims_mut().set_constant_str(names::MATERIAL, "floor");
+    let leaf = sapling.instances.add_prototype(Arc::new(with_materials(leaf, &mats)));
+    let (mut flutter, mut drift) = (Vec::new(), Vec::new());
+    for _ in 0..700 {
+        let dir = Vec3::new(rng.range(-1.0, 1.0), rng.range(-0.6, 1.0), rng.range(-1.0, 1.0)).normalize_or_zero();
+        let at = Vec3::new(0.0, 1.35, 0.0) + dir * rng.range(0.1, 0.55);
+        sapling.instances.push(
+            leaf,
+            Mat4::from_translation(at)
+                * Mat4::from_rotation_y(rng.range(0.0, std::f32::consts::TAU))
+                * Mat4::from_rotation_x(rng.range(-0.9, 0.9)),
+        );
+        flutter.push(Vec3::new(
+            rng.range(-30.0, 30.0),
+            rng.range(-8.0, 8.0),
+            rng.range(-8.0, 8.0),
+        ));
+        drift.push(Vec3::new(rng.range(-0.3, 0.3), rng.range(-0.3, 0.3), 0.0));
+    }
+    sapling.instances.attribs.set(names::W, flutter).unwrap();
+    sapling.instances.attribs.set(names::V, drift).unwrap();
+    let sapling = Arc::new(with_materials(sapling, &mats));
+    let id = root.instances.add_prototype(sapling);
+    // One still, one in the gale, side by side.
+    root.instances
+        .push(id, Mat4::from_translation(Vec3::new(-1.3, 0.0, 2.6)));
+    velocities.push(Vec3::ZERO);
+    spins.push(Vec3::ZERO);
+    root.instances
+        .push(id, Mat4::from_translation(Vec3::new(0.5, 0.0, 2.6)));
+    velocities.push(Vec3::ZERO);
+    spins.push(Vec3::new(0.0, 0.0, -4.0));
     root.instances.attribs.set(names::V, velocities).unwrap();
+    root.instances.attribs.set(names::W, spins).unwrap();
     // Grass as curves and a spray of small spheres as points.
     let mut grass = Geometry::new();
     let mut widths = Vec::new();
-    let mut rng = Rng::new(2);
     for _ in 0..6000 {
         let base = Vec3::new(rng.range(-8.0, 8.0), 0.0, rng.range(-3.0, 9.0));
         let lean = Vec3::new(rng.range(-0.12, 0.12), 0.0, rng.range(-0.12, 0.12));
@@ -659,8 +769,16 @@ fn main() {
         let start = Instant::now();
         let (mut frame, stats) = render_frame_stats(&scene, &settings);
         let rendered = start.elapsed().as_secs_f64();
-        denoise(&mut frame, &DenoiseSettings::default());
-        let picture = Grade::still().apply(&frame.beauty, scene.environment.exposure, None, 0);
+        if args.get(5).is_none_or(|a| a != "noisy") {
+            denoise(&mut frame, &DenoiseSettings::default());
+        }
+        let grade = Grade::still();
+        let picture = grade.apply(
+            &frame.beauty,
+            grade.stops(&frame.beauty, scene.environment.exposure),
+            None,
+            0,
+        );
         let path = format!("{out}/{name}.png");
         std::fs::write(&path, wurld_io::encode_png(&picture).unwrap()).unwrap();
         println!(

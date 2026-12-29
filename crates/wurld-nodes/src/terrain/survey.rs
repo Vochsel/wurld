@@ -23,6 +23,13 @@ fn read_survey(c: &Cook, folder: &str) -> Result<Survey, CookError> {
     Ok(wurld_io::survey::read_survey(text, &bin)?)
 }
 
+/// The two files of the survey a node's `path` names, so that their contents
+/// are part of the node's hash.
+fn survey_files(params: &wurld_graph::Params) -> Vec<String> {
+    let folder = params.str("path").trim_end_matches('/');
+    vec![format!("{folder}/geo.json"), format!("{folder}/geo.bin")]
+}
+
 fn path_param() -> ParamDef {
     ParamDef::string("path", "")
         .doc("The survey's folder in the library, holding `geo.json` and `geo.bin`: `places/teven/survey`.")
@@ -81,6 +88,7 @@ pub(super) fn register(registry: &mut Registry) {
         )
         .output(ValueType::HeightField)
         .param(path_param())
+        .reads_data(survey_files)
         .param(ParamDef::float("span", 1600.0).range(100.0, 20000.0).doc("Width of the square to read, centred on the site, in metres."))
         .param(ParamDef::float("cell", 4.0).range(0.25, 100.0).doc("Cell size of the result in metres. The survey is resampled smoothly."))
         .param(ParamDef::float("blend", 90.0).range(1.0, 1000.0).doc("Width of the band at the edge of the near grid where it eases into the far grid, in metres."))
@@ -133,6 +141,7 @@ pub(super) fn register(registry: &mut Registry) {
             "Mapped features of a legacy survey as curves: roads, creeks and paths as polylines, outlines such as greens and bunkers as polygons, and poles or pins as points. Tags become string attributes named `tag_<key>`, and `feature` holds the map id.",
         )
         .param(path_param())
+        .reads_data(survey_files)
         .param(ParamDef::string("where", "").doc(
             "Which features to take: terms separated by commas that must all hold. `waterway` has the tag; `golf=green` has that value; `highway=secondary|tertiary` has one of several; `id=1137320700|1137378091` picks by map id; a leading `!` negates: `!name=Eltham Road`. Empty takes everything.",
         ))
@@ -229,6 +238,7 @@ pub(super) fn register(registry: &mut Registry) {
             "The tree tops of a legacy survey as points on the ground plane, with `height` and `crown` (crown radius) in metres and a stable `id`. Use `hf_project` to stand them on the ground.",
         )
         .param(path_param())
+        .reads_data(survey_files)
         .param(ParamDef::float("radius", 0.0).range(0.0, 20000.0).doc("Keep trees within this distance of the site's centre along x and z, in metres. 0 keeps all."))
         .param(ParamDef::float("min_height", 0.0).range(0.0, 60.0).doc("Drop trees shorter than this, in metres."))
         .param(ParamDef::string("height_attribute", "height").doc("Name of the point attribute that receives the tree height."))

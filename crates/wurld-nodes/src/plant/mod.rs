@@ -5,9 +5,16 @@
 //! instances by it. Leaves are real geometry, and crowns instance a few
 //! shared sprays or fronds, so a tree is cheap to store and to copy.
 
+mod bark;
+mod cover;
 mod foliage;
+mod grow;
 mod herbs;
+mod leaves;
+mod skin;
+mod species;
 mod tree;
+mod wind;
 
 use foliage::{FrondParams, LeafShape, SprayParams, leaf_material};
 use std::sync::Arc;
@@ -25,7 +32,196 @@ fn prefix_param(default: &str) -> ParamDef {
         .doc("Prefix of the material names this node makes, such as the asset's name.")
 }
 
+/// Maps items to results, on every core when the `parallel` feature is on.
+/// The results come back in the order of the items either way.
+pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &T) -> R + Sync) -> Vec<R> {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        items.par_iter().enumerate().map(|(i, item)| f(i, item)).collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        items.iter().enumerate().map(|(i, item)| f(i, item)).collect()
+    }
+}
+
+/// Grows and meshes a tree. Shared by the node and its tests.
+pub(crate) fn grow_tree(
+    species: &species::Species,
+    grow: &grow::GrowParams,
+    skin: &skin::SkinParams,
+) -> (Geometry, skin::TreeStats) {
+    let skeleton = grow::grow(species, grow);
+    let (mut geo, stats) = skin::skin(&skeleton, species, skin);
+    let detail = geo.attribs_mut(wurld_core::AttribClass::Detail);
+    let set_i = |detail: &mut wurld_core::AttribSet, name: &str, v: usize| {
+        detail.set(name, vec![v as i32]).expect("one value");
+    };
+    set_i(detail, "tree_nodes", stats.nodes);
+    set_i(detail, "tree_wood_triangles", stats.wood_triangles);
+    set_i(detail, "tree_leaf_triangles", stats.leaf_triangles);
+    set_i(detail, "tree_leaf_clusters", stats.leaf_instances);
+    detail.set("tree_height", vec![stats.height]).expect("one value");
+    detail.set_constant_str("tree_species", species.name);
+    detail
+        .set("tree_trunk_radius", vec![stats.trunk_radius])
+        .expect("one value");
+    (geo, stats)
+}
+
+fn keys_param(name: &str, default: &str, doc: &str) -> ParamDef {
+    ParamDef::string(name, default).doc(doc)
+}
+
 pub fn register(registry: &mut Registry) {
+    let mut time = ParamDef::float("time", 0.0)
+        .doc("Seconds into the weather. The default follows the film; set a number to hold a moment.");
+    time.default = wurld_graph::ParamSpec::Expr("$T".to_owned());
+    registry.add(
+        NodeDef::new(
+            "wind",
+            "motion",
+            "Wind, as a function of time. Trees from `tree_grow` bend limb by limb, each limb at its own natural frequency, with leaf flutter; loose plants bend by their `flex`; packed copies lean with the gust passing over them, rigged ones sharing a few bent variants. Speed, direction, gustiness and turbulence are numbers or keys over time (`0:3 5:16` is 3 m/s at 0 s rising to 16 m/s at 5 s). Writes `v` on points and `v` and `w` on instances for motion blur.",
+        )
+        .input("geometry", ValueType::Geometry)
+        .param(time)
+        .param(keys_param("speed", "5", "Mean wind speed in metres per second: a number, or keys as `seconds:value`. 3 is a light breeze, 8 fresh, 14 a gale, 20 a storm."))
+        .param(keys_param("direction", "90", "Compass bearing the wind blows towards, in degrees: a number or keys."))
+        .param(keys_param("gustiness", "0.5", "0 is steady; 1 swings between lulls and gusts of twice the mean. A number or keys."))
+        .param(keys_param("turbulence", "0.5", "0 is smooth flow; 1 is rough air that shakes twigs and leaves. A number or keys."))
+        .param(ParamDef::float("gust_size", 30.0).range(2.0, 300.0).doc("Distance between gusts as they travel across the land, in metres."))
+        .param(ParamDef::float("strength", 1.0).range(0.0, 4.0).doc("Scales how far everything bends: below 1 for stiff plants."))
+        .param(ParamDef::float("flutter", 1.0).range(0.0, 3.0).doc("Scales the quick movement of leaves and blades."))
+        .param(ParamDef::float("lean", 1.0).range(0.0, 3.0).doc("Scales how far packed copies lean about their base."))
+        .param(ParamDef::int("variants", 3).range(1.0, 8.0).doc("Packed trees share this many bent copies of each prototype, out of step with each other. More costs time each frame."))
+        .param(ParamDef::float("shutter", 1.0 / 48.0).range(0.0, 0.1).doc("Seconds over which velocities are measured: the renderer's shutter. 0 writes no velocities."))
+        .param(ParamDef::int("seed", 0).doc("Changes the pattern of gusts."))
+        .time_dependent()
+        .cook(|c| {
+            let channel = |name: &str| -> Result<wind::Keys, wurld_graph::CookError> {
+                wind::Keys::parse(c.str(name)).map_err(|e| format!("parameter `{name}`: {e}").into())
+            };
+            let field = wind::Wind {
+                speed: channel("speed")?,
+                direction: channel("direction")?,
+                gustiness: channel("gustiness")?,
+                turbulence: channel("turbulence")?,
+                gust_size: c.f32("gust_size"),
+                seed: c.seed("seed"),
+            };
+            let geo = c.geometry("geometry")?;
+            Ok(wind::apply(
+                &geo,
+                &field,
+                &wind::Blow {
+                    time: c.f32("time"),
+                    strength: c.f32("strength"),
+                    flutter: c.f32("flutter"),
+                    lean: c.f32("lean"),
+                    variants: c.usize("variants"),
+                    shutter: c.f32("shutter"),
+                },
+            )
+            .into())
+        }),
+    );
+    registry.add(
+        NodeDef::new(
+            "tree_grow",
+            "plant",
+            "Grows a tree year by year from a seed: buds compete for light, the leader dominates, shaded branches are shed and leave stubs, limbs thicken by the pipe model and sag. `age` gives every stage of one tree. Limbs are continuous meshes with collars, root flare and bark relief; leaves are instanced clusters. Carries the wind rig that `wind` bends.",
+        )
+        .param(ParamDef::choice("species", &species::NAMES).doc("The species preset: habit, bark and leaves."))
+        .param(ParamDef::float("age", 40.0).range(1.0, 250.0).doc("Age in years. The same seed at a greater age is the same tree, older."))
+        .param(ParamDef::float("height", 0.0).range(0.0, 80.0).doc("Height in metres the tree should have at this age. 0 lets the species decide."))
+        .param(ParamDef::float("vigor", 1.0).range(0.3, 2.0).doc("Scales the species' size: a poor or a rich site. Ignored when `height` is set."))
+        .param(ParamDef::float("crowding", 0.0).range(0.0, 1.0).doc("0 is a tree in the open with a wide low crown; 1 is hemmed in by neighbours, tall and bare below."))
+        .param(ParamDef::float("gnarl", 1.0).range(0.0, 3.0).doc("Scales how much limbs wander."))
+        .param(ParamDef::float("lean", 0.0).range(0.0, 0.6).doc("How far the trunk leans off vertical."))
+        .param(ParamDef::float("foliage", 1.0).range(0.0, 1.0).doc("Fraction of the leaves kept. 0 is a bare winter tree."))
+        .param(ParamDef::float("detail", 1.0).range(0.25, 3.0).doc("Fineness of the bark mesh at `lod` 0."))
+        .param(ParamDef::int("lod", 0).range(0.0, 3.0).doc("Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far (small twigs dropped, a third of the leaf clusters, enlarged), 3 distant (a few thousand polygons). All share one silhouette and colour."))
+        .param(prefix_param("tree"))
+        .param(ParamDef::int("seed", 0).doc("Changes the tree."))
+        .cook(|c| {
+            let species = species::Species::named(c.str("species"));
+            let age = c.f32("age").clamp(1.0, 400.0);
+            let natural = grow::height_at(&species, age, 1.0).max(0.05);
+            let vigor = if c.f32("height") > 0.0 {
+                (c.f32("height") / natural).clamp(0.05, 20.0)
+            } else {
+                c.f32("vigor")
+            };
+            let lod = c.usize("lod").min(3);
+            let (geo, _) = grow_tree(
+                &species,
+                &grow::GrowParams {
+                    age: age.round() as u16,
+                    seed: c.seed("seed"),
+                    crowding: c.f32("crowding"),
+                    vigor,
+                    gnarl: c.f32("gnarl"),
+                    lean: c.f32("lean"),
+                    budget: 500_000,
+                    yearly: 30_000,
+                },
+                &skin::SkinParams {
+                    lod,
+                    detail: c.f32("detail"),
+                    foliage: c.f32("foliage"),
+                    prefix: c.str("materials").to_owned(),
+                    seed: c.seed("seed"),
+                },
+            );
+            Ok(geo.into())
+        }),
+    );
+    registry.add(
+        NodeDef::new(
+            "ground_cover",
+            "plant",
+            "Covers ground with instanced clumps: mown turf, meadow grass with seed heads and wildflowers, rough, leaf litter with twigs, moss cushions, ferns, reeds, or a mixed forest floor. A few clumps are built at life size and copied over the wired surface (or a flat square), thinned in patches and by a mask. Clumps carry `flex`, so `wind` leans every copy with the gust passing over it.",
+        )
+        .optional_input("surface", ValueType::Geometry)
+        .param(ParamDef::choice("kind", &cover::KINDS).doc("What grows: `meadow`, `turf` (mown, 3 to 4 cm), `rough` (coarse tussocky grass), `wildflowers`, `litter` (fallen leaves and twigs), `moss`, `ferns`, `reeds`, or `forest_floor` (litter, moss, ferns and thin grass together)."))
+        .param(ParamDef::float("density", 1.0).range(0.0, 8.0).doc("Scales the number of clumps for each square metre. 1 closes the ground for the kind."))
+        .param(ParamDef::float("height", 0.0).range(0.0, 4.0).doc("Height of the cover in metres. 0 takes the kind's own: turf 0.035, meadow 0.42, ferns 0.55, reeds 1.2."))
+        .param(ParamDef::float("size", 10.0).range(0.1, 2000.0).doc("Side of the flat square covered when no surface is wired, in metres."))
+        .param(ParamDef::float("patchiness", 0.0).range(0.0, 1.0).doc("0 covers evenly; 1 leaves bare ground between patches."))
+        .param(ParamDef::float("patch_size", 3.0).range(0.05, 200.0).doc("Width of the patches in metres. Also the scale at which height and colour drift."))
+        .param(ParamDef::float("flowers", 0.06).range(0.0, 1.0).doc("Fraction of a meadow's clumps that are wildflowers."))
+        .param(ParamDef::color("tint", [1.0, 1.0, 1.0]).doc("Multiplies the colours: below 1 in red and green for a wetter, darker sward; warmer for late summer."))
+        .param(ParamDef::string("mask", "").doc("Name of a number attribute on the surface's points, 0 to 1, that thins the cover: 0 leaves the ground bare. Empty covers everything."))
+        .param(ParamDef::int("lod", 0).range(0.0, 3.0).doc("Level of detail: 0 close (every blade), 1 mid, 2 far and 3 distant, each with fewer, wider blades covering the same ground in the same colour."))
+        .param(ParamDef::int("limit", 400_000).range(0.0, 5_000_000.0).doc("Most clumps placed, however large the surface."))
+        .param(prefix_param("cover"))
+        .param(ParamDef::int("seed", 0).doc("Changes the clumps and where they stand."))
+        .cook(|c| {
+            let surface = c.opt::<Arc<Geometry>>("surface")?;
+            let geo = cover::ground_cover(
+                surface.as_deref(),
+                &cover::CoverParams {
+                    kind: c.str("kind").to_owned(),
+                    density: c.f32("density"),
+                    height: c.f32("height"),
+                    size: c.f32("size"),
+                    patchiness: c.f32("patchiness"),
+                    patch_size: c.f32("patch_size"),
+                    flowers: c.f32("flowers"),
+                    tint: c.vec3("tint"),
+                    color: Vec3::ONE,
+                    color2: Vec3::ONE,
+                    mask: c.str("mask").to_owned(),
+                    lod: c.usize("lod").min(3),
+                    limit: c.usize("limit"),
+                    seed: c.seed("seed"),
+                    prefix: c.str("materials").to_owned(),
+                },
+            )?;
+            Ok(geo.into())
+        }),
+    );
     registry.add(
         NodeDef::new(
             "tree",
@@ -483,6 +679,283 @@ mod tests {
         let flex = geo.points().get::<f32>("flex").expect("plants carry flex");
         flex.iter()
             .fold((f32::MAX, f32::MIN), |(lo, hi), &f| (lo.min(f), hi.max(f)))
+    }
+
+    fn grown(species: &str, age: u32, lod: u32, seed: u32) -> Arc<Geometry> {
+        one(&format!(
+            r#"{{ "type": "tree_grow", "params": {{ "species": "{species}", "age": {age}, "lod": {lod}, "seed": {seed} }} }}"#
+        ))
+    }
+
+    fn detail_i(geo: &Geometry, name: &str) -> i32 {
+        geo.attribs(wurld_core::AttribClass::Detail)
+            .get::<i32>(name)
+            .expect(name)[0]
+    }
+
+    fn detail_f(geo: &Geometry, name: &str) -> f32 {
+        geo.attribs(wurld_core::AttribClass::Detail)
+            .get::<f32>(name)
+            .expect(name)[0]
+    }
+
+    #[test]
+    fn tree_grow_ages_one_tree() {
+        let ages = [3, 8, 16].map(|age| grown("english-oak", age, 2, 4));
+        let heights = ages.clone().map(|g| detail_f(&g, "tree_height"));
+        let trunks = ages.clone().map(|g| detail_f(&g, "tree_trunk_radius"));
+        let nodes = ages.clone().map(|g| detail_i(&g, "tree_nodes"));
+        assert!(
+            heights[0] > 0.5 && heights[0] < heights[1] && heights[1] < heights[2],
+            "{heights:?}"
+        );
+        assert!(heights[2] > 5.0 && heights[2] < 14.0, "{heights:?}");
+        assert!(trunks[0] < trunks[1] && trunks[1] < trunks[2], "{trunks:?}");
+        assert!(trunks[2] > 0.05 && trunks[2] < 0.4, "{trunks:?}");
+        assert!(nodes[0] < nodes[1] && nodes[1] < nodes[2], "{nodes:?}");
+        // The crown spreads: an old tree is wider than a young one is tall.
+        assert!(ages[2].bounds().size().x > 2.0 * ages[0].bounds().size().x);
+        // Rooted just below the ground, leaves instanced and tinted.
+        let b = ages[2].bounds();
+        assert!(b.min.y < 0.0 && b.min.y > -1.0, "{b:?}");
+        assert!(ages[2].instances.len() > 200, "{}", ages[2].instances.len());
+        assert!(ages[2].instances.attribs.has("Cd") && ages[2].instances.attribs.has("wind_joint"));
+        assert!(ages[2].materials.keys().any(|k| k.starts_with("tree/bark-")));
+    }
+
+    #[test]
+    fn tree_grow_is_deterministic_and_seeded() {
+        let (a, b, c) = (
+            grown("silver-birch", 10, 1, 7),
+            grown("silver-birch", 10, 1, 7),
+            grown("silver-birch", 10, 1, 8),
+        );
+        assert_eq!(a.positions(), b.positions());
+        assert_eq!(a.instances.transforms(), b.instances.transforms());
+        assert_ne!(a.positions(), c.positions());
+    }
+
+    #[test]
+    fn tree_grow_levels_of_detail_share_a_silhouette() {
+        let lods = [0, 1, 2, 3].map(|lod| grown("english-oak", 14, lod, 2));
+        let triangles = lods
+            .clone()
+            .map(|g| detail_i(&g, "tree_wood_triangles") + detail_i(&g, "tree_leaf_triangles"));
+        assert!(
+            triangles.windows(2).all(|w| w[1] * 3 < w[0] * 2),
+            "each level well under the one before: {triangles:?}"
+        );
+        assert!(triangles[0] > 100 * triangles[3], "{triangles:?}");
+        let full = lods[0].bounds();
+        for (lod, geo) in lods.iter().enumerate() {
+            let b = geo.bounds();
+            let slack = 0.12 * full.size().max_element();
+            assert!(
+                (b.min - full.min).abs().max_element() < slack && (b.max - full.max).abs().max_element() < slack,
+                "lod {lod}: {b:?} against {full:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tree_grow_height_overrides_the_species() {
+        let tree =
+            one(r#"{ "type": "tree_grow", "params": { "species": "eucalyptus", "age": 12, "height": 6, "lod": 3 } }"#);
+        let top = tree.bounds().max.y;
+        assert!(top > 4.5 && top < 7.0, "{top}");
+    }
+
+    #[test]
+    fn every_species_grows_and_they_differ() {
+        let mut shapes = Vec::new();
+        for name in super::species::NAMES {
+            let tree = grown(name, 12, 3, 1);
+            let size = tree.bounds().size();
+            assert!(size.y > 0.5 && size.y < 30.0, "{name}: {size}");
+            assert!(!tree.instances.is_empty(), "{name} has leaves");
+            assert!(tree.num_prims() > 20, "{name}");
+            shapes.push((name, size.x / size.y));
+        }
+        let ratio = |n: &str| shapes.iter().find(|(name, _)| *name == n).unwrap().1;
+        assert!(
+            ratio("spruce") < ratio("english-oak"),
+            "a spruce is narrower than an oak: {shapes:?}"
+        );
+        assert!(ratio("silver-birch") < ratio("poinciana"), "{shapes:?}");
+    }
+
+    fn blown(tree: &str, time: f32, speed: &str) -> Arc<Geometry> {
+        cook_geometry(&format!(
+            r#"{{ "tree": {tree},
+                 "out": {{ "type": "wind", "inputs": {{ "geometry": "tree" }}, "params": {{ "time": {time}, "speed": "{speed}", "direction": "90" }} }} }}"#
+        ))
+    }
+
+    const YOUNG_OAK: &str =
+        r#"{ "type": "tree_grow", "params": { "species": "english-oak", "age": 12, "lod": 2, "seed": 2 } }"#;
+
+    #[test]
+    fn wind_bends_a_tree_downwind_and_is_still_in_calm() {
+        let rest = one(YOUNG_OAK);
+        assert!(rest.points().has("wind_joint") && rest.points().has("wind_data"));
+        assert!(detail_i(&rest, "wind_joints") > 10);
+        let calm = blown(YOUNG_OAK, 3.0, "0");
+        let gale = blown(YOUNG_OAK, 3.0, "16");
+        assert_eq!(calm.num_points(), rest.num_points());
+        let moved = |geo: &Geometry| -> (f32, f32) {
+            let mut sum = Vec3::ZERO;
+            let mut most = 0.0f32;
+            for (p, q) in geo.positions().iter().zip(rest.positions()) {
+                sum += *p - *q;
+                most = most.max(p.distance(*q));
+            }
+            (sum.x / geo.num_points() as f32, most)
+        };
+        let (_, calm_most) = moved(&calm);
+        assert!(calm_most < 0.01, "no wind, no movement: {calm_most}");
+        let (mean_x, most) = moved(&gale);
+        assert!(mean_x > 0.03, "bends towards +X, the way the wind blows: {mean_x}");
+        assert!(
+            most > 0.2 && most < 6.0,
+            "twigs move furthest, and stay attached: {most}"
+        );
+        // The foot of the trunk stays put.
+        let foot = rest
+            .positions()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.y < 0.05 && p.length() < 0.5)
+            .map(|(i, p)| p.distance(gale.positions()[i]))
+            .fold(0.0f32, f32::max);
+        assert!(foot < 0.02, "{foot}");
+        // Leaves ride their limbs.
+        assert_eq!(gale.instances.len(), rest.instances.len());
+        assert_ne!(gale.instances.transforms(), rest.instances.transforms());
+    }
+
+    #[test]
+    fn wind_velocities_match_the_motion() {
+        let shutter = 1.0 / 48.0;
+        let (a, b) = (
+            blown(YOUNG_OAK, 2.0, "0:4 4:18"),
+            blown(YOUNG_OAK, 2.0 + shutter, "0:4 4:18"),
+        );
+        let v = a.points().get::<Vec3>("v").expect("points carry v");
+        let mut worst = 0.0f32;
+        let mut fastest = 0.0f32;
+        for (i, velocity) in v.iter().enumerate() {
+            let predicted = a.positions()[i] + *velocity * shutter;
+            worst = worst.max(predicted.distance(b.positions()[i]));
+            fastest = fastest.max(velocity.length());
+        }
+        assert!(fastest > 0.05 && fastest < 40.0, "{fastest} m/s");
+        assert!(worst < 0.004, "P + v * shutter lands on the next pose: {worst}");
+        assert!(a.instances.attribs.has("v") && a.instances.attribs.has("w"));
+        // Any frame is evaluated directly: the same time gives the same pose.
+        let again = blown(YOUNG_OAK, 2.0, "0:4 4:18");
+        assert_eq!(a.positions(), again.positions());
+    }
+
+    #[test]
+    fn wind_rejects_bad_keys() {
+        let message = crate::testing::cook_error(
+            r#"{ "tree": { "type": "grass_tuft" },
+                 "out": { "type": "wind", "inputs": { "geometry": "tree" }, "params": { "speed": "fast" } } }"#,
+        );
+        assert!(message.contains("speed"), "{message}");
+    }
+
+    fn cover(params: &str) -> Arc<Geometry> {
+        one(&format!(r#"{{ "type": "ground_cover", "params": {{ {params} }} }}"#))
+    }
+
+    #[test]
+    fn ground_cover_scatters_instanced_clumps() {
+        let meadow = cover(r#""kind": "meadow", "size": 8, "seed": 2"#);
+        assert_eq!(meadow.num_prims(), 0, "nothing but instances");
+        let count = meadow.instances.len();
+        assert!(count > 400 && count < 700, "about nine clumps a square metre: {count}");
+        assert!(meadow.instances.prototypes().len() >= 5, "grass and flowers");
+        let b = meadow.bounds();
+        assert!(b.max.y > 0.3 && b.max.y < 0.9, "knee high, not oversized: {b:?}");
+        assert!(b.min.x > -5.0 && b.max.x < 5.0 && b.min.y > -0.01, "{b:?}");
+        let again = cover(r#""kind": "meadow", "size": 8, "seed": 2"#);
+        assert_eq!(meadow.instances.transforms(), again.instances.transforms());
+        let dense = cover(r#""kind": "meadow", "size": 8, "seed": 2, "density": 2"#);
+        assert!(dense.instances.len() > count * 3 / 2);
+        let patchy = cover(r#""kind": "meadow", "size": 8, "seed": 2, "patchiness": 1"#);
+        assert!(patchy.instances.len() < count * 4 / 5 && patchy.instances.len() > count / 10);
+        for prototype in meadow.instances.prototypes() {
+            let (lo, hi) = flex_range(prototype);
+            assert!(lo < 0.05 && hi > 0.8, "clumps bend from the root: {lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn ground_cover_kinds_have_their_own_heights() {
+        let top = |kind: &str| cover(&format!(r#""kind": "{kind}", "size": 4"#)).bounds().max.y;
+        let (turf, litter, ferns, reeds) = (top("turf"), top("litter"), top("ferns"), top("reeds"));
+        assert!(turf > 0.02 && turf < 0.07, "mown: {turf}");
+        assert!(litter < 0.15, "{litter}");
+        assert!(ferns > 0.2 && ferns < 0.9, "{ferns}");
+        assert!(
+            reeds > 1.0 && reeds < 2.4,
+            "reeds reach a person's shoulder, not the eaves: {reeds}"
+        );
+        for kind in super::cover::KINDS {
+            let near = cover(&format!(r#""kind": "{kind}", "size": 3"#));
+            let far = cover(&format!(r#""kind": "{kind}", "size": 3, "lod": 3"#));
+            let triangles = |g: &Geometry| g.instances.prototypes().iter().map(|p| p.num_prims()).sum::<usize>();
+            assert!(!near.instances.is_empty(), "{kind}");
+            assert!(
+                triangles(&far) * 2 < triangles(&near),
+                "{kind}: {} against {}",
+                triangles(&far),
+                triangles(&near)
+            );
+        }
+    }
+
+    #[test]
+    fn ground_cover_follows_a_surface_and_its_mask() {
+        let graph = |mask: &str| {
+            format!(
+                r#"{{ "hill": {{ "type": "grid", "params": {{ "size": [6, 0, 6], "columns": 6, "rows": 6 }} }},
+                     "lifted": {{ "type": "transform", "inputs": {{ "in": "hill" }}, "params": {{ "translate": [0, 5, 0] }} }},
+                     "out": {{ "type": "ground_cover", "inputs": {{ "surface": "lifted" }}, "params": {{ "kind": "turf", "mask": "{mask}" }} }} }}"#
+            )
+        };
+        let turf = cook_geometry(&graph(""));
+        let b = turf.bounds();
+        assert!(b.min.y > 4.9 && b.max.y < 5.2, "{b:?}");
+        assert!(turf.instances.len() > 1000);
+        let message = crate::testing::cook_error(&graph("nothing"));
+        assert!(message.contains("nothing"), "{message}");
+    }
+
+    #[test]
+    fn wind_leans_ground_cover_with_velocities() {
+        let graph = |speed: &str| {
+            format!(
+                r#"{{ "grass": {{ "type": "ground_cover", "params": {{ "kind": "meadow", "size": 3 }} }},
+                     "out": {{ "type": "wind", "inputs": {{ "geometry": "grass" }}, "params": {{ "time": 1.5, "speed": "{speed}" }} }} }}"#
+            )
+        };
+        let (calm, windy) = (cook_geometry(&graph("0")), cook_geometry(&graph("9")));
+        assert_eq!(calm.instances.len(), windy.instances.len());
+        assert_ne!(calm.instances.transforms(), windy.instances.transforms());
+        let w = windy.instances.attribs.get::<Vec3>("w").expect("instances carry w");
+        assert!(w.iter().any(|w| w.length() > 0.01), "the clumps are rocking");
+        assert!(windy.instances.attribs.has("v"));
+        // Clumps lean downwind (towards +X at a bearing of 90) about their roots.
+        let lean: f32 = windy
+            .instances
+            .transforms()
+            .iter()
+            .map(|m| m.transform_vector3(Vec3::Y).x)
+            .sum::<f32>()
+            / windy.instances.len() as f32;
+        assert!(lean > 0.02, "{lean}");
     }
 
     #[test]

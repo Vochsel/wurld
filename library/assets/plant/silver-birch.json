@@ -1,0 +1,94 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/silver-birch",
+    "name": "Silver birch",
+    "category": "plant",
+    "tags": [
+      "tree",
+      "birch",
+      "broadleaf",
+      "deciduous",
+      "temperate"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: grown year by year by `tree_grow` from the `silver-birch` species preset.",
+    "description": "A silver birch: a slim white trunk with black fissures at the foot, fine ascending branches that droop at the tips, and small toothed leaves.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          22.7,
+          7.7,
+          30.7
+        ],
+        "target": [
+          0,
+          9.6,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -5.27,
+        -0.19,
+        -5.62
+      ],
+      "max": [
+        5.58,
+        19.13,
+        5.73
+      ]
+    }
+  },
+  "params": [
+    {
+      "name": "age",
+      "type": "float",
+      "default": 30,
+      "min": 1,
+      "max": 250,
+      "doc": "Age in years. The same seed at a greater age is the same tree, older."
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 30,
+      "doc": "Height in metres at this age. 0 lets the species and age decide."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes the tree."
+    },
+    {
+      "name": "lod",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "doc": "Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far, 3 distant (a few thousand polygons)."
+    }
+  ],
+  "nodes": {
+    "out": {
+      "type": "tree_grow",
+      "params": {
+        "species": "silver-birch",
+        "age": "=ch(\"../age\")",
+        "height": "=ch(\"../height\")",
+        "seed": "=ch(\"../seed\")",
+        "lod": "=ch(\"../lod\")",
+        "materials": "plant/silver-birch"
+      }
+    }
+  },
+  "output": "out"
+}

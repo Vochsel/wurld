@@ -1,0 +1,78 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "prop/beer-taps",
+    "name": "Beer taps",
+    "category": "prop",
+    "tags": [
+      "taps",
+      "beer",
+      "font",
+      "bar",
+      "brass"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A brass T-bar beer font with a row of taps and badges, on a drip tray. The taps pour towards +Z.",
+    "bounds": {
+      "min": [
+        -0.28,
+        -0.01,
+        -0.04
+      ],
+      "max": [
+        0.28,
+        0.48,
+        0.16
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          0.65,
+          0.57,
+          0.82
+        ],
+        "target": [
+          0.0,
+          0.23,
+          0.06
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "taps",
+      "type": "int",
+      "default": 4,
+      "doc": "Number of taps.",
+      "min": 1,
+      "max": 12
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "beer_taps",
+        "materials": "fitting/beer_taps",
+        "count": "=ch(\"../taps\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

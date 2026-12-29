@@ -85,6 +85,18 @@ pub fn pack_pattern(pattern: &Pattern) -> ([u32; 4], [f32; 4]) {
             // The duty rides in an integer slot as its bits.
             ([6, duty.to_bits(), 0, 0], [d.x, d.y, d.z, width])
         }
+        Pattern::Tiles {
+            plane,
+            size,
+            gap,
+            bond,
+            variation,
+            seed,
+        } => (
+            // The plane rides in the low bits beside the variation's bits; the seed keeps its usual slot.
+            [7, variation.clamp(0.0, 1.0).to_bits(), seed, plane as u32],
+            [size.x.max(1e-4), size.y.max(1e-4), gap, bond],
+        ),
     }
 }
 

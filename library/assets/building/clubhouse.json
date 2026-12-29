@@ -1,0 +1,197 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/clubhouse",
+    "name": "Golf clubhouse",
+    "category": "building",
+    "tags": ["clubhouse", "pavilion", "golf", "glass", "verandah", "legacy port"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "After legacy/worlds/teven/club.js and verandah.js: the plan (24.8 m by 11.2 m), the flat roof, the glazed front on a stone plinth and the open verandah at one end. Rebuilt from boxes, not ported line by line.",
+    "description": "A low glass pavilion under a flat roof on a rubble-stone plinth: a bar and a pro shop behind full-height glazing, an open verandah with tables at the left end, and steps down from both ends. The floor is y = 0 and the front faces +Z; the plinth reaches 3 m below the floor, so it can stand on a slope that falls away in front.",
+    "preview": {"camera": {"name": "preview", "position": [17, 5, 24], "target": [0, 0.8, 0], "fov": 38}},
+    "bounds": {"min": [-15.6, -3.1, -6.3], "max": [15.6, 3.5, 7.5]}
+  },
+  "params": [
+  ],
+  "nodes": {
+    "all": {
+      "type": "merge",
+      "inputs": {
+        "in": ["slab", "roof", "walls", "timber", "stock_paint", "joinery", "glass", "frames", "plinth_front", "plinth_r", "plinth_l", "steps_l", "steps_r", "setting_1", "setting_2", "barrel_1", "pot_1", "pot_2"]
+      }
+    },
+    "back_box": {"type": "box", "params": {"size": [24.8, 3.06, 0.25], "centre": [0, 1.53, -5.4799999999999995]}},
+    "bar": {"type": "box", "params": {"size": [6.4, 1.08, 0.7], "centre": [-7.2, 0.54, -2.6]}},
+    "barrel": {"type": "asset:prop/barrel"},
+    "barrel_1": {"type": "transform", "inputs": {"in": "barrel"}, "params": {"translate": [-8.0, 0, 4.3]}},
+    "chair": {"type": "asset:furniture/chair"},
+    "chair_a": {"type": "transform", "inputs": {"in": "chair"}, "params": {"translate": [0, 0, -0.75]}},
+    "chair_b": {"type": "transform", "inputs": {"in": "chair"}, "params": {"rotate": [0, 180, 0], "translate": [0, 0, 0.75]}},
+    "chair_c": {"type": "transform", "inputs": {"in": "chair"}, "params": {"rotate": [0, 90, 0], "translate": [-0.75, 0, 0]}},
+    "counter": {"type": "box", "params": {"size": [3.2, 0.95, 0.9], "centre": [4.6, 0.475, -1.2]}},
+    "end_l": {"type": "box", "params": {"size": [0.25, 3.06, 6.0], "centre": [-12.280000000000001, 1.53, -2.5999999999999996]}},
+    "end_r": {"type": "box", "params": {"size": [0.25, 3.06, 10.799999999999999], "centre": [12.280000000000001, 1.53, -0.2]}},
+    "flight": {
+      "type": "stairs",
+      "params": {
+        "steps": 8,
+        "width": 2.4,
+        "rise": 0.17,
+        "going": 0.3,
+        "rails": "both",
+        "finish": "concrete",
+        "color": [0.6, 0.59, 0.56],
+        "materials": "building/clubhouse/steps"
+      }
+    },
+    "frame_parts": {"type": "merge", "inputs": {"in": ["mullions_front", "mullions_recess", "head_front", "head_recess", "posts"]}},
+    "frames": {
+      "type": "surface",
+      "inputs": {"in": "frame_parts"},
+      "params": {"name": "building/clubhouse/frame", "base_color": [0.035, 0.035, 0.04], "roughness": 0.4, "metallic": 0.6}
+    },
+    "glass": {
+      "type": "surface",
+      "inputs": {"in": "glass_parts"},
+      "params": {"name": "building/clubhouse/glass", "base_color": [0.92, 0.96, 0.95], "roughness": 0.0, "transmission": 1.0, "ior": 1.5}
+    },
+    "glass_front": {"type": "box", "params": {"size": [16.7, 2.9, 0.016], "centre": [3.85, 1.5, 5.25]}},
+    "glass_parts": {"type": "merge", "inputs": {"in": ["glass_front", "glass_return", "glass_recess"]}},
+    "glass_recess": {"type": "box", "params": {"size": [7.9, 2.9, 0.016], "centre": [-8.45, 1.5, 0.4]}},
+    "glass_return": {"type": "box", "params": {"size": [0.016, 2.9, 4.85], "centre": [-4.5, 1.5, 2.825]}},
+    "head_front": {"type": "box", "params": {"size": [16.9, 0.14, 0.12], "centre": [3.95, 2.98, 5.25]}},
+    "head_recess": {"type": "box", "params": {"size": [7.9, 0.14, 0.12], "centre": [-8.45, 2.98, 0.4]}},
+    "joinery": {
+      "type": "surface",
+      "inputs": {"in": "joinery_parts"},
+      "params": {
+        "name": "building/clubhouse/joinery",
+        "base_color": [0.36, 0.19, 0.08],
+        "roughness": 0.45,
+        "pattern": "boards",
+        "pattern_scale": 0.14,
+        "pattern_color": [0.26, 0.13, 0.05],
+        "pattern_direction": [1, 0, 0]
+      }
+    },
+    "joinery_parts": {"type": "merge", "inputs": {"in": ["shelves_row", "bar", "counter", "partition"]}},
+    "mullion": {"type": "box", "params": {"size": [0.07, 3.02, 0.11], "centre": [-4.5, 1.51, 5.25]}},
+    "mullion_r": {"type": "box", "params": {"size": [0.07, 3.02, 0.11], "centre": [-12.1, 1.51, 0.4]}},
+    "mullions_front": {"type": "array", "inputs": {"in": "mullion"}, "params": {"count": 12, "translate": [1.5272727272727271, 0, 0]}},
+    "mullions_recess": {"type": "array", "inputs": {"in": "mullion_r"}, "params": {"count": 6, "translate": [1.52, 0, 0]}},
+    "out": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 40}},
+    "partition": {"type": "box", "params": {"size": [0.16, 3.0, 4.2], "centre": [-0.6, 1.5, -3.3]}},
+    "plinth_front": {"type": "transform", "inputs": {"in": "plinth_front_wall"}, "params": {"translate": [0, -3.06, 5.55]}},
+    "plinth_front_wall": {
+      "type": "masonry",
+      "params": {
+        "length": 25.6,
+        "height": 2.9,
+        "thickness": 0.5,
+        "course": 0.32,
+        "stone_length": 0.6,
+        "roughness": 0.85,
+        "coping": false,
+        "color": [0.5, 0.46, 0.4],
+        "seed": 4,
+        "materials": "building/clubhouse/stone"
+      }
+    },
+    "plinth_l": {"type": "transform", "inputs": {"in": "plinth_side_wall"}, "params": {"rotate": [0, 90, 0], "translate": [-12.55, -3.06, 0]}},
+    "plinth_r": {"type": "transform", "inputs": {"in": "plinth_side_wall"}, "params": {"rotate": [0, 90, 0], "translate": [12.55, -3.06, 0]}},
+    "plinth_side_wall": {
+      "type": "masonry",
+      "params": {
+        "length": 11.2,
+        "height": 2.9,
+        "thickness": 0.5,
+        "course": 0.32,
+        "stone_length": 0.6,
+        "roughness": 0.85,
+        "coping": false,
+        "color": [0.5, 0.46, 0.4],
+        "seed": 5,
+        "materials": "building/clubhouse/stone"
+      }
+    },
+    "post": {"type": "box", "params": {"size": [0.1, 3.06, 0.1], "centre": [-12.5, 1.53, 5.5]}},
+    "posts": {"type": "array", "inputs": {"in": "post"}, "params": {"count": 9, "translate": [3.125, 0, 0]}},
+    "pot": {"type": "asset:prop/potted-plant", "params": {"size": 0.8, "seed": 2}},
+    "pot_1": {"type": "transform", "inputs": {"in": "pot"}, "params": {"translate": [-11.6, 0, 1.2]}},
+    "pot_2": {"type": "transform", "inputs": {"in": "pot"}, "params": {"translate": [-5.2, 0, 1.1]}},
+    "roof": {
+      "type": "surface",
+      "inputs": {"in": "roof_parts"},
+      "params": {
+        "name": "building/clubhouse/roof",
+        "base_color": [0.72, 0.73, 0.72],
+        "roughness": 0.45,
+        "metallic": 0.2,
+        "pattern": "boards",
+        "pattern_scale": 0.76,
+        "pattern_color": [0.6, 0.61, 0.61],
+        "pattern_direction": [1, 0, 0]
+      }
+    },
+    "roof_box": {"type": "box", "params": {"size": [28.400000000000002, 0.3, 13.799999999999999], "centre": [0, 3.21, 0.5]}},
+    "roof_cap": {"type": "box", "params": {"size": [27.8, 0.1, 13.2], "centre": [0, 3.41, 0.5]}},
+    "roof_parts": {"type": "merge", "inputs": {"in": ["roof_box", "roof_cap"]}},
+    "setting": {"type": "merge", "inputs": {"in": ["table", "chair_a", "chair_b", "chair_c"]}},
+    "setting_1": {"type": "transform", "inputs": {"in": "setting"}, "params": {"translate": [-9.6, 0, 2.6]}},
+    "setting_2": {"type": "transform", "inputs": {"in": "setting"}, "params": {"rotate": [0, 35, 0], "translate": [-6.6, 0, 3.4]}},
+    "shelf": {"type": "box", "params": {"size": [23.8, 0.035, 0.32], "centre": [0, 1.0, -5.119999999999999]}},
+    "shelf_wall": {"type": "box", "params": {"size": [24.2, 2.5, 0.06], "centre": [0, 1.45, -5.3]}},
+    "shelves_row": {"type": "array", "inputs": {"in": "shelf"}, "params": {"count": 4, "translate": [0, 0.45, 0]}},
+    "slab": {
+      "type": "surface",
+      "inputs": {"in": "slab_box"},
+      "params": {
+        "name": "building/clubhouse/floor",
+        "base_color": [0.62, 0.6, 0.56],
+        "roughness": 0.7,
+        "pattern": "noise",
+        "pattern_scale": 0.4,
+        "pattern_color": [0.52, 0.5, 0.47]
+      }
+    },
+    "slab_box": {"type": "box", "params": {"size": [25.6, 0.16, 11.6], "centre": [0, -0.08, 0]}},
+    "steps_l": {"type": "transform", "inputs": {"in": "flight"}, "params": {"rotate": [0, -90, 0], "translate": [-15.200000000000001, -1.36, 4.1]}},
+    "steps_r": {"type": "transform", "inputs": {"in": "flight"}, "params": {"rotate": [0, 90, 0], "translate": [15.200000000000001, -1.36, 4.1]}},
+    "stock": {"type": "box", "params": {"size": [0.5, 0.22, 0.2], "centre": [-11.4, 1.13, -5.119999999999999]}},
+    "stock_paint": {
+      "type": "surface",
+      "inputs": {"in": "stock_rows"},
+      "params": {
+        "name": "building/clubhouse/stock",
+        "base_color": [0.75, 0.72, 0.62],
+        "roughness": 0.6,
+        "pattern": "checker",
+        "pattern_scale": 0.26,
+        "pattern_color": [0.25, 0.4, 0.33]
+      }
+    },
+    "stock_row": {"type": "array", "inputs": {"in": "stock"}, "params": {"count": 30, "translate": [0.79, 0, 0]}},
+    "stock_rows": {"type": "array", "inputs": {"in": "stock_row"}, "params": {"count": 4, "translate": [0.13, 0.45, 0]}},
+    "table": {"type": "asset:furniture/table", "params": {"length": 0.9, "width": 0.9, "height": 0.74}},
+    "timber": {
+      "type": "surface",
+      "inputs": {"in": "shelf_wall"},
+      "params": {
+        "name": "building/clubhouse/timber",
+        "base_color": [0.5, 0.27, 0.11],
+        "roughness": 0.5,
+        "pattern": "boards",
+        "pattern_scale": 0.22,
+        "pattern_color": [0.33, 0.16, 0.06],
+        "pattern_direction": [0, 1, 0],
+        "emission": [0.5, 0.27, 0.11],
+        "emission_strength": 0.25
+      }
+    },
+    "wall_parts": {"type": "merge", "inputs": {"in": ["back_box", "end_r", "end_l"]}},
+    "walls": {"type": "surface", "inputs": {"in": "wall_parts"}, "params": {"name": "building/clubhouse/wall", "base_color": [0.58, 0.5, 0.42], "roughness": 0.8}}
+  },
+  "output": "out"
+}

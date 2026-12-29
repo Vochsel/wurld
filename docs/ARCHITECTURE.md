@@ -16,6 +16,7 @@ This document is the contract between the crates. If the code and this document 
 | `wurld-render` | CPU path tracer, denoiser, grading and titles | Works; see "Rendering and compositing" | core |
 | `wurld-gpu` | wgpu realtime renderer: native (headless) and browser (WebGPU, WebGL2) | Works and tested; see "Realtime and studio" | core, wgpu |
 | `wurld-io` | glTF, OBJ, PNG, EXR, legacy surveys | All work, written here with no codec dependencies; GLB has no skins or animation | core |
+| `wurld-pipeline` | Productions: the stage graph of a film with caching, shot templates, continuity, QC, procedural sound | Works and tested; see "Pipeline" | core, graph, nodes, anim, render, io |
 | `wurld-cli` | The `wurld` binary, and the library behind it (`wurld_cli`) | `new`, `cook`, `check`, `nodes`, `assets`, `export` (GLB, OBJ), `render`, `film` and `thumbs` work | all but gpu, web |
 | `wurld-web` | wasm-bindgen API: sessions, viewports, stories, export | Works and tested; see "Realtime and studio" | all but cli |
 
@@ -75,11 +76,22 @@ Use these names and types. A consumer may rely on them; anything else is yours t
 | `id` | i32 | point, instance | Stable identity. Randomness is keyed on it, so it survives reordering. |
 | `variant` | i32 | point, instance | Which prototype a copy uses. |
 | `material` | string | prim | Name in `geometry.materials`. Empty is the default material. |
-| `v` | vec3 | point, instance | Velocity in metres per second. |
+| `v` | vec3 | point, instance | Velocity in metres per second. On points it is in the geometry's own space; on an instance it is in the space the instance is placed in (its parent's). See "Motion" below. |
+| `w` | vec3 | instance | Angular velocity in radians per second: the axis is the vector's direction (right-handed), in the parent's space, and the pivot is the instance's origin (the translation of its transform). |
 | `age`, `life` | f32 | point | Seconds a particle has lived, and will live. |
 | `width` | f32 | point | Width of a ribbon or path at a curve point, in metres. |
 | `bone_index`, `bone_weight` | vec4 | point | Skinning: four joint indices (whole numbers) and weights. |
 | `group:<name>` | i32 | any | Group membership, 0 or 1. |
+
+### Motion
+
+Anything that moves says so with velocities, and the renderers turn them into true 3D motion blur (and the `motion` image). There are no second transforms or second point lists: a node that knows where something is at `$T` writes how fast it is moving at `$T`.
+
+- **Deforming geometry**: point attribute `v` (vec3, metres per second, object space). A vertex is at `P + v * t` during the shutter, `t` seconds after the frame time. Use it for skinned characters, cloth, water, and a branch bending in wind.
+- **Moving instances**: instance attributes `v` (vec3, metres per second) and `w` (vec3, radians per second), both in the parent's space. During the shutter the instance's transform `M` becomes `translate(v * t) * rotate_about(origin of M, axis w, angle |w| * t) * M`. Either may be absent. A leaf that flutters has `w`; a car has `v`; a thrown club has both.
+- **Nesting composes.** Each level's `v` and `w` are in its parent's space, so leaves on a twig on a branch on a tree each carry only their own motion relative to what they hang from, and the renderer adds them up down the instance tree, per ray, at that ray's time. A prototype shared by many instances may itself contain moving instances and deforming points.
+- **Shutter.** The shutter opens at the frame time and stays open `shutter` seconds (`RenderSettings::shutter`; a 180 degree shutter at 24 fps is 1/48 s). Velocities are taken as constant over it, so keep `|w| * shutter` under about a radian.
+- Static things cost nothing: without `v` and `w`, or with the shutter at 0, no motion data is built.
 
 When geometries are merged and one side lacks an attribute, the missing values are filled with zero, except for the fill values above.
 
@@ -264,10 +276,63 @@ Rules learned building the first forty assets (`library/assets/{plant,building,s
 - **`surface` is `material` plus `material_assign`** in one node, with an optional `group`. Most assets need nothing else.
 - **Flat or smooth shading is decided by shared points.** A mesh without the vertex attribute `N` shades smooth across faces that share points. Primitives such as `box` share points, so end a hard-surface asset with `normals` (crease 40 is a good default); it keeps round parts round and makes corners hard. The building and plant nodes already shade correctly. Run `fuse` before `bevel`, `subdivide` or `smooth` on parts whose faces do not share points.
 - **Parts by group.** Generator nodes put each part in a primitive group (`wall`, `frame`, `glass`, `door`, `roof`, `voussoir`, `road`, ...) so `blast`, `surface` and `extrude` can pick them out. `group` with `where` code selects faces by position and normal: the car's roof and pillars are faces of its cabin picked this way.
-- **Plants carry `flex`**, a point attribute from 0 at the anchored base to 1 at leaf tips, and instance their sprays and fronds, so a large tree stores about 20k triangles while drawing over a million. Every plant asset promotes `lod` (0 full, 1 about half, 2 a distant stand-in); use it for anything scattered beyond the foreground. Leaves a little over life size read better than true size.
+- **Plants carry `flex`**, a point attribute from 0 at the anchored base to 1 at leaf tips, and instance their leaves, sprays and fronds, so a large tree stores far fewer triangles than it draws. Every plant asset promotes `lod`; use 2 or 3 for anything scattered beyond the foreground (the grown trees go to 3, a few thousand polygons; palms and herbs stop at 2). Grown trees cost a growth simulation per distinct `seed`, `age` and `height`, whatever the `lod`, so scatter a handful of variants, not one per tree. See "Plants and wind".
 - **Glass in buildings is an opaque dark gloss**, not transmission: there is no interior behind it, and it renders fast and without noise.
 - **Curved inputs.** `fence` and `railing` follow a wired polyline, with posts at its corners and at even spacing between them. An asset can pass this through with an `input` node whose `default` is a straight `line`, as `structure/timber-fence` does.
 - **Look at it.** `wurld thumbs <filter> -o /tmp/thumbs` renders each asset in the studio in a few seconds. An asset is done when a stranger can name it from the thumbnail.
+
+## Plants and wind
+
+Everything here lives in `crates/wurld-nodes/src/plant/` and `library/assets/plant/`.
+
+### Grown trees (`tree_grow`)
+
+`tree_grow` simulates a tree year by year (`grow.rs`, after Palubicki et al. 2009): buds measure light in a voxel shade grid that every leafy shoot darkens beneath itself; vigour flows from the roots towards the best-lit buds with apical dominance; shoots bend to gravity and open sky; shaded or unprofitable branches are shed and may leave dead stubs; wood thickens each year by the pipe model and never thins; limbs sag under their load. The same `seed` at a greater `age` is the same tree, older, so `age` 5, 15, 40 and 120 are four stages of one individual.
+
+| Parameter | Meaning |
+|---|---|
+| `species` | A preset from `species.rs`: `english-oak`, `silver-birch`, `plane`, `scots-pine`, `spruce`, `eucalyptus`, `camphor`, `fig`, `poinciana`, `willow`, `rainforest-tree`, `shrub`, `sapling` |
+| `age` | Years. Cost grows with the number of shoots: a 40-year broadleaf is 100k to 300k internodes |
+| `height` | Metres at this age; 0 lets the species decide. Assets promote it so places keep choosing sizes |
+| `vigor`, `crowding`, `gnarl`, `lean` | Site quality; neighbours on all sides (tall, bare below); how much limbs wander; trunk lean |
+| `foliage` | Fraction of the leaves kept; 0 is a winter tree |
+| `lod` | 0 hero (bark relief, every twig, every leaf), 1 mid, 2 far (small twigs dropped, about a third of the leaf clusters, enlarged), 3 distant (a few thousand polygons). All four share one skeleton, silhouette and colour |
+| `detail` | Fineness of the bark mesh at `lod` 0 |
+
+A species is data: growth curve (`max_height`, `rate`, `shape`), internode length, apical dominance on trunk and branches and the age it declines, branch angle, whorls, tropisms, weeping, shedding thresholds, clear bole, pipe exponent, flare and buttress, stiffness, a `LeafSpec` (outline, size, petiole, leaves per node, droop, curl, years held, sun and shade colours) and a `BarkSpec` (fissured, plated, scaly, papery, patchy, smooth or ridged; two colours, depth, scale, and the radius at which bark matures). To add a species, add a name to `NAMES` and an arm to `Species::named` that overrides the oak.
+
+The mesh (`skin.rs`): one continuous tube per limb, built in parallel in a fixed order; a child starts narrow inside its parent and swells into a collar; the trunk runs into the ground through a lobed root flare (fins for a buttress) with surface roots; bark is displaced geometry where the mesh is fine enough and colour from point `Cd` everywhere (`bark.rs`). Leaves are instanced clusters, a few prototypes per tree, one per leafy internode, tinted and sized by the light they grew in (`leaves.rs`: lobed, ovate, toothed, palmate, lance, sickle, glossy, feather, needle, bristle). Detail attributes report what was made: `tree_species`, `tree_nodes`, `tree_wood_triangles`, `tree_leaf_triangles`, `tree_leaf_clusters`, `tree_height`, `tree_trunk_radius`.
+
+The older `tree` node (a crown outline filled with branches) still works and is cheap; `plant/bangalow-palm`, `plant/fan-palm`, `plant/fern` and the small herbs use `palm`, `frond`, `grass_tuft`, `reed` and `flower` as before. The tree assets (`plant/gum`, `camphor`, `fig`, `rainforest-tree`, `poinciana`, `pine`, `shrub`, and the new `english-oak`, `silver-birch`, `plane`, `scots-pine`, `spruce`, `eucalyptus`, `willow`) all use `tree_grow` and promote `age`, `height`, `seed` and `lod`.
+
+### The wind rig
+
+`tree_grow` writes a rig that `wind` reads. It is stored in the geometry so it survives caching and files:
+
+| Name | Class | Meaning |
+|---|---|---|
+| `wind_joint` | point (i32) | The joint a mesh point rides. On a joint's own two points, its parent joint (-1 for the trunk) |
+| `flex` | point | Where along its joint a point sits, 0 at the pivot to 1 at the tip. On a joint's base point, where it attaches along its parent |
+| `wind_data` | point (vec3) | On joint points: natural frequency in Hz, compliance (radians per unit of wind load), phase |
+| `wind_first`, `wind_joints` | detail (i32) | Index of the first joint point, and the number of joints. Each joint is two loose points, pivot then tip, after the mesh points |
+| `wind_joint`, `flex` | instance | The joint and position a leaf cluster rides |
+
+Joint indices are absolute point numbers, so apply `wind` to a tree before merging it with other geometry, or pack it (instances keep their own numbering).
+
+### Wind (`wind`)
+
+`wind` is a function of time: any frame is evaluated directly, with no simulation state, so shots can be rendered out of order and in parallel. `speed` (m/s), `direction` (compass bearing the wind blows towards; 90 is +X), `gustiness` and `turbulence` are each a number or keys written `seconds:value` (`"0:3 5:16"`), which is how a story or place keys a storm: wire or set those strings per shot. A gust field travels downwind at the mean speed (`gust_size` metres between gusts), so a wave of bending crosses a meadow or a forest.
+
+- **Rigged trees** bend joint by joint down the hierarchy: trunk, limb, branch, twig. Each joint is a cantilever with its own natural frequency (`400 * sqrt(stiffness) * r / L^2`, clamped to 0.22 to 9 Hz), compliance from its slenderness, phase, and a lag in the wind it feels; deflection saturates rather than folding. Leaf clusters ride their joint and flutter.
+- **Loose plants** (anything with point `flex` and no rig) bend by `flex`.
+- **Packed copies** lean about their own base with the gust passing over them. Copies of a rigged tree share `variants` bent versions of each prototype (per direction bin), out of step with each other, so a forest costs a handful of tree bends per frame.
+- **Velocities**: with `shutter` above 0 (default 1/48 s) the node writes point `v`, and instance `v` and `w`, by differencing the pose one shutter later, so `P + v * shutter` is exactly the next pose. Render with `--shutter` for motion blur; see "Motion".
+
+`sway` in `wurld-anim` is the older, simpler node (one sine per point by `flex`); it still works on anything with `flex`, including grown trees, but knows nothing of the rig.
+
+### Ground cover (`ground_cover`)
+
+Builds a few life-size clumps of a `kind` and instances them over the wired `surface` (or a flat square of `size`): `turf` (mown, 3.5 cm, 42 clumps per square metre), `meadow` (0.42 m grass with seed heads; `flowers` is the fraction of wildflower clumps), `rough`, `wildflowers`, `litter` (fallen leaves and twigs), `moss`, `ferns`, `reeds` (1.2 m) and `forest_floor` (a mix). `density` scales the count, `patchiness` and `patch_size` leave bare ground between patches, `mask` names a 0 to 1 point attribute on the surface that thins the cover (paint fairways, paths, shade), `tint` multiplies the colours, `lod` 0 to 3 swaps to fewer, wider blades, and `limit` caps the count. Slopes steeper than about 60 degrees stay bare. Clumps carry `flex`, so wiring the result through `wind` leans every copy with the passing gust and writes `v` and `w`. A hectare of meadow is about 90 000 placements of a dozen prototypes.
 
 ## Writing a place
 
@@ -294,13 +359,15 @@ The land nodes live in `wurld-nodes` under `terrain/`, `curve/`, `scatter/`, `wa
 
 **Shapes on the ground.** Curves and outlines are ordinary geometry: polylines and polygons whose x and z matter and whose y is ignored unless a parameter says otherwise. `curve` takes a literal (`"0 0, 10 0, 10 5"`, shapes separated by `;`, pasted JSON lists also work). A number attribute `width` on a curve's points or primitives is its half-width in metres and overrides the `half_width` of `hf_carve`, `hf_mask_shapes` and `scatter_exclude`. Outlines may be concave; fill them with `curve_fill`, never by rendering the polygon. Water runs downhill: `hf_carve` with `elevation` = `downhill` and `water_river` both force levels along the curve to fall monotonically, whichever way the curve was drawn.
 
+**Surfaces with crisp edges.** A heightfield's cells are too coarse for the edge of a bunker or a road, and one ground mesh has one material. `hf_drape` lays shapes on the ground as their own fine meshes: outlines are filled, open curves become ribbons `half_width` wide, cut every `spacing` metres and lifted `offset` above the heightfield. The edge follows the curve, not the grid, and each surface takes its own material (raked sand, a mown green, tarmac). Paint the same colours into the ground underneath, so nothing shows if the two part. `points` writes hand-placed things as a table (`x z yaw variant pscale`), ready for `hf_project` and `copy_to_points`.
+
 **Meshing.** `hf_mesh` puts one vertex at each cell centre, so the mesh stops half a cell inside the heightfield's edge. `uniform` numbers points row by row, north to south. `clipmap` keeps full density within `inner` metres of `centre` and halves it `levels` times beyond, without cracks. Layers named in `layers` become point attributes of the same name, which is how a `wrangle` colours the ground (`@Cd`) and how scatter reads density. `hf_project` puts points on the ground and samples layers at them.
 
 **Scatter.** `scatter_poisson` lays blue-noise points on a grid anchored to the world, so the same seed gives the same points wherever the region's edge lies; point `id` comes from the grid cell and survives changes of region. `density` names a layer read as the chance of keeping each point. `scatter_exclude`, `scatter_thin` and `scatter_relax` work on any points.
 
 **Water.** A water surface is geometry carrying detail attributes: `water_name` (string), `water_color` (linear RGB the water takes on with depth), `water_clarity` (metres of depth at which the bed is half hidden), `wave_height`, `wave_length` (metres) and `water_flow` (x and z velocity in metres per second). `water_river`, `water_lake` and `water_ocean` write them; wire the results into the `water` input of `scene_output`, which turns each into a `WaterSurface` of `Scene.water`. Both renderers read that list, not the scene's root. The surface sits above a bed that the terrain nodes carved: carve first, then make the water from the carved heightfield. Rivers also carry point `v` (velocity) and `uv` (u across, v along in metres).
 
-**Data files.** A node reads a file with `Cook::data(path)`, which asks the `AssetResolver`. Paths are relative to the library root, use `/`, and may not contain `..`. `FsResolver` reads `<library>/<path>`; `MemoryResolver::insert_data` holds bytes for the browser and for tests. The bytes are part of nothing's hash, so change the path (or a parameter) when the file changes. The survey nodes (`survey_terrain`, `survey_features`, `survey_trees`) take the folder of a legacy survey, such as `places/teven/survey`, and read `geo.json` and `geo.bin` from it.
+**Data files.** A node reads a file with `Cook::data(path)`, which asks the `AssetResolver`. Paths are relative to the library root, use `/`, and may not contain `..`. `FsResolver` reads `<library>/<path>`; `MemoryResolver::insert_data` holds bytes for the browser and for tests. A node that reads files declares them with `NodeDef::reads_data` (a function from its resolved parameters to library paths), and the planner mixes a fingerprint of each file's bytes (`AssetResolver::data_stamp`) into the node's hash: replace a survey and everything built on it recooks, and film takes and thumbnails keyed on the scene are rendered again. `FsResolver` re-reads a file only when its length or modification time changes; a resolver of your own should override `data_stamp` if hashing the bytes on every plan is too slow. The survey nodes (`survey_terrain`, `survey_features`, `survey_trees`) take the folder of a legacy survey, such as `places/teven/survey`, and read `geo.json` and `geo.bin` from it.
 
 **Sky.** `scene_environment` sets sun, sky, fog and clouds from a `weather` preset (`clear`, `coastal`, `mist`, `overcast`, `rain`, `golden_hour`, `night`) and the sun's position from latitude, longitude, date and local `hour`. Azimuth is a compass bearing. Places wire their promoted `hour` and `weather` into it. `scene_sun`, `scene_fog` and `scene_clouds` override one part each; `scene_camera`, `scene_route`, `scene_light`, `scene_volume` and `scene_merge` add to a scene and pass it on, so a place ends in a chain of them.
 
@@ -368,7 +435,9 @@ To shoot a frame at film time `t`: `story.at(t)` gives the shot and the local ti
 ```rust
 let (frame, stats) = wurld_render::render_frame_stats(&scene, &RenderSettings { samples: 64, ..Default::default() });
 wurld_render::denoise(&mut frame, &DenoiseSettings::default());
-let picture = Grade::still().apply(&frame.beauty, scene.environment.exposure, None, 0); // display-referred sRGB
+let grade = Grade::still();
+let stops = grade.stops(&frame.beauty, scene.environment.exposure); // the scene's stops plus the meter's
+let picture = grade.apply(&frame.beauty, stops, None, 0); // display-referred sRGB
 let png = wurld_io::encode_png(&picture)?;
 ```
 
@@ -377,17 +446,21 @@ let png = wurld_io::encode_png(&picture)?;
 | In the scene | How it renders |
 | --- | --- |
 | Polygons | Triangles (fanned). Smooth normals from `N`; the shadow terminator of coarse meshes is corrected. `Cd` tints the base colour. |
-| Instances | Never copied. Each distinct `Geometry` gets one BVH (binned SAH); a geometry's instances are leaves of its own BVH, to any depth. 100 000 trees of 300 instanced leaves each is six BVHs and builds in well under a second. Instance `Cd` tints, `id` fills the id image, `v` blurs. |
-| Polylines | Drawn only when the point attribute `width` (diameter, metres) exists: round tapered tubes between points. |
+| Instances | Each distinct `Geometry` gets one BVH (binned SAH); a geometry's instances are leaves of its own BVH, to any depth. Two things are flattened at build time, because a ray that enters a small instance pays more for the change of space than for the triangles: instances of small prototypes (under 4096 triangles: leaves, blades, pebbles) are baked into their parent's mesh, up to 2.5 million triangles a geometry and 10 million a scene (1.5 million in wasm), keeping their tint, `id`, motion and object-space patterns; and a still geometry that only holds instances and is used once is lifted into its parent. Past the budgets instances stay instances, so 100 000 trees still build in about a second. Instance `Cd` tints, `id` fills the id image, `v` and `w` blur. |
+| Polylines | Drawn only when the point attribute `width` (diameter, metres) exists: round tapered tubes between points. Point `v` blurs them. |
 | Bare points | A geometry with no primitives and a point attribute `pscale` (radius, metres) draws as true spheres; its material is the detail attribute `material`. |
 | Materials | One principled surface: diffuse under a GGX coat (`ior`), metal, glass (`transmission`, rough or clear), thin translucency for leaves (`subsurface`), `emission`, `alpha` cut-outs, and the procedural `pattern` in colour, roughness and bump. Image textures are **not** drawn yet. |
-| Sun and sky | The `Physical` sky is single scattering through a Rayleigh and Mie atmosphere, with a multiple-scattering lift. The sun is a disc of its `size`, sampled directly; the sky is importance-sampled from a table. Sun, sky and surface sampling are combined by multiple importance sampling. |
+| Sun and sky | The `Physical` sky is single scattering through a Rayleigh and Mie atmosphere, with a multiple-scattering lift set so that a clear sky under a 45° sun averages about 0.15 on the light scale, as measured skies do. The sun is a disc of its `size`, sampled directly; the sky is importance-sampled from a table. Sun, sky and surface sampling are combined by multiple importance sampling. Shadow rays that could add under 2% of a white card to the pixel are traced in proportion (Russian roulette). |
 | Lights | Point and spot (with `radius` for soft shadows) and one-sided rectangular area lights, which are also visible. |
-| Fog | Height fog as a scattering medium with closed-form distance sampling: shafts of light and shadow come out of it. Clear air adds haze with distance (aerial perspective) from the sky's `turbidity`. |
-| Clouds | The cloud layer is baked around the camera into a grid (44 km across) with procedural detail, and delta-tracked. Its light is not path traced: where a ray stops in a cloud, sunlight is taken from a baked grid of optical depth towards the sun and summed over eight "octaves" of scattering, each dimmer, less shadowed and less directional (Wrenninge, Kulla and Fajardo 2013). The ground below is shadowed through a baked shadow map. Clouds show to the camera and in mirrors and glass; diffuse bounces see the sky without them. |
+| Fog | Height fog as a scattering medium. Every path segment gathers one sample of sunlight scattered once inside the fog, at a distance drawn in proportion to the fog in the way, so shafts of light and shadow come out without speckle. Thin fog (catching under 30% of a ray) is never a place where a path turns: its second and later scatterings are a closed-form brightening. Thick fog also scatters paths. Clear air adds haze with distance (aerial perspective) from the sky's `turbidity`. |
+| Clouds | The cloud layer is baked around the camera into a 448 x 448 x 32 grid: cumulus from a tiled inverted-Worley texture under Perlin coverage, with flat bases, a height profile that rounds the tops, turrets, and edges eroded by finer detail at render time; high `cover` flattens into a stratus sheet. Rays the camera sees (also through mirrors, glass and water) are ray-marched, not delta-tracked, so clouds have no noise of their own. Light in a cloud is not path traced: sunlight comes through a short march towards the sun plus a baked far optical depth, summed over eight "octaves" of scattering, each dimmer, less shadowed and less directional (Wrenninge, Kulla and Fajardo 2013), with a two-lobe phase function that gives the silver lining and a powder term that darkens thin edges facing the sun. The ground below is shadowed through a baked shadow map. Diffuse bounces and sky sampling use a second sky table with the clouds painted in (`SkyDome::add_clouds`), so an overcast sky lights the ground as one. |
 | Volumes | `VolumeObject`s are delta-tracked with ratio-tracked shadows, with albedo and emission (smoke and fire). |
-| Water | A `WaterSurface` is a dielectric interface (index 1.333) with procedural waves: Fresnel reflection, refraction, the sun's glitter, and a body of water below that absorbs and scatters by `color` and `clarity`. No caustics: light reaches the bed straight through the surface. |
-| Camera | Thin lens (`fstop`, `focus`) for depth of field. `shutter` blurs the camera (`camera_close`), instances and points (`v`). |
+| Water | A `WaterSurface` is a dielectric interface (index 1.333) with procedural waves: Fresnel reflection, refraction, the sun's glitter, and a body of water below that absorbs and scatters by `color` and `clarity`. Waves shorter than a pixel covers are left out with distance, so far water mirrors the sky and the banks instead of sparkling. Seen from the air, the reflection is followed more often than its Fresnel share and weighted to match. No caustics: light reaches the bed straight through the surface. |
+| Camera | Thin lens (`fstop`, `focus`) for depth of field. `shutter` blurs the camera (`camera_close`) and everything that moves: see "Motion blur". |
+
+### Motion blur
+
+Every ray has its own time in the shutter interval, and everything that carries the motion attributes (see "Motion" under the geometry conventions) is where it would be at that time: points, curve points and bare points by their `v`; instances by `v` and `w`, to any depth, so a leaf that flutters on a twig that whips on a tree that sways gets all three. Baked instances keep their motion as per-vertex velocity (`v + w x (p - pivot)`, the turn taken as a straight line over the shutter); instances that stay instances turn exactly. BVH bounds cover the whole shutter, including the bulge of an arc. Geometry with no motion attributes pays nothing: its boxes and triangles are tested as if the shutter were closed. `gallery motion` shows translation, spin, rolling and a nested, wind-whipped sapling.
 
 ### The light scale
 
@@ -395,11 +468,11 @@ On this scale **a white surface facing the full sun has radiance 1** when `sun.i
 
 ### A frame
 
-`Frame` holds `beauty` (linear, scene-referred), `albedo`, `normal`, `depth` (metres along the ray, infinite for sky), `motion` (pixels moved over the shutter, or over 1/24 s without one), `object_id` and `material_id`. The auxiliary images describe the first surface along the camera ray, also when haze lies in front of it. Object ids are the innermost instance `id` attribute; without one, 0 for geometry in the root and 1 + index for a top-level instance; -1 is sky and -2 and below is water.
+`Frame` holds `beauty` (linear, scene-referred), `variance` (per pixel, of the mean luminance, from the samples themselves), `albedo`, `normal`, `depth` (metres along the ray, infinite for sky), `motion` (pixels moved over the shutter, or over 1/24 s without one), `object_id` and `material_id`. The auxiliary images describe the first surface along the camera ray, also when haze lies in front of it. Where water is seen first, depth, normal and ids are the water's and `albedo` is that of what the water mirrors or covers. Object ids are the innermost instance `id` attribute; without one, 0 for geometry in the root and 1 + index for a top-level instance; -1 is sky and -2 and below is water.
 
 `RenderSettings::clamp` (24 by default) caps the light a path may bring from beyond its first hit, trading a little energy for far fewer speckles. Light the camera sees directly is never clamped. Set it to 0 for reference renders, as the furnace tests do.
 
-`denoise` is an edge-avoiding à-trous filter: it divides out albedo, caps isolated speckles, then blurs in five passes stopped by normal, depth, albedo and a local estimate of the noise. It runs in about 0.3 s per megapixel.
+`denoise` is a variance-guided, edge-avoiding à-trous filter: it divides out albedo, caps isolated speckles, then blurs in five passes stopped by normal, depth, albedo and the renderer's own per-pixel `variance`, so clean pixels keep their detail and noisy ones are smoothed. `denoise_image` is the same filter for a picture without a variance image (it estimates noise from the neighbourhood). `reproject(beauty, depth, motion, history, motion_scale, blend)` steadies a film frame with the finished frame before it: each pixel looks back along `motion`, rejects history whose depth disagrees, and clamps what it takes to the colours around the pixel now, so nothing trails. `wurld film` does this between consecutive frames of a shot when the shutter is open (the motion image then includes the camera's move).
 
 ### Grading (`wurld_render::comp`)
 
@@ -410,7 +483,9 @@ A `Grade` is data (serde, unknown fields rejected), so a look is a JSON file:
   "shots": { "rise": { "saturation": 0.8 } } }
 ```
 
-`Grade::apply` runs, in order: lens distortion and fringing, bloom, exposure and white balance, the tone map (`agx` by default, `agx_punchy`, `aces`, `clip`), contrast and saturation, the LUT (`.cube`, 3D, trilinear), vignette and grain. `Grade::still()` is the default for `wurld render` and `Grade::film()` for `wurld film`. Also in `comp`: `over` and `merge` (add, multiply, screen, lighten) for layers, `dissolve`, `fade`, `resize` and `paste`. `wurld_render::text` parses TrueType and rasterises titles and captions with the bundled Liberation Sans (SIL OFL 1.1; licence beside the font in `crates/wurld-render/fonts/`).
+`Grade::apply` runs, in order: lens distortion and fringing, bloom, exposure and white balance, the tone map (`agx` by default, `agx_punchy`, `aces`, `clip`), contrast and saturation, the LUT (`.cube`, 3D, trilinear), vignette and grain. `Grade::still()` is the default for `wurld render` and `Grade::film()` for `wurld film`.
+
+**Exposure is metered.** Both defaults set `auto_exposure`: `comp::meter` reads the linear picture like a camera's centre-weighted meter (log average to 17% grey, held back so the 97th percentile stays within about 3.3 stops of grey, and only partly adapting to dark scenes so night stays night), and `Grade::stops` adds that to the scene's own `environment.exposure`. `Grade::exposure` still adds on top, so `--exposure` and a look's `exposure` trim the metered picture; `"auto_exposure": false` in a grade turns the meter off and returns to the fixed scale. `wurld film` meters once per shot (the median of five takes spread over it), so exposure never pumps inside a shot. The studio is not metered: it is lit to the scale, so dark assets stay dark. Also in `comp`: `over` and `merge` (add, multiply, screen, lighten) for layers, `dissolve`, `fade`, `resize` and `paste`. `wurld_render::text` parses TrueType and rasterises titles and captions with the bundled Liberation Sans (SIL OFL 1.1; licence beside the font in `crates/wurld-render/fonts/`).
 
 ### Files (`wurld-io`)
 
@@ -425,9 +500,9 @@ The codecs are written here (deflate, inflate, CRC, half floats, TrueType), so n
 
 All of it is library code in `wurld_cli` (`shoot`, `studio`, `thumbs`, `film`); `main.rs` only parses arguments.
 
-- `wurld render <file>` cooks a place and renders a camera, or cooks an asset and puts it in the **studio**: a large matte floor, a soft sun at 42°, a clear sky, and the asset's preview camera or one framed on its bounds. `.png` output is denoised and graded; `.exr` is the linear frame with every layer.
+- `wurld render <file>` cooks a place and renders a camera, or cooks an asset and puts it in the **studio**: a pale seamless backdrop that sweeps up behind the asset as the camera sees it (no horizon), a large soft key at 44° over the camera's left shoulder, an even fill a third as bright, and the asset's preview camera or one framed on its bounds. `WURLD_DUMP_SCENE=<path>` makes `wurld render` also write the cooked scene as JSON, which `cargo run --release -p wurld-render --features parallel --example look -- scene.json out.png` renders without the node library (for renderer work). `.png` output is denoised and graded; `.exr` is the linear frame with every layer.
 - `wurld thumbs` renders every asset in the library in the studio to `library/thumbs/<id>.png`, with `index.json` and a captioned `contact.png`. Thumbnails whose asset has not changed are skipped unless `--force`.
-- `wurld film <story>` renders a story. Each picture needed is a *take* (a shot at a moment): cooked through the story, rendered, denoised, and stored as a linear EXR in `.wurld-cache/<story id>/` under a hash of everything that decides its pixels (the cooked scene's content, camera, size, samples, shutter and the renderer version, `RENDER_VERSION` in `film.rs`). A run that is stopped, or a story that is edited, renders only what is new; changing a grade or a caption renders nothing. Frames are then graded per shot, dissolved or faded across transitions, captioned, and piped as raw RGB to `ffmpeg` (H.264, BT.709 tagged, yuv420p, `+faststart`). `--draft` halves the size and uses 8 samples; `--shot`, `--frames a..b` and `--jobs n` select and parallelise; `--frames-dir` also keeps PNG frames; `--titles` shows beat titles. `ffmpeg` must be on the path only when `-o` is given.
+- `wurld film <story>` renders a story. Each picture needed is a *take* (a shot at a moment): cooked through the story, rendered, denoised, and stored as a linear EXR in `.wurld-cache/<story id>/` under a hash of everything that decides its pixels (the cooked scene's content, camera, size, samples, shutter and the renderer version, `RENDER_VERSION` in `film.rs`). A run that is stopped, or a story that is edited, renders only what is new; changing a grade or a caption renders nothing. Frames are then steadied against the frame before, exposed and graded per shot, dissolved or faded across transitions, captioned, and piped as raw RGB to `ffmpeg` (H.264, BT.709 tagged, yuv420p, `+faststart`). `--draft` halves the size and uses 8 samples; `--shot`, `--frames a..b` and `--jobs n` select and parallelise; `--frames-dir` also keeps PNG frames; `--titles` shows beat titles. `ffmpeg` must be on the path only when `-o` is given.
 
 ### Speed
 
@@ -435,7 +510,7 @@ On four cores, `pebble-flat` at 960x540 and 64 samples renders in about 14 s (2.
 
 ### Known gaps
 
-Image textures; caustics under water and through glass (glass shadows are approximated as tinted); subsurface scattering beyond thin sheets; light from clouds onto the ground beyond their shadow; spectral effects. The denoiser is spatial only, so very low sample counts can shimmer between frames of a film.
+Image textures; caustics under water and through glass (glass shadows are approximated as tinted); subsurface scattering beyond thin sheets; spectral effects. Motion blur of baked instances treats a turn as a straight line over the shutter. Deforming meshes blur only if they carry `v` (skinned characters do not write it yet). Water has no foam, no wet darkening of its banks and no caustics. Reflections in water at low sample counts are softened by the denoiser. Thick fog in front of fine geometry (trunks in mist) still shows some speckle at 16 samples. Very long, thin triangles (hundreds to one) can let grazing rays through. The temporal filter runs when frames are finished, not when takes are cached, so a film rendered in pieces with `--frames` starts each piece without history.
 
 ## Animation and effects
 
@@ -453,7 +528,7 @@ A character is three wires: geometry with point attributes `joints` and `weights
 | `clip_ik`, `clip_look_at`, `clip_foot_plant` | Two-bone, FABRIK or CCD reach to a target; turn head and spine to a point; keep feet on the ground and hips above them |
 | `skin`, `joint_attach` | Linear blend or dual quaternion skinning; ride a prop on a joint or on a clip track that is not a joint (the golf `Club`) |
 | `character_on_path`, `follow_path`, `crowd` | Walk a figure along a curve over a heightfield, clip speed locked to travel so feet do not slide; move any geometry along a curve; many people on paths with varied bodies, clips, pace, size, tint and timing, stepping aside from each other |
-| `transform_keys`, `sway` | Keyframed translate, rotate and scale written as `time:x,y,z` keys with easing and noise; wind that bends points by their `flex` attribute and leans packed instances |
+| `transform_keys`, `sway` | Keyframed translate, rotate and scale written as `time:x,y,z` keys with easing and noise; simple wind that bends points by their `flex` attribute and leans packed instances (the `wind` node in `wurld-nodes` is the full one: keyed, gusting, rig-aware, with velocities) |
 
 Everything is a function of time alone: a clip is sampled, a crowd agent's place on its path is a closed form, so any frame cooks on its own. Moving things write detail attributes `heading` (compass bearing) and `v`, which cameras and motion blur read.
 
@@ -589,6 +664,100 @@ URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a
 - WebGPU has not been run in a browser here (headless Chromium offers none without a GPU); the same code is tested natively on Vulkan and in the browser on WebGL2.
 - The studio does not edit a graph's promoted parameter list, its header or its inputs; it does not draw thumbnails in the library, show routes, or look inside an asset node (open the asset instead). Story files are played, not edited. Wires are not type-checked while dragging; the cook says what is wrong.
 
+## Pipeline
+
+`wurld-pipeline` turns a **production** into a finished film without anyone at the controls: `wurld make <production>`. It renders nothing itself. It asks a `Backend` (two functions: film a story, thumbnail an asset), which `wurld-cli` implements with `film::film` and `thumbs::thumbs`; that keeps the dependency one-way (`wurld-cli` depends on `wurld-pipeline`). How to use it, step by step, is in `.agents/skills/wurld-film`.
+
+### A production
+
+A folder, by convention `library/productions/<id>/`:
+
+| File | What |
+| --- | --- |
+| `production.json` | `id`, `title`, `brief`, `story` (default `story.json`), `format` (`resolution`, `fps`, `duration` as [shortest, longest] seconds), `look` (`grade`, per-shot `shots`, `auto_exposure`), `titles` (`opening`, `closing`, `seconds`, `fade_out`), `sound` (`loudness` in LUFS, `seed`, `levels`), `deliverables` (`film`, `poster` shot id, `contact_sheet`, `glb` place ids, `report`), `quality` (patches to the presets, by name) |
+| `story.json` | A treatment: a story (see "Stories") whose shots may use a `template`, plus `subjects` and `side` |
+| `overrides/<department>.json` | `{ "all": {...}, "shots": { "<id>": {...} } }`: JSON merge patches onto shots. Each department may set only its own fields: `camera` (camera, handheld), `lighting` (hour, weather, params, and `exposure` in stops), `animation` (time, speed, params, seed), `fx` (params, weather, seed), `edit` (duration, transition, captions). `sound.json` holds `cues` and per-shot levels |
+| `places/`, `assets/` | Places and assets of this film alone. When present, the run cooks against an overlay library of symlinks in which they shadow the real one |
+| `cameras/*.route.json` | Routes from `tools/camera`; a shot names one with `route_file` and its keys are stretched to the shot's length |
+
+`library/productions/tiny` uses every stage in about 5 s and is the test; `creek-walk` is a 24 s film over three places.
+
+### Stages
+
+```
+story ─┬─ layout ─── lighting ──────────┐
+       ├─ assets ───┐                   │
+       ├─ animation ┼─ render ── comp ──┴─ edit ──┐
+       └─ fx ───────┘                             ├─ deliver ── qc
+          animation, fx ───────────── sound ──────┘
+```
+
+| Stage | Does | Writes (under the run folder) |
+| --- | --- | --- |
+| `story` | Expands templates, applies overrides, checks continuity and pacing | `story/story.json`, `notes.json`, `continuity.json`, `shots.md` |
+| `layout` | Previz: a draft path-traced animatic at a few frames a second, a storyboard of three panels a shot; measures brightness and which way each subject crosses the screen | `layout/animatic.mp4`, `storyboard.png`, `layout.json` |
+| `assets` | Plans every place, walks the assets they use, gathers thumbnails and licences | `assets/assets.json`, `assets.png` |
+| `animation` | Tracks each shot's subject at 24 Hz or more: position, speed, heading, footfalls, foot slide | `animation/animation.json` |
+| `fx` | Finds simulation and effect nodes, steps simulations through each shot, notes weather, loose particles, distance to water, camera height | `fx/fx.json` |
+| `lighting` | Reads the sun of each shot; with `look.auto_exposure`, moves each shot up to 0.7 stops towards the film's median layout brightness; adds exposure asked for in overrides | `lighting/look.json`, `lighting.json` |
+| `render` | Path traces every take through the backend, shot by shot | `render/story.json`, `render/shots/<id>.json`; takes in `<root>/cache` |
+| `comp` | Grades, dissolves and captions the takes into frames | `comp/frames/*.png` (`comp/shots/<id>/` with `--shot`) |
+| `edit` | Title cards, fade-out, the frame order | `edit/picture.mp4`, `edl.json` |
+| `sound` | Synthesises ambience and effects from the fx and animation reports | `sound/mix.wav`, `plan.json`, `sound.json` |
+| `deliver` | Muxes picture and sound; poster, contact sheet, GLBs, report | `deliver/film.mp4`, `poster.png`, `contact.png`, `<place>.glb`, `report.json`, `report.md` |
+| `qc` | Automated review | `qc/qc.json`, `review.png` |
+
+A run lives in `renders/<id>/<quality>/` beside the library (`--out` moves the root), with `manifest.json` recording each stage's key, state, time, outputs and note. `costs.json` and the take cache sit beside the quality folders.
+
+**Caching.** Each stage has a key: a `StableHasher` over exactly what it reads (the production's files, the content of upstream JSON artefacts, a digest of every file of each place it cooks, the quality). A stage runs when its key differs from the manifest's or an output is missing. Because keys hash artefact content, not upstream keys, a change that leaves an artefact the same stops there: changing a caption re-runs story, comp, edit and deliver, and no take is rendered. Rendering is keyed per shot, and takes are cached per frame by the film library, so an interrupted run resumes at the take it stopped on. Stages whose needs are met run in parallel (`--jobs`).
+
+**Options.** `--stage S` runs S and what it needs. `--shot ID` renders and comps one shot and stops before the edit. `--quality draft|preview|final` picks the preset (1/6 size, 12 fps, 4 samples; 1/2 size, 16 samples; full size, 64 samples), each with its own run folder. `--dry-run` prints what would run and for how long: every stage's seconds per unit of work are recorded after it runs (rendering per place and quality, since a forest costs a hundred times a bare flat), and an estimate says whether it is measured or a guess. `--force` ignores the cache.
+
+### Shot templates and continuity
+
+`wurld_pipeline::grammar` expands a templated shot into a plain one using `wurld_anim::framing` through the story's `frame` move. `subjects` gives each subject's `heading` (compass degrees it faces or travels) and `speed`; that is the action line, and `side` (`right` or `left`) is the side of it the camera keeps to. `angle` arguments are measured round from the subject's front on that side.
+
+| Template | Camera |
+| --- | --- |
+| `establishing` | A `route` or `view` of the place, or a slow far arc round the subject; the first one fades in |
+| `reveal` | Close on the subject, pulling out and round to show the place |
+| `follow` | With a moving subject from `behind`, `side` or `front`, with lead room on the rule of thirds |
+| `dialogue_ots` | Over the shoulder of `over`, on `subject`, on the story's side of the line |
+| `insert` | A close detail |
+| `montage` | `count` short held shots of varied size and angle, ids `<id>-N`, optionally at different `hours` |
+
+A templated shot continues the place's clock from the previous shot in the same place. `continuity::check` then reports `line_cross` (180° rule; the fix mirrors the bearing about the line), `jump_cut` (a hard cut under 30° and under two sizes apart on one subject), `pacing`, `caption_time` and `duration`. The layout stage adds `screen_direction`, measured by projecting the subject at two moments.
+
+### QC
+
+`qc/qc.json` is `{ production, quality, summary, findings }`. A finding has `check`, `stage`, `severity` (`error`, `warning`, `note`), `shot`, `frames` ([first, last] in the finished film), `time` (seconds into the shot), `value`, `threshold`, `message` and `fix` (`department`, `suggestion`, and where it is mechanical a `patch` for that department's override file). `wurld review` prints them and exits non-zero on errors; `--json` is for programs; `--apply` merges the patches. So an agent can loop make, review, fix, make.
+
+| Checks | How |
+| --- | --- |
+| `black_frame`, `blown_frame`, `noisy_frame` | Luma statistics of every delivered frame; noise by Immerkær's estimator on the smoother half of the picture, against what the sample count should leave |
+| `flicker` | A frame whose mean luma departs from both neighbours within a shot |
+| `camera_below_ground`, `camera_on_ground`, `camera_inside_geometry` | At `qc_probes` moments a shot the scene is cooked and probed with small depth renders: straight down from the camera, and through its lens |
+| `subject_missing`, `subject_out_of_frame`, `subject_occluded` | The subject's points projected through the shot's camera and compared with the depth seen |
+| `feet_floating`, `feet_sunk`, `feet_sliding` | The subject's lowest points against the ground below them; the slide of the planted foot from the animation track |
+| `missing_asset`, `missing_place`, `place_error`, `licence` | From the assets stage |
+| `duration`, `duration_mismatch`, `missing_stream` | ffprobe on the film against the story, the edit and the sound |
+| `silent`, `loudness`, `peak` | BS.1770 gated loudness of the mix against `sound.loudness`; sample peak against -1 dB |
+
+### Sound
+
+`wurld_pipeline::sound` synthesises 48 kHz stereo from seeded noise and filters, with no samples: beds of wind (level by weather), water (by distance from camera to the nearest water surface) and rain, and cues for footsteps (at the animation stage's footfalls, louder when near, panned by screen position), impacts and splashes (from `overrides/sound.json`). The mix is normalised to the target loudness and limited below -1 dB. The same production gives the same samples on every run.
+
+### Known gaps
+
+- Layout draws its animatic with the draft path tracer, not the realtime renderer (`wurld-gpu` needs a GPU or software Vulkan, and the pipeline does not link it).
+- The fx stage steps simulations to check and measure them, but writes no cache that the renderer reads: rendering cooks them again.
+- Scene probes rebuild a place's acceleration structure for each probe, which takes seconds in a forest; `qc_probes` is 2 a shot at draft.
+- `subject_occluded` and the feet checks sample a subject's points sparsely and can miss thin occluders.
+- Sound has no dialogue or music, and effects only happen where the scene reports an event or a cue is written.
+- `--shot` re-keys the per-shot stages, so the next full run redoes the cheap stages (not the takes).
+- Overrides patch shots only; they cannot add or remove shots. Edit the story for that.
+- A place's digest covers its folder and the whole of `library/assets`, `characters` and `motions`, not only the assets it uses, so editing any asset makes every shot stale. While others are changing the library, run a long production against a copy of it (`--library`).
+
 ## Determinism
 
 The same graph, seed and frame must give the same bits natively and in wasm, on every machine and every run. Films, caches and tests depend on it. `tools/check-wasm.mjs` verifies it by comparing a digest of noise, random numbers, expression maths and a cooked graph between the two builds.
@@ -633,6 +802,10 @@ cargo run --release -p wurld-cli -- film library/places/pebble-flat/morning.stor
 cargo run --release -p wurld-cli -- film library/places/pebble-flat/morning.story.json --shot rise --frames 240..264 --jobs 2
 cargo run --release -p wurld-render --features parallel --example gallery -- out/gallery all 64 # the renderer's test scenes
 cargo run -p wurld-cli -- new asset plant/fern
+cargo run --release -p wurld-cli -- make tiny --dry-run                                           # a production: the plan and its cost
+cargo run --release -p wurld-cli -- make tiny && cargo run --release -p wurld-cli -- review tiny  # the film, then what QC found
+cargo test --release -p wurld-cli --test make                                                   # the tiny production through every stage (needs ffmpeg)
+python3 tools/camera/test_solve_to_route.py && python3 tools/camera/test_registration.py        # camera routes from solves
 ```
 
 `cargo test -p wurld-nodes --test library` cooks every asset and place in `library/` and shoots the first and last frame of every story, so a new library file is tested as soon as it is added.

@@ -168,17 +168,29 @@ impl Bvh {
         if self.nodes.is_empty() {
             return false;
         }
+        // `f32::min` and `max` also sort out NaNs, at several instructions each; no NaN can
+        // arise here (see `inverse_direction`), so plain comparisons do, at one instruction each.
+        #[inline(always)]
+        fn lo(a: f32, b: f32) -> f32 {
+            if a < b { a } else { b }
+        }
+        #[inline(always)]
+        fn hi(a: f32, b: f32) -> f32 {
+            if a > b { a } else { b }
+        }
         let slab = |node: &Node, t_max: f32| -> f32 {
-            let t0 = (node.min - origin) * inv_dir;
-            let t1 = (node.max - origin) * inv_dir;
-            let near = t0.min(t1).max_element().max(t_min);
-            let far = t0.max(t1).min_element().min(t_max);
+            let (x0, x1) = ((node.min.x - origin.x) * inv_dir.x, (node.max.x - origin.x) * inv_dir.x);
+            let (y0, y1) = ((node.min.y - origin.y) * inv_dir.y, (node.max.y - origin.y) * inv_dir.y);
+            let (z0, z1) = ((node.min.z - origin.z) * inv_dir.z, (node.max.z - origin.z) * inv_dir.z);
+            let near = hi(hi(lo(x0, x1), lo(y0, y1)), hi(lo(z0, z1), t_min));
+            let far = lo(lo(hi(x0, x1), hi(y0, y1)), lo(hi(z0, z1), t_max));
             if near <= far { near } else { f32::MAX }
         };
         if slab(&self.nodes[0], *t_max) == f32::MAX {
             return false;
         }
-        let mut stack = [0u32; 64];
+        // Nodes still to visit, each with the distance at which the ray enters it.
+        let mut stack = [(0u32, 0.0f32); 64];
         let mut top = 0usize;
         let mut current = 0u32;
         loop {
@@ -196,9 +208,9 @@ impl Bvh {
                     slab(&self.nodes[b as usize], *t_max),
                 );
                 let (near, far, t_far) = if ta <= tb { (a, b, tb) } else { (b, a, ta) };
-                if ta.min(tb) != f32::MAX {
+                if lo(ta, tb) != f32::MAX {
                     if t_far != f32::MAX && top < stack.len() {
-                        stack[top] = far;
+                        stack[top] = (far, t_far);
                         top += 1;
                     }
                     current = near;
@@ -211,8 +223,9 @@ impl Bvh {
                     return false;
                 }
                 top -= 1;
-                current = stack[top];
-                if slab(&self.nodes[current as usize], *t_max) != f32::MAX {
+                let (node, enters) = stack[top];
+                if enters <= *t_max {
+                    current = node;
                     break;
                 }
             }

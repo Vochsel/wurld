@@ -78,6 +78,12 @@ pub struct Still {
 /// Renders a cooked scene at a time in seconds.
 pub fn shoot_scene(scene: &Scene, options: &StillOptions, time: f32, lut: Option<&Lut>) -> Result<Still, String> {
     let camera = find_camera(scene, options.camera.as_deref())?;
+    // For renderer development: `WURLD_DUMP_SCENE=scene.json` keeps the cooked scene, which
+    // `cargo run -p wurld-render --example look` renders without cooking anything.
+    if let Some(path) = std::env::var_os("WURLD_DUMP_SCENE") {
+        let text = serde_json::to_string(scene).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
     let settings = RenderSettings {
         width: options.width,
         height: options.height,
@@ -97,12 +103,14 @@ pub fn shoot_scene(scene: &Scene, options: &StillOptions, time: f32, lut: Option
     if options.denoise {
         wurld_render::denoise(&mut frame, &wurld_render::DenoiseSettings::default());
     }
-    let picture = options.grade.apply(
-        &frame.beauty,
-        scene.environment.exposure,
-        lut,
-        (time * 24.0).round() as u32,
-    );
+    let stops = if crate::studio::is_studio(scene) {
+        scene.environment.exposure
+    } else {
+        options.grade.stops(&frame.beauty, scene.environment.exposure)
+    };
+    let picture = options
+        .grade
+        .apply(&frame.beauty, stops, lut, (time * 24.0).round() as u32);
     Ok(Still {
         frame,
         picture,

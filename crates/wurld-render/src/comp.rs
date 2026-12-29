@@ -79,6 +79,60 @@ fn aces(c: Vec3) -> Vec3 {
 /// radiance 1) sunlit ground then sits in the upper middle of the range.
 pub const KEY: f32 = 1.6;
 
+/// Photographic metering: the stops of exposure that make a scene-linear picture sit well
+/// in the tone map's range, as a camera's meter would choose them. Add the result to the
+/// stops given to [`Grade::apply`].
+///
+/// The meter reads the picture as a matrix meter does: the average of the logarithm of
+/// brightness, weighted towards the centre, is put at middle grey, and then the exposure is
+/// held back as far as needed to keep the bright end (a sunlit sky, a white wall) from
+/// washing out. Dark scenes are only partly brightened, so dusk stays dusk and night night.
+pub fn meter(image: &Image) -> f32 {
+    let (width, height) = (image.width as usize, image.height as usize);
+    if width == 0 || height == 0 {
+        return 0.0;
+    }
+    // About 20 000 samples on a grid are plenty and make the cost independent of size.
+    let step = (((width * height) as f32 / 20_000.0).sqrt().floor() as usize).max(1);
+    let mut values: Vec<f32> = Vec::new();
+    let (mut sum, mut total) = (0.0f64, 0.0f64);
+    for y in (step / 2..height).step_by(step) {
+        for x in (step / 2..width).step_by(step) {
+            let l = luminance(rgb(image.pixels[y * width + x]));
+            if !l.is_finite() {
+                continue;
+            }
+            let l = l.max(1e-6);
+            let (dx, dy) = (
+                (x as f32 + 0.5) / width as f32 - 0.5,
+                (y as f32 + 0.5) / height as f32 - 0.5,
+            );
+            let weight = 1.0 / (1.0 + 6.0 * (dx * dx + dy * dy));
+            sum += (ln(l) * weight) as f64;
+            total += weight as f64;
+            values.push(l);
+        }
+    }
+    if values.is_empty() {
+        return 0.0;
+    }
+    let average = wurld_core::math::exp((sum / total) as f32);
+    values.sort_by(f32::total_cmp);
+    let bright = values[((values.len() - 1) as f32 * 0.97) as usize];
+    // Middle grey for the average, but nothing short of the brightest few percent above
+    // three and a third stops over it, where the tone map starts to lose colour.
+    let mut gain = (METER_GREY / average).min(METER_GREY * 10.0 / bright);
+    // Below the brightness of a heavily overcast day, follow only part of the way down.
+    let daylight = METER_GREY / 0.012;
+    if gain > daylight {
+        gain = daylight * pow(gain / daylight, 0.4);
+    }
+    (ln(gain.clamp(0.05, 4096.0) / KEY) / std::f32::consts::LN_2).clamp(-6.0, 12.0)
+}
+
+/// The scene brightness that [`meter`] puts in the middle of the range.
+const METER_GREY: f32 = 0.17;
+
 impl ToneMap {
     pub fn apply(self, c: Vec3) -> Vec3 {
         let c = c * KEY;
@@ -95,8 +149,12 @@ impl ToneMap {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Grade {
-    /// Stops of exposure, added to the scene's own.
+    /// Stops of exposure, added to the scene's own (and to the metered exposure, as
+    /// exposure compensation, when `auto_exposure` is on).
     pub exposure: f32,
+    /// Meter the picture like a camera ([`meter`]) instead of trusting the fixed [`KEY`].
+    /// Stills meter themselves; a film meters each shot once and holds it.
+    pub auto_exposure: bool,
     /// White balance: -1 is cool (blue), 1 is warm (amber).
     pub temperature: f32,
     /// White balance: -1 is green, 1 is magenta.
@@ -128,6 +186,7 @@ impl Default for Grade {
     fn default() -> Self {
         Self {
             exposure: 0.0,
+            auto_exposure: false,
             temperature: 0.0,
             tint: 0.0,
             contrast: 1.0,
@@ -146,25 +205,34 @@ impl Default for Grade {
 }
 
 impl Grade {
-    /// The house look for stills: a touch more contrast and colour than neutral.
+    /// The house look for stills. AgX alone is a flat negative; this prints it with the
+    /// contrast and colour of a photograph, and meters the exposure like a camera.
     pub fn still() -> Self {
         Self {
-            contrast: 1.08,
-            saturation: 1.08,
+            contrast: 1.22,
+            saturation: 1.28,
+            auto_exposure: true,
             ..Default::default()
         }
     }
 
-    /// The house look for films: a touch of contrast, glow, vignette and grain.
+    /// The house look for films: the still look with a little glow, vignette and grain.
     pub fn film() -> Self {
         Self {
-            contrast: 1.08,
-            saturation: 1.06,
+            contrast: 1.2,
+            saturation: 1.25,
+            auto_exposure: true,
             bloom: 0.12,
             vignette: 0.22,
             grain: 0.018,
             ..Default::default()
         }
+    }
+
+    /// The stops to pass to [`Grade::apply`] for a picture: the scene's own exposure, plus
+    /// what the meter reads from `image` when this grade asks for auto exposure.
+    pub fn stops(&self, image: &Image, scene_stops: f32) -> f32 {
+        scene_stops + if self.auto_exposure { meter(image) } else { 0.0 }
     }
 
     /// Grades a scene-linear image to display-linear 0..1. `stops` is the

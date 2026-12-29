@@ -1,0 +1,94 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/plane",
+    "name": "London plane",
+    "category": "plant",
+    "tags": [
+      "tree",
+      "plane",
+      "street",
+      "broadleaf",
+      "deciduous"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: grown year by year by `tree_grow` from the `plane` species preset.",
+    "description": "A plane tree: a tall straight bole with bark flaking in patches of cream and olive, and a broad crown of big palmate leaves.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          31.5,
+          8.9,
+          42.4
+        ],
+        "target": [
+          0,
+          11.2,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -10.9,
+        -0.46,
+        -9.11
+      ],
+      "max": [
+        10.06,
+        22.31,
+        9.95
+      ]
+    }
+  },
+  "params": [
+    {
+      "name": "age",
+      "type": "float",
+      "default": 40,
+      "min": 1,
+      "max": 250,
+      "doc": "Age in years. The same seed at a greater age is the same tree, older."
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 40,
+      "doc": "Height in metres at this age. 0 lets the species and age decide."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes the tree."
+    },
+    {
+      "name": "lod",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "doc": "Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far, 3 distant (a few thousand polygons)."
+    }
+  ],
+  "nodes": {
+    "out": {
+      "type": "tree_grow",
+      "params": {
+        "species": "plane",
+        "age": "=ch(\"../age\")",
+        "height": "=ch(\"../height\")",
+        "seed": "=ch(\"../seed\")",
+        "lod": "=ch(\"../lod\")",
+        "materials": "plant/plane"
+      }
+    }
+  },
+  "output": "out"
+}

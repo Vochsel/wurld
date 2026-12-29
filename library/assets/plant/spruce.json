@@ -1,0 +1,94 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/spruce",
+    "name": "Spruce",
+    "category": "plant",
+    "tags": [
+      "tree",
+      "spruce",
+      "conifer",
+      "evergreen",
+      "forest"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: grown year by year by `tree_grow` from the `spruce` species preset.",
+    "description": "A spruce: one straight leader with whorls of branches sweeping down and out to the ground, dense with short needles.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          33.9,
+          11.0,
+          45.8
+        ],
+        "target": [
+          0,
+          13.7,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -8.9,
+        -0.56,
+        -9.55
+      ],
+      "max": [
+        9.45,
+        27.46,
+        8.54
+      ]
+    }
+  },
+  "params": [
+    {
+      "name": "age",
+      "type": "float",
+      "default": 40,
+      "min": 1,
+      "max": 250,
+      "doc": "Age in years. The same seed at a greater age is the same tree, older."
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 50,
+      "doc": "Height in metres at this age. 0 lets the species and age decide."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes the tree."
+    },
+    {
+      "name": "lod",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "doc": "Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far, 3 distant (a few thousand polygons)."
+    }
+  ],
+  "nodes": {
+    "out": {
+      "type": "tree_grow",
+      "params": {
+        "species": "spruce",
+        "age": "=ch(\"../age\")",
+        "height": "=ch(\"../height\")",
+        "seed": "=ch(\"../seed\")",
+        "lod": "=ch(\"../lod\")",
+        "materials": "plant/spruce"
+      }
+    }
+  },
+  "output": "out"
+}

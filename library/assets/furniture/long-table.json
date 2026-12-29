@@ -1,0 +1,76 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/long-table",
+    "name": "Long high table",
+    "category": "furniture",
+    "tags": [
+      "table",
+      "bar",
+      "pub",
+      "trestle",
+      "communal"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A communal high table 2.4 m long on crossed timber legs with a rail between them.",
+    "bounds": {
+      "min": [
+        -1.21,
+        -0.03,
+        -0.41
+      ],
+      "max": [
+        1.21,
+        1.06,
+        0.41
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          2.81,
+          1.96,
+          3.26
+        ],
+        "target": [
+          0.0,
+          0.52,
+          0.0
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "color",
+      "type": "string",
+      "default": "#5a3622",
+      "doc": "Colour of the timber. As `#rrggbb`."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "long_table",
+        "materials": "fitting/long_table",
+        "color": "=ch(\"../color\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

@@ -481,3 +481,28 @@ fn project_puts_points_on_the_ground() {
     );
     assert_eq!(above.num_prims(), 1, "curves stay curves");
 }
+
+#[test]
+fn drape_fills_outlines_and_ribbons_on_the_ground() {
+    let geo = cook_geometry(&format!(
+        r#"{{ {SLOPE},
+             "o": {{ "type": "curve", "params": {{ "points": "0 0, 8 0, 8 2, 2 2, 2 8, 0 8", "closed": true }} }},
+             "r": {{ "type": "curve", "params": {{ "points": "20 -10, 20 10" }} }},
+             "both": {{ "type": "merge", "inputs": {{ "in": ["o", "r"] }} }},
+             "out": {{ "type": "hf_drape", "inputs": {{ "shapes": "both", "terrain": "base" }}, "params": {{ "spacing": 0.5, "offset": 0.1, "half_width": 1.5 }} }} }}"#
+    ));
+    let mut area = 0.0;
+    for prim in 0..geo.num_prims() {
+        let n = geo.prim_area_normal(prim);
+        assert!(n.y > 0.0, "every face looks up");
+        area += n.y / 2.0;
+    }
+    // The concave outline covers 28 square metres, the ribbon 3 m by 20 m.
+    assert!((area - 88.0).abs() < 0.5, "{area}");
+    let inside = geo.points().get::<f32>("inside").unwrap();
+    for (p, &d) in geo.positions().iter().zip(inside) {
+        // The ground of SLOPE is 20 + 0.1 x.
+        assert!((p.y - (20.0 + 0.1 * p.x + 0.1)).abs() < 1e-3, "{p:?}");
+        assert!((0.0..=1.5 + 1e-4).contains(&d));
+    }
+}

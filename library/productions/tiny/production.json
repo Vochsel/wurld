@@ -1,0 +1,13 @@
+{
+  "wurld": 1,
+  "id": "tiny",
+  "title": "Tiny",
+  "brief": "The smallest production that uses every stage: two shots of a figure walking, for tests.",
+  "format": { "resolution": [384, 216], "fps": 12, "duration": [2, 6] },
+  "titles": { "opening": "Tiny", "seconds": 0.5, "fade_out": 0.25 },
+  "deliverables": { "glb": ["tiny-walk"] },
+  "sound": { "loudness": -20 },
+  "quality": {
+    "draft": { "scale": 0.25, "fps": 6, "samples": 2, "layout_scale": 0.25, "layout_fps": 2, "layout_samples": 1, "qc_probes": 1 }
+  }
+}

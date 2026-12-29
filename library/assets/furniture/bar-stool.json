@@ -1,0 +1,76 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/bar-stool",
+    "name": "Bar stool",
+    "category": "furniture",
+    "tags": [
+      "stool",
+      "bar",
+      "pub",
+      "seat",
+      "high"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A bar stool 79 cm to the seat: four splayed steel legs with a foot ring, a round padded seat and a curved back rest on a timber post. The sitter faces +Z.",
+    "bounds": {
+      "min": [
+        -0.22,
+        -0.01,
+        -0.23
+      ],
+      "max": [
+        0.22,
+        1.08,
+        0.22
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          1.3,
+          1.21,
+          1.5
+        ],
+        "target": [
+          0.0,
+          0.54,
+          -0.01
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "color",
+      "type": "string",
+      "default": "#4a5a45",
+      "doc": "Colour of the seat. As `#rrggbb`."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "bar_stool",
+        "materials": "fitting/bar_stool",
+        "color": "=ch(\"../color\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

@@ -5,21 +5,90 @@
     "id": "plant/fig",
     "name": "Fig tree",
     "category": "plant",
-    "tags": ["tree", "fig", "buttress", "rainforest", "shade", "landmark"],
+    "tags": [
+      "tree",
+      "fig",
+      "buttress",
+      "evergreen",
+      "rainforest"
+    ],
     "licence": "CC0-1.0",
     "author": "WURLD",
-    "source": "Procedural, after the habit table of legacy/src/engine/plants/grow.js.",
-    "description": "A great spreading fig: massive buttressed trunk, heavy low boughs and a very wide dark glossy crown.",
-    "preview": {"camera": {"name": "preview", "position": [42.08, 28.94, 60.8], "target": [-0.13, 10.58, 0.5], "fov": 35}},
-    "bounds": {"min": [-14.78, -0.19, -14.13], "max": [14.51, 21.36, 15.14]}
+    "source": "Procedural: grown year by year by `tree_grow` from the `fig` species preset.",
+    "description": "A great spreading fig: massive buttressed trunk, heavy low boughs and a very wide crown of dark glossy leaves.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          32.3,
+          6.7,
+          43.2
+        ],
+        "target": [
+          0,
+          8.4,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -14.72,
+        -0.9,
+        -13.47
+      ],
+      "max": [
+        14.35,
+        16.78,
+        12.71
+      ]
+    }
   },
   "params": [
-    {"name": "height", "type": "float", "default": 19, "min": 5.7, "max": 30.4, "doc": "Height in metres. The trunk thickens with it."},
-    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
-    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+    {
+      "name": "age",
+      "type": "float",
+      "default": 50,
+      "min": 1,
+      "max": 250,
+      "doc": "Age in years. The same seed at a greater age is the same tree, older."
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 19,
+      "min": 5.7,
+      "max": 30.4,
+      "doc": "Height in metres at this age. 0 lets the species and age decide."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes the tree."
+    },
+    {
+      "name": "lod",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "doc": "Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far, 3 distant (a few thousand polygons)."
+    }
   ],
   "nodes": {
-    "out": {"type": "tree", "params": {"height": "=ch(\"../height\")", "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/fig", "crown_width": 1.5, "crown_base": 0.13, "crown_shape": "dome", "trunk_radius": "=0.95 * ch(\"../height\") / 19", "fork_height": 0.17, "forks": 5, "branches": 22, "children": 4, "levels": 3, "branch_angle": 74, "gravity": 0.3, "gnarl": 0.55, "buttress": 1.2, "leaf_shape": "glossy", "leaf_length": 0.26, "leaf_width": 0.13, "leaf_droop": 0.1, "spray_length": 0.95, "spray_leaves": 12, "spray_twigs": 4, "density": 1.9, "bark_color": [0.147, 0.1221, 0.0953], "bark_color2": [0.0595, 0.0482, 0.0369], "leaf_color": [0.0343, 0.0802, 0.0284], "leaf_color2": [0.1144, 0.1845, 0.0595], "leaf_gloss": 1.0}}
+    "out": {
+      "type": "tree_grow",
+      "params": {
+        "species": "fig",
+        "age": "=ch(\"../age\")",
+        "height": "=ch(\"../height\")",
+        "seed": "=ch(\"../seed\")",
+        "lod": "=ch(\"../lod\")",
+        "materials": "plant/fig"
+      }
+    }
   },
   "output": "out"
 }

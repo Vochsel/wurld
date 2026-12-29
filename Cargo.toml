@@ -17,6 +17,7 @@ wurld-fx = { path = "crates/wurld-fx" }
 wurld-render = { path = "crates/wurld-render" }
 wurld-gpu = { path = "crates/wurld-gpu" }
 wurld-io = { path = "crates/wurld-io" }
+wurld-pipeline = { path = "crates/wurld-pipeline" }
 
 # `libm` makes glam use the pure-Rust libm, so results match on native and wasm.
 glam = { version = "0.34", features = ["serde", "libm", "scalar-math"] }

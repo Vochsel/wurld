@@ -5,21 +5,89 @@
     "id": "plant/rainforest-tree",
     "name": "Rainforest tree",
     "category": "plant",
-    "tags": ["tree", "rainforest", "subtropical", "buttress", "canopy"],
+    "tags": [
+      "tree",
+      "rainforest",
+      "canopy",
+      "evergreen"
+    ],
     "licence": "CC0-1.0",
     "author": "WURLD",
-    "source": "Procedural, after the habit table of legacy/src/engine/plants/grow.js.",
-    "description": "A subtropical rainforest canopy tree: a straight buttressed bole and a dense, glossy crown carried high.",
-    "preview": {"camera": {"name": "preview", "position": [35.38, 28.5, 52.08], "target": [-0.21, 13.03, 1.26], "fov": 35}},
-    "bounds": {"min": [-10.47, -0.17, -9.12], "max": [10.05, 26.23, 11.63]}
+    "source": "Procedural: grown year by year by `tree_grow` from the `rainforest-tree` species preset.",
+    "description": "A subtropical rainforest canopy tree: a straight buttressed bole clear to a high, dense, glossy crown.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          32.6,
+          9.5,
+          43.9
+        ],
+        "target": [
+          0,
+          11.8,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -11.25,
+        -0.43,
+        -9.4
+      ],
+      "max": [
+        9.82,
+        23.66,
+        10.77
+      ]
+    }
   },
   "params": [
-    {"name": "height", "type": "float", "default": 24, "min": 7.2, "max": 38.4, "doc": "Height in metres. The trunk thickens with it."},
-    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
-    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+    {
+      "name": "age",
+      "type": "float",
+      "default": 40,
+      "min": 1,
+      "max": 250,
+      "doc": "Age in years. The same seed at a greater age is the same tree, older."
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 24,
+      "min": 7.2,
+      "max": 38.4,
+      "doc": "Height in metres at this age. 0 lets the species and age decide."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes the tree."
+    },
+    {
+      "name": "lod",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "doc": "Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far, 3 distant (a few thousand polygons)."
+    }
   ],
   "nodes": {
-    "out": {"type": "tree", "params": {"height": "=ch(\"../height\")", "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/rainforest-tree", "crown_width": 0.8, "crown_base": 0.5, "crown_shape": "dome", "trunk_radius": "=0.5 * ch(\"../height\") / 24", "fork_height": 0.55, "forks": 4, "branches": 16, "children": 5, "levels": 3, "branch_angle": 62, "gravity": 0.2, "gnarl": 0.45, "buttress": 0.9, "leaf_shape": "glossy", "leaf_length": 0.24, "leaf_width": 0.11, "leaf_droop": 0.15, "spray_length": 0.9, "spray_leaves": 12, "spray_twigs": 4, "density": 3.0, "bark_color": [0.1046, 0.0865, 0.0648], "bark_color2": [0.0423, 0.0343, 0.0252], "leaf_color": [0.0452, 0.1022, 0.0395], "leaf_color2": [0.159, 0.2542, 0.0723], "leaf_gloss": 0.9}}
+    "out": {
+      "type": "tree_grow",
+      "params": {
+        "species": "rainforest-tree",
+        "age": "=ch(\"../age\")",
+        "height": "=ch(\"../height\")",
+        "seed": "=ch(\"../seed\")",
+        "lod": "=ch(\"../lod\")",
+        "materials": "plant/rainforest-tree"
+      }
+    }
   },
   "output": "out"
 }

@@ -1,0 +1,78 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "prop/candle",
+    "name": "Table candle",
+    "category": "prop",
+    "tags": [
+      "candle",
+      "tea light",
+      "table",
+      "bar",
+      "flame"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A candle in a glass with a small glowing flame.",
+    "bounds": {
+      "min": [
+        -0.05,
+        -0.01,
+        -0.05
+      ],
+      "max": [
+        0.05,
+        0.09,
+        0.05
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          0.15,
+          0.12,
+          0.17
+        ],
+        "target": [
+          0.0,
+          0.04,
+          0.0
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "glow",
+      "type": "float",
+      "default": 8,
+      "doc": "Strength of the flame. 0 is out.",
+      "min": 0,
+      "max": 50
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "candle",
+        "materials": "fitting/candle",
+        "glow": "=ch(\"../glow\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

@@ -1,0 +1,121 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/victorian-pub",
+    "name": "Victorian corner pub",
+    "category": "building",
+    "tags": [
+      "pub",
+      "hotel",
+      "corner",
+      "victorian",
+      "parapet",
+      "awning",
+      "tiles",
+      "city"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A two-storey corner hotel in the manner of an inner-city Victorian pub: painted render over a glazed tile dado, timber doors with lit fanlights, sash windows above, a cornice and parapet, a street awning hung on rods round both fronts with the name in original lettering. The front faces +Z and the right-hand side faces a street too.",
+    "bounds": {
+      "min": [
+        -8.06,
+        -0.16,
+        -6.06
+      ],
+      "max": [
+        10.82,
+        8.53,
+        8.82
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          27.49,
+          17.66,
+          31.7
+        ],
+        "target": [
+          1.38,
+          4.18,
+          1.38
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "width",
+      "type": "float",
+      "default": 16,
+      "doc": "Width of the front in metres.",
+      "min": 3,
+      "max": 60
+    },
+    {
+      "name": "depth",
+      "type": "float",
+      "default": 12,
+      "doc": "Depth in metres.",
+      "min": 3,
+      "max": 60
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 8,
+      "doc": "Height to the eaves or the parapet in metres.",
+      "min": 2.5,
+      "max": 20
+    },
+    {
+      "name": "glow",
+      "type": "float",
+      "default": 0,
+      "doc": "Strength of lit windows and lamps. 0 by day.",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes colours and details."
+    },
+    {
+      "name": "name",
+      "type": "string",
+      "default": "THE CORNER HOTEL",
+      "doc": "The name lettered on the awning and the parapet."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "lot_buildings",
+      "params": {
+        "style": "pub",
+        "width": "=ch(\"../width\")",
+        "depth": "=ch(\"../depth\")",
+        "height": "=ch(\"../height\")",
+        "corner": true,
+        "glow": "=ch(\"../glow\")",
+        "seed": "=ch(\"../seed\")",
+        "materials": "lot/pub",
+        "footing": 0.15,
+        "name": "=ch(\"../name\")"
+      }
+    },
+    "out": {
+      "type": "null",
+      "inputs": {
+        "in": "made"
+      }
+    }
+  },
+  "output": "out"
+}

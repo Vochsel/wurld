@@ -1,0 +1,116 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "light/pendant-lamp",
+    "name": "Pendant lamp",
+    "category": "light",
+    "tags": [
+      "lamp",
+      "pendant",
+      "shade",
+      "bar",
+      "ceiling",
+      "light"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A cone shade on a cord with a glowing bulb inside, hanging from a ceiling `ceiling` metres above y = 0. Set `ceiling` to 0 to place it by the point where its cord meets the ceiling. The bulb glows but lights nothing by itself; add a light under it.",
+    "bounds": {
+      "min": [
+        -0.21,
+        1.63,
+        -0.21
+      ],
+      "max": [
+        0.21,
+        2.71,
+        0.21
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          1.28,
+          2.83,
+          1.49
+        ],
+        "target": [
+          0.0,
+          2.17,
+          0.0
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "ceiling",
+      "type": "float",
+      "default": 2.7,
+      "doc": "Height of the ceiling it hangs from, in metres.",
+      "min": 0,
+      "max": 12
+    },
+    {
+      "name": "drop",
+      "type": "float",
+      "default": 1.1,
+      "doc": "Distance from the ceiling to the rim of the shade, in metres.",
+      "min": 0.3,
+      "max": 4
+    },
+    {
+      "name": "color",
+      "type": "string",
+      "default": "#1a1b1c",
+      "doc": "Colour of the shade. As `#rrggbb`."
+    },
+    {
+      "name": "glow",
+      "type": "float",
+      "default": 6,
+      "doc": "Strength of the bulb. 0 is off.",
+      "min": 0,
+      "max": 50
+    }
+  ],
+  "nodes": {
+    "hung": {
+      "type": "fitting",
+      "params": {
+        "kind": "pendant_lamp",
+        "materials": "fitting/pendant_lamp",
+        "length": "=ch(\"../drop\")",
+        "color": "=ch(\"../color\")",
+        "glow": "=ch(\"../glow\")"
+      }
+    },
+    "made": {
+      "type": "transform",
+      "inputs": {
+        "in": "hung"
+      },
+      "params": {
+        "translate": [
+          0,
+          "=ch(\"../ceiling\")",
+          0
+        ]
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

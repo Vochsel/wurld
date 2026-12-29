@@ -1,0 +1,93 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/willow",
+    "name": "Weeping willow",
+    "category": "plant",
+    "tags": [
+      "tree",
+      "willow",
+      "water",
+      "deciduous"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: grown year by year by `tree_grow` from the `willow` species preset.",
+    "description": "A willow: a short leaning trunk, wide limbs and long shoots of narrow yellow-green leaves hanging towards the ground.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          22.8,
+          5.4,
+          30.5
+        ],
+        "target": [
+          0,
+          6.7,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -10.03,
+        -0.27,
+        -7.66
+      ],
+      "max": [
+        8.4,
+        13.49,
+        9.38
+      ]
+    }
+  },
+  "params": [
+    {
+      "name": "age",
+      "type": "float",
+      "default": 30,
+      "min": 1,
+      "max": 250,
+      "doc": "Age in years. The same seed at a greater age is the same tree, older."
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 25,
+      "doc": "Height in metres at this age. 0 lets the species and age decide."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes the tree."
+    },
+    {
+      "name": "lod",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "doc": "Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far, 3 distant (a few thousand polygons)."
+    }
+  ],
+  "nodes": {
+    "out": {
+      "type": "tree_grow",
+      "params": {
+        "species": "willow",
+        "age": "=ch(\"../age\")",
+        "height": "=ch(\"../height\")",
+        "seed": "=ch(\"../seed\")",
+        "lod": "=ch(\"../lod\")",
+        "materials": "plant/willow"
+      }
+    }
+  },
+  "output": "out"
+}

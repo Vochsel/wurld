@@ -1,0 +1,102 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/turf",
+    "name": "Mown turf",
+    "category": "plant",
+    "tags": [
+      "grass",
+      "lawn",
+      "turf",
+      "ground cover"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: instanced clumps from `ground_cover`.",
+    "description": "A square of mown lawn, each blade cut square at three to four centimetres.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          1.6500000000000001,
+          0.66,
+          2.4000000000000004
+        ],
+        "target": [
+          0,
+          0.024,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -1.8,
+        0,
+        -1.8
+      ],
+      "max": [
+        1.8,
+        0.06,
+        1.8
+      ]
+    }
+  },
+  "params": [
+    {
+      "name": "size",
+      "type": "float",
+      "default": 3,
+      "min": 0.5,
+      "max": 500,
+      "doc": "Side of the square patch in metres."
+    },
+    {
+      "name": "density",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 8,
+      "doc": "Scales the number of clumps for each square metre."
+    },
+    {
+      "name": "patchiness",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "doc": "0 covers evenly; 1 leaves bare ground between patches."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes the clumps and where they stand."
+    },
+    {
+      "name": "lod",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "doc": "Level of detail: 0 close, 1 mid, 2 far, 3 distant."
+    }
+  ],
+  "nodes": {
+    "out": {
+      "type": "ground_cover",
+      "params": {
+        "kind": "turf",
+        "size": "=ch(\"../size\")",
+        "density": "=ch(\"../density\")",
+        "patchiness": "=ch(\"../patchiness\")",
+        "seed": "=ch(\"../seed\")",
+        "lod": "=ch(\"../lod\")",
+        "materials": "plant/turf"
+      }
+    }
+  },
+  "output": "out"
+}

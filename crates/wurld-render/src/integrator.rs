@@ -22,6 +22,13 @@ pub(crate) struct Water {
 }
 
 const WATER_IOR: f32 = 1.333;
+/// Fog that catches less than this fraction of a ray's light is thin: see `trace`.
+const FOG_THIN: f32 = 0.3;
+/// Fog and mist scatter mostly forwards.
+const FOG_G: f32 = 0.55;
+/// A shadow ray is always traced when what it could add to the pixel is at least this
+/// (on the scale where a white card in the sun is 1); below, in proportion.
+const SHADOW_WORTH: f32 = 0.02;
 /// Roughness (GGX alpha) of the sun's glitter on water.
 const WATER_GLINT: f32 = 0.035;
 
@@ -341,11 +348,25 @@ impl World {
         vertex: &Vertex,
         time: f32,
         water: Option<usize>,
+        throughput: Vec3,
         sampler: &mut Sampler,
         rng: &mut Rng,
     ) -> Vec3 {
-        // The sun comes through the cloud layer's baked shadow; the sky is taken as if the
-        // clouds were part of it, which they nearly are: a cloud is about as bright as the sky it hides.
+        // A shadow ray that could add only a little is traced only sometimes, and counts for more
+        // when it is: deep in a canopy most of them would be spent on light too dim to see.
+        let weight = luminance(throughput);
+        let worth = |value: Vec3, rng: &mut Rng| -> f32 {
+            let keep = (luminance(value) * weight / SHADOW_WORTH).clamp(0.05, 1.0);
+            if keep >= 1.0 {
+                1.0
+            } else if rng.f32() < keep {
+                1.0 / keep
+            } else {
+                0.0
+            }
+        };
+        // The sun comes through the cloud layer's baked shadow; the sky's light already has
+        // the clouds in it ([`SkyDome::add_clouds`]).
         let (to_sun, to_sky) = (CloudSight::Shadow, CloudSight::Clear);
         let seed = sampler.hash(0x51);
         let mut sum = Vec3::ZERO;
@@ -354,9 +375,13 @@ impl World {
             let wi = sky.sample_sun(sampler.next2());
             let (f, pdf) = vertex.eval(wi);
             if f != Vec3::ZERO {
-                let tr = self.transmittance(vertex.origin(p, wi), wi, f32::MAX, time, seed, water, to_sun, rng);
                 let weight = power_heuristic(1.0 / sky.sun_solid_angle, pdf);
-                sum += f * sky.sun_radiance * tr * (sky.sun_solid_angle * weight);
+                let value = f * sky.sun_radiance * (sky.sun_solid_angle * weight);
+                let boost = worth(value, rng);
+                if boost > 0.0 {
+                    let tr = self.transmittance(vertex.origin(p, wi), wi, f32::MAX, time, seed, water, to_sun, rng);
+                    sum += value * tr * boost;
+                }
             }
         } else {
             sampler.next2();
@@ -364,8 +389,12 @@ impl World {
         let (wi, pdf_light) = sky.sample(sampler.next2());
         let (f, pdf) = vertex.eval(wi);
         if f != Vec3::ZERO && pdf_light > 0.0 {
-            let tr = self.transmittance(vertex.origin(p, wi), wi, f32::MAX, time, seed ^ 1, water, to_sky, rng);
-            sum += f * sky.radiance(wi) * tr * (power_heuristic(pdf_light, pdf) / pdf_light);
+            let value = f * sky.light(wi) * (power_heuristic(pdf_light, pdf) / pdf_light);
+            let boost = worth(value, rng);
+            if boost > 0.0 {
+                let tr = self.transmittance(vertex.origin(p, wi), wi, f32::MAX, time, seed ^ 1, water, to_sky, rng);
+                sum += value * tr * boost;
+            }
         }
         if !self.lights.is_empty() {
             let u = sampler.next2();
@@ -506,6 +535,9 @@ impl World {
     ) -> (Vec3, First) {
         let mut first = First::default();
         let mut first_open = true;
+        // After water is seen first, its albedo image shows what the water mirrors or covers,
+        // so the denoiser keeps reflections and the bed apart instead of smearing them.
+        let mut mirror_open = false;
         let mut seen = Vec3::ZERO; // light the camera sees directly: never clamped
         let mut gathered = Vec3::ZERO;
         let mut throughput = Vec3::ONE;
@@ -551,8 +583,9 @@ impl World {
 
             // Media between here and there.
             if has_media {
-                let mut event: Option<(f32, Vec3, Vec3, f32)> = None;
-                let mut cloud = None;
+                // A collision: where, the medium's albedo, what it emits, its phase function's g,
+                // and whether direct light at the point is still to be gathered.
+                let mut event: Option<(f32, Vec3, Vec3, f32, bool)> = None;
                 let mut reach = t_end;
                 if let Some(index) = water {
                     let body = &self.waters[index];
@@ -561,42 +594,73 @@ impl World {
                         reach = t;
                         let sigma = self.water_extinction(body);
                         // Collisions are drawn at the mean rate; the weight puts the colour back.
-                        event = Some((t, body.color * exp3(-(sigma - body.sigma) * t), Vec3::ZERO, 0.6));
+                        event = Some((t, body.color * exp3(-(sigma - body.sigma) * t), Vec3::ZERO, 0.6, true));
                     } else {
                         throughput *= exp3(-(self.water_extinction(body) - body.sigma) * t_end.min(1e4));
-                    }
-                } else {
-                    if let Some(fog) = &self.fog
-                        && let Some(t) = fog.sample(o, d, reach, sampler.next1())
-                    {
-                        reach = t;
-                        event = Some((t, fog.albedo, Vec3::ZERO, 0.55));
-                    }
-                    if sees_clouds
-                        && let Some(clouds) = &self.clouds
-                        && let Some(t) = clouds.sample(o, d, reach, &mut rng)
-                    {
-                        reach = t;
-                        cloud = Some((clouds, t));
                     }
                 }
                 for volume in &self.volumes {
                     if let Some((t, value)) = volume.sample(o, d, reach, &mut rng) {
                         reach = t;
-                        event = Some((t, volume.albedo, volume.emission * value, 0.3));
-                        cloud = None;
+                        event = Some((t, volume.albedo, volume.emission * value, 0.3, true));
                     }
                 }
-                if let Some((clouds, t)) = cloud {
-                    // A cloud's light is worked out where the ray stops in it; the path ends there.
-                    self.aerial(o, d, t, water, &mut throughput, |v| add(&mut seen, &mut gathered, v));
-                    let sky = &self.sky;
-                    let (sun, ambient) = clouds.glow(o + d * t, d.dot(sky.sun_direction));
-                    let light = sky.sun_radiance * (sky.sun_solid_angle * sun) + sky.mean * ambient;
-                    add(&mut seen, &mut gathered, throughput * light);
-                    break;
+                if water.is_none()
+                    && let Some(fog) = &self.fog
+                {
+                    let (u_within, u_event) = (sampler.next1(), sampler.next1());
+                    // Thin fog rarely stops a ray, and when it does the sunlight it scatters is
+                    // bright: left to chance, that is a white speck in one pixel in fifty. So the
+                    // light fog scatters once towards the eye is gathered on every stretch of
+                    // every path, at one point chosen along it and weighted by the fraction the
+                    // fog catches.
+                    let mut thin = true;
+                    if let Some((t, caught)) = fog.sample_within(o, d, reach, u_within) {
+                        thin = caught < FOG_THIN;
+                        let p = o + d * t;
+                        let vertex = Vertex::Medium {
+                            direction: d,
+                            albedo: fog.albedo,
+                            g: FOG_G,
+                        };
+                        // Light scattered more than once is, in thin fog, a small soft addition
+                        // that chance would again turn into specks; there it is taken as a
+                        // brightening of the first scattering by what a second ray would catch.
+                        let again = if thin { fog.scatters_again(p) } else { Vec3::ONE };
+                        let weight = throughput * caught;
+                        let direct = self.direct(p, &vertex, time, water, weight, sampler, &mut rng);
+                        add(&mut seen, &mut gathered, weight * direct * again);
+                    }
+                    // In thick fog chance decides whether the path carries on from inside it, for
+                    // light scattered more than once; that happens often enough there to be smooth.
+                    if !thin && let Some(t) = fog.sample(o, d, reach, u_event) {
+                        reach = t;
+                        event = Some((t, fog.albedo, Vec3::ZERO, FOG_G, false));
+                    }
                 }
-                if let Some((t, albedo, emission, g)) = event {
+                // The cloud layer, where it shows sharply, is looked through on the way: it adds
+                // its light and dims what is behind it, and the path carries on.
+                if sees_clouds
+                    && water.is_none()
+                    && let Some(clouds) = &self.clouds
+                {
+                    let sky = &self.sky;
+                    let cloud = clouds.march(o, d, reach, rng.f32(), true, d.dot(sky.sun_direction));
+                    if cloud.through < 1.0 {
+                        let mut light = sky.sun_radiance * (sky.sun_solid_angle * cloud.sun) + sky.mean * cloud.ambient;
+                        // The air between here and the cloud hazes it like anything else far away.
+                        let mut clear = Vec3::ONE;
+                        let mut haze = Vec3::ZERO;
+                        self.aerial(o, d, cloud.distance, water, &mut clear, |v| haze += v);
+                        light = light * clear + haze * (1.0 - cloud.through);
+                        add(&mut seen, &mut gathered, throughput * light);
+                        throughput *= cloud.through;
+                        if cloud.through <= 0.0 {
+                            break;
+                        }
+                    }
+                }
+                if let Some((t, albedo, emission, g, lit)) = event {
                     if first_open {
                         // The auxiliary images describe the surface behind the haze, not the haze.
                         first_open = false;
@@ -638,8 +702,10 @@ impl World {
                         albedo,
                         g,
                     };
-                    let direct = self.direct(p, &vertex, time, water, sampler, &mut rng);
-                    gathered += throughput * direct;
+                    if lit {
+                        let direct = self.direct(p, &vertex, time, water, throughput, sampler, &mut rng);
+                        gathered += throughput * direct;
+                    }
                     throughput *= albedo;
                     sees_clouds = false;
                     let scattered = sample_hg(d, g, sampler.next2());
@@ -693,7 +759,10 @@ impl World {
                         power_heuristic(last_pdf, pdf_light)
                     }
                 };
-                let mut radiance = sky.radiance(d) * weight(sky.pdf(d));
+                // Where the cloud layer was traced along this ray, the sky behind it is clear;
+                // otherwise the clouds are part of the sky's light.
+                let seen_sky = if sees_clouds { sky.radiance(d) } else { sky.light(d) };
+                let mut radiance = seen_sky * weight(sky.pdf(d));
                 if sky.in_sun(d) && !skip_sun {
                     radiance += sky.sun_radiance * weight(1.0 / sky.sun_solid_angle);
                 }
@@ -713,6 +782,8 @@ impl World {
                         body.wave_height,
                         body.wave_length,
                         body.flow,
+                        // About what a pixel of a 1000-pixel-wide frame covers of the surface.
+                        h.t * 0.001 / d.dot(s.geometric_normal).abs().max(0.05),
                     );
                     if s.geometric_normal.y > 0.0 { n } else { -n }
                 } else {
@@ -739,6 +810,7 @@ impl World {
                         object: -2 - index as i32,
                         material: -2,
                     };
+                    mirror_open = true;
                 }
                 if bounces >= self.max_bounces {
                     break;
@@ -770,7 +842,15 @@ impl World {
                         gathered += throughput * f * fresnel * self.sky.sun_radiance * self.sky.sun_solid_angle * tr;
                     }
                 }
-                if sampler.next1() < reflectance {
+                // Seen from the air the mirrored sky is far brighter than the depths, so the
+                // reflection is followed more often than its share and weighted down to match.
+                let pick = if entering {
+                    (4.0 * reflectance / (1.0 + 3.0 * reflectance)).clamp(0.0, 1.0)
+                } else {
+                    reflectance
+                };
+                if sampler.next1() < pick {
+                    throughput *= reflectance / pick.max(1e-6);
                     d = (normal * (2.0 * cos_o) - wo).normalize();
                     if d.dot(geometric) <= 0.0 {
                         d = (d - geometric * (2.0 * d.dot(geometric))).normalize();
@@ -779,6 +859,7 @@ impl World {
                     skip_sun = entering;
                     counted = false;
                 } else {
+                    throughput *= (1.0 - reflectance) / (1.0 - pick).max(1e-6);
                     let sin2_t = (1.0 - cos_o * cos_o) / (eta * eta);
                     let cos_t = (1.0 - sin2_t).max(0.0).sqrt();
                     d = (normal * (cos_o / eta - cos_t) - wo / eta).normalize();
@@ -813,6 +894,10 @@ impl World {
                 normal = (normal + wo * (0.02 - normal.dot(wo))).normalize();
             }
             let base = (pattern.base_color * s.color).clamp(Vec3::ZERO, Vec3::ONE);
+            if mirror_open {
+                mirror_open = false;
+                first.albedo = base;
+            }
             if first_open {
                 first_open = false;
                 first = First {
@@ -853,7 +938,7 @@ impl World {
                     wo: wo_local,
                     geometric,
                 };
-                let direct = self.direct(s.smooth_position, &vertex, time, water, sampler, &mut rng);
+                let direct = self.direct(s.smooth_position, &vertex, time, water, throughput, sampler, &mut rng);
                 gathered += throughput * direct;
             }
             let Some(sample) = bsdf.sample(wo_local, sampler.next2(), sampler.next1()) else {

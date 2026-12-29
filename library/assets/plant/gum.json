@@ -5,21 +5,90 @@
     "id": "plant/gum",
     "name": "Gum tree",
     "category": "plant",
-    "tags": ["tree", "eucalypt", "native", "australia", "open crown"],
+    "tags": [
+      "tree",
+      "eucalypt",
+      "native",
+      "australia",
+      "open crown"
+    ],
     "licence": "CC0-1.0",
     "author": "WURLD",
-    "source": "Procedural, after the habit table of legacy/src/engine/plants/grow.js.",
-    "description": "A tall eucalypt with a pale, smooth trunk bare for half its height, a few steep boughs and an open crown of hanging lance leaves.",
-    "preview": {"camera": {"name": "preview", "position": [29.38, 24.42, 43.65], "target": [-0.06, 11.62, 1.6], "fov": 35}},
-    "bounds": {"min": [-8.6, -0.16, -5.7], "max": [8.48, 23.4, 8.9]}
+    "source": "Procedural: grown year by year by `tree_grow` from the `eucalyptus` species preset.",
+    "description": "A tall eucalypt with a pale, smooth trunk bare for much of its height, a few steep boughs and an open crown of hanging sickle leaves.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          27.1,
+          8.3,
+          36.5
+        ],
+        "target": [
+          0,
+          10.3,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -8.38,
+        -0.18,
+        -7.32
+      ],
+      "max": [
+        7.82,
+        20.67,
+        6.07
+      ]
+    }
   },
   "params": [
-    {"name": "height", "type": "float", "default": 22, "min": 6.6, "max": 35.2, "doc": "Height in metres. The trunk thickens with it."},
-    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
-    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+    {
+      "name": "age",
+      "type": "float",
+      "default": 40,
+      "min": 1,
+      "max": 250,
+      "doc": "Age in years. The same seed at a greater age is the same tree, older."
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 22,
+      "min": 6.6,
+      "max": 45,
+      "doc": "Height in metres at this age. 0 lets the species and age decide."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes the tree."
+    },
+    {
+      "name": "lod",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "doc": "Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far, 3 distant (a few thousand polygons)."
+    }
   ],
   "nodes": {
-    "out": {"type": "tree", "params": {"height": "=ch(\"../height\")", "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/gum", "crown_width": 0.66, "crown_base": 0.42, "crown_shape": "round", "trunk_radius": "=0.36 * ch(\"../height\") / 22", "fork_height": 0.46, "forks": 3, "branches": 18, "children": 4, "levels": 3, "branch_angle": 44, "gravity": 0.3, "gnarl": 0.8, "lean": 0.04, "leaf_shape": "lance", "leaf_length": 0.22, "leaf_width": 0.04, "leaf_droop": 0.7, "spray_length": 1.0, "spray_leaves": 14, "spray_twigs": 4, "density": 3.4, "bark_color": [0.624, 0.5583, 0.4508], "bark_color2": [0.3325, 0.2747, 0.2016], "leaf_color": [0.0908, 0.162, 0.0782], "leaf_color2": [0.2542, 0.3372, 0.1683], "leaf_gloss": 0.5}}
+    "out": {
+      "type": "tree_grow",
+      "params": {
+        "species": "eucalyptus",
+        "age": "=ch(\"../age\")",
+        "height": "=ch(\"../height\")",
+        "seed": "=ch(\"../seed\")",
+        "lod": "=ch(\"../lod\")",
+        "materials": "plant/gum"
+      }
+    }
   },
   "output": "out"
 }

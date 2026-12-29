@@ -1,0 +1,190 @@
+{
+  "wurld": 1,
+  "kind": "place",
+  "meta": {
+    "id": "frostwood",
+    "name": "Frostwood",
+    "category": "landscape",
+    "tags": ["snow", "pine", "forest", "winter", "generated"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Invented: rolling noise for the ground, a track along two sines, pines by a noise mask.",
+    "description": "A pine wood under deep snow on a still winter morning. A track winds through it between drifts; pines of every age stand close, some white with rime; boulders wear pillows of snow and dead grass stands through in the glades. The sun stays low, so trunks throw long blue shadows and the haze between them catches the light."
+  },
+  "params": [
+    {"name": "seed", "type": "int", "default": 3, "doc": "Grows another wood."},
+    {"name": "hour", "type": "float", "default": 10.6, "min": 0, "max": 24, "doc": "Local hour of day on 10 February at 49 N. The sun is up from about 7:20 to 17:10 and stays low."},
+    {"name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "coastal", "mist", "overcast", "rain", "golden_hour", "night"], "doc": "The sky: clear, scattered cloud, mist, overcast, rain (read as snow cloud), a low evening sun, or moonlight."},
+    {"name": "haze", "type": "float", "default": 1, "min": 0, "max": 4, "doc": "How much frozen haze hangs between the trees. 0 clears it."},
+    {"name": "tree_lod", "type": "int", "default": 2, "min": 0, "max": 3, "doc": "Level of detail of the trees: 0 hero, 1 mid, 2 far, 3 distant stand-ins."}
+  ],
+  "nodes": {
+    "assembled": {"type": "scene_output", "inputs": {"geometry": ["ground", "trees", "stones", "caps", "tussocks"]}},
+    "cap": {"type": "material_assign", "inputs": {"in": "cap_shape", "material": "snow"}},
+    "cap_ball": {"type": "sphere", "params": {"radius": 0.5}},
+    "cap_shape": {"type": "transform", "inputs": {"in": "cap_ball"}, "params": {"scale": [0.92, 0.38, 0.8], "translate": [0, 0.33, 0]}},
+    "caps": {"type": "copy_to_points", "inputs": {"geometry": "cap", "points": "stone_sizes"}, "note": "A pillow of snow on every boulder."},
+    "drift": {
+      "type": "hf_noise",
+      "inputs": {"in": "patches"},
+      "params": {"layer": "drift", "kind": "billow", "amplitude": 1, "frequency": 0.045, "octaves": 3, "mode": "set", "seed": "=ch(\"../seed\")"}
+    },
+    "flat": {"type": "hf_create", "params": {"size": [1600, 0, 1600], "cell": 2.5}},
+    "ground": {"type": "material_assign", "inputs": {"in": "ground_paint", "material": "snow"}},
+    "ground_mesh": {"type": "hf_mesh", "inputs": {"in": "zones"}, "params": {"lod": "clipmap", "inner": 260, "levels": 3, "layers": "track forest drift patch"}},
+    "ground_paint": {
+      "type": "wrangle",
+      "inputs": {"in": "ground_mesh"},
+      "params": {
+        "code": "n = fbm(@P * 0.5, 3) * 0.5 + 0.5; snow = lerp(vec3(0.8, 0.84, 0.9), vec3(0.93, 0.94, 0.96), @drift * 0.6 + 0.4 * n); rut = smoothstep(0.25, 0.05, abs(abs(@P.x - (38 * sin(@P.z * 0.011 + rand(ch(\"../seed\")) * 6.2832) + 14 * sin(@P.z * 0.031 + 0.8))) - 0.85)); @Cd = lerp(snow, vec3(0.66, 0.68, 0.72), @track * (0.25 + 0.5 * rut));"
+      },
+      "note": "Snow, a little blue in the hollows, packed and greyer along the track with two wheel ruts."
+    },
+    "haze": {
+      "type": "scene_fog",
+      "inputs": {"scene": "sky"},
+      "params": {"density": "=ch(\"../haze\") * 0.0011", "base": 20, "falloff": 60, "color": [0.86, 0.89, 0.95]},
+      "note": "Frozen haze between the trunks, so the low sun throws shafts through the wood."
+    },
+    "hills": {
+      "type": "hf_noise",
+      "inputs": {"in": "flat"},
+      "params": {"kind": "fbm", "amplitude": 70, "frequency": 0.0019, "octaves": 5, "seed": "=ch(\"../seed\")"}
+    },
+    "near": {"type": "curve", "params": {"points": "-160 -120, 160 -120, 160 260, -160 260", "closed": true}},
+    "out": {"type": "null", "inputs": {"in": "view_high"}},
+    "patches": {
+      "type": "hf_noise",
+      "inputs": {"in": "hills"},
+      "params": {"layer": "patch", "kind": "fbm", "amplitude": 1, "frequency": 0.012, "octaves": 3, "mode": "set", "seed": "=ch(\"../seed\")"}
+    },
+    "pine": {"type": "asset:plant/pine", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "pine_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "pine_spots"},
+      "params": {
+        "code": "i@variant = floor(rand(@id) * 5); r = rand(@id, 1); @pscale = 0.45 + 0.85 * r * (0.5 + @patch); f = rand(@id, 2); @Cd = lerp(vec3(0.95, 1.05, 1.05), vec3(1.9, 2.1, 2.3), f * f);"
+      },
+      "note": "Pines of every age. The tint frosts some of them: rime on the needles."
+    },
+    "pine_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "zones", "region": "site"},
+      "params": {"spacing": 6.2, "density": "forest", "layers": "patch", "seed": "=ch(\"../seed\")"}
+    },
+    "pines": {"type": "foreach", "inputs": {"body": "pine"}, "params": {"count": 5, "mode": "pack"}},
+    "site": {"type": "curve", "params": {"points": "-700 -700, 700 -700, 700 700, -700 700", "closed": true}},
+    "sky": {
+      "type": "scene_environment",
+      "inputs": {"scene": "assembled"},
+      "params": {
+        "weather": "=ch(\"../weather\")",
+        "hour": "=ch(\"../hour\")",
+        "latitude": 49,
+        "longitude": 13.5,
+        "month": 2,
+        "day": 10,
+        "utc_offset": 1,
+        "seed": "=ch(\"../seed\")"
+      },
+      "note": "The Bohemian Forest in February: the sun climbs to 27 degrees at noon."
+    },
+    "snow": {
+      "type": "material",
+      "params": {
+        "name": "frostwood/snow",
+        "base_color": [1, 1, 1],
+        "roughness": 0.6,
+        "subsurface": 0.2,
+        "pattern": "noise",
+        "pattern_space": "world",
+        "pattern_scale": 0.35,
+        "pattern_color": [0.93, 0.94, 0.97],
+        "pattern_bump": 0.02
+      }
+    },
+    "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.55 + 0.08 * $ITER"}},
+    "stone_kinds": {"type": "foreach", "inputs": {"body": "stone"}, "params": {"count": 5, "mode": "pack"}},
+    "stone_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "stone_spots"},
+      "params": {
+        "code": "r = rand(@id); i@variant = floor(rand(@id, 4) * 5); @pscale = 0.5 + 2.2 * r * r; @P.y -= 0.22 * @pscale; @Cd = lerp(vec3(0.5, 0.52, 0.56), vec3(0.85, 0.86, 0.9), rand(@id, 1));"
+      }
+    },
+    "stone_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "zones", "region": "near"},
+      "params": {"spacing": 9, "density": "glade", "density_scale": 0.5, "seed": 3}
+    },
+    "stones": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "stone_sizes"}, "params": {"random_yaw": true}},
+    "track": {
+      "type": "wrangle",
+      "inputs": {"in": "track_axis"},
+      "params": {"code": "@P.x = 38 * sin(@P.z * 0.011 + rand(ch(\"../seed\")) * 6.2832) + 14 * sin(@P.z * 0.031 + 0.8);"},
+      "note": "A forest track that winds from north to south."
+    },
+    "track_axis": {"type": "line", "params": {"from": [0, 0, -780], "to": [0, 0, 780], "points": 160}},
+    "track_bed": {
+      "type": "hf_carve",
+      "inputs": {"in": "drift", "curves": "track"},
+      "params": {"half_width": 2.2, "falloff": 5, "elevation": "terrain", "offset": -0.15, "smooth": 20, "spacing": 5, "mask": "track"}
+    },
+    "trees": {"type": "copy_to_points", "inputs": {"geometry": "pines", "points": "pine_sizes"}, "params": {"random_yaw": true}},
+    "tussock": {"type": "asset:plant/tussock", "params": {"seed": "=$ITER", "lod": 1}},
+    "tussock_kinds": {"type": "foreach", "inputs": {"body": "tussock"}, "params": {"count": 3, "mode": "pack"}},
+    "tussock_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "tussock_spots"},
+      "params": {
+        "code": "i@variant = floor(rand(@id) * 3); @pscale = 0.5 + 0.8 * rand(@id, 1); @P.y -= 0.05; @Cd = lerp(vec3(1.4, 1.2, 0.8), vec3(2.2, 1.9, 1.2), rand(@id, 2));"
+      },
+      "note": "Dead grass standing through the snow."
+    },
+    "tussock_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "zones", "region": "near"},
+      "params": {"spacing": 2.4, "density": "glade", "density_scale": 0.4, "seed": 22}
+    },
+    "tussocks": {"type": "copy_to_points", "inputs": {"geometry": "tussock_kinds", "points": "tussock_sizes"}, "params": {"random_yaw": true}},
+    "view_glade": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_main", "terrain": "zones"},
+      "params": {
+        "name": "glade",
+        "position": ["=38 * sin(120 * 0.011 + rand(ch(\"../seed\")) * 6.2832) + 14 * sin(120 * 0.031 + 0.8) + 30", 1.4, 120],
+        "target": ["=38 * sin(60 * 0.011 + rand(ch(\"../seed\")) * 6.2832) + 14 * sin(60 * 0.031 + 0.8) + -10", 4, 60],
+        "above_ground": true,
+        "fov": 42
+      },
+      "note": "From a glade, back towards the track, the sun behind."
+    },
+    "view_high": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_glade", "terrain": "zones"},
+      "params": {"name": "high", "position": [260, 150, -300], "target": [0, 30, 0], "above_ground": false, "fov": 45},
+      "note": "Over the tree tops."
+    },
+    "view_main": {
+      "type": "scene_camera",
+      "inputs": {"scene": "haze", "terrain": "zones"},
+      "params": {
+        "name": "main",
+        "position": ["=38 * sin(-40 * 0.011 + rand(ch(\"../seed\")) * 6.2832) + 14 * sin(-40 * 0.031 + 0.8) + 0.6", 1.6, -40],
+        "target": ["=38 * sin(40 * 0.011 + rand(ch(\"../seed\")) * 6.2832) + 14 * sin(40 * 0.031 + 0.8)", 3.5, 40],
+        "above_ground": true,
+        "fov": 48
+      },
+      "note": "On the track, looking south into the low sun."
+    },
+    "zones": {
+      "type": "hf_wrangle",
+      "inputs": {"in": "track_bed"},
+      "params": {
+        "code": "s = 38 * sin(@P.z * 0.011 + rand(ch(\"../seed\")) * 6.2832) + 14 * sin(@P.z * 0.031 + 0.8); @d = abs(@P.x - s); @height += 0.35 * @drift * (1 - @track); @forest = smoothstep(7, 18, @d) * smoothstep(0.4, 0.58, @patch + 0.12 * smoothstep(60, 10, @d)) ; @glade = (1 - @forest) * (1 - @track);"
+      },
+      "note": "Snow lies in soft drifts. Pines stand close to the track and thin out into glades where `patch` is low."
+    }
+  },
+  "output": "out"
+}

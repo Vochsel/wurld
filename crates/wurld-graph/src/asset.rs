@@ -25,6 +25,23 @@ pub trait AssetResolver: Send + Sync {
             message: "this resolver holds no data files".into(),
         })
     }
+
+    /// A fingerprint of a data file's bytes, or 0 if it cannot be read. The
+    /// planner mixes it into the hash of a node that declares the file with
+    /// [`crate::NodeDef::reads_data`], so replacing the file recooks the node
+    /// and everything downstream. The default hashes the bytes on every call;
+    /// resolvers that can tell cheaply whether a file changed should remember
+    /// the answer.
+    fn data_stamp(&self, path: &str) -> u64 {
+        self.data(path).map_or(0, |bytes| stamp_of(&bytes))
+    }
+}
+
+/// The fingerprint [`AssetResolver::data_stamp`] gives for these bytes.
+pub fn stamp_of(bytes: &[u8]) -> u64 {
+    let mut hasher = wurld_core::hash::StableHasher::new();
+    hasher.u64(bytes.len() as u64).bytes(bytes);
+    hasher.finish()
 }
 
 /// True if a data path is relative, uses `/` and stays inside the library.
@@ -41,6 +58,7 @@ fn data_path_is_safe(path: &str) -> bool {
 pub struct MemoryResolver {
     assets: BTreeMap<String, Arc<Graph>>,
     data: BTreeMap<String, Arc<[u8]>>,
+    stamps: BTreeMap<String, u64>,
 }
 
 impl MemoryResolver {
@@ -65,7 +83,9 @@ impl MemoryResolver {
     /// `places/teven/survey/geo.bin`. In wasm the host fetches the bytes and
     /// hands them over before cooking.
     pub fn insert_data(&mut self, path: &str, bytes: impl Into<Arc<[u8]>>) {
-        self.data.insert(path.to_owned(), bytes.into());
+        let bytes = bytes.into();
+        self.stamps.insert(path.to_owned(), stamp_of(&bytes));
+        self.data.insert(path.to_owned(), bytes);
     }
 }
 
@@ -87,6 +107,10 @@ impl AssetResolver for MemoryResolver {
             message: "no such data file; add it with `insert_data`".into(),
         })
     }
+
+    fn data_stamp(&self, path: &str) -> u64 {
+        self.stamps.get(path).copied().unwrap_or(0)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -102,6 +126,8 @@ mod fs {
         assets: PathBuf,
         cache: Mutex<BTreeMap<String, Arc<Graph>>>,
         data: Mutex<BTreeMap<String, Arc<[u8]>>>,
+        /// Per data file: its length and modification time when last hashed, and the hash.
+        stamps: Mutex<BTreeMap<String, (u64, Option<std::time::SystemTime>, u64)>>,
     }
 
     impl FsResolver {
@@ -112,6 +138,7 @@ mod fs {
                 assets: library.as_ref().join("assets"),
                 cache: Mutex::default(),
                 data: Mutex::default(),
+                stamps: Mutex::default(),
             }
         }
 
@@ -191,6 +218,33 @@ mod fs {
             cache.insert(path.to_owned(), bytes.clone());
             Ok(bytes)
         }
+
+        fn data_stamp(&self, path: &str) -> u64 {
+            if !data_path_is_safe(path) {
+                return 0;
+            }
+            // The file's length and modification time say whether it changed
+            // since it was last hashed; only then is it read again.
+            let Ok(meta) = std::fs::metadata(self.library.join(path)) else {
+                return 0;
+            };
+            let seen = (meta.len(), meta.modified().ok());
+            {
+                let stamps = self.stamps.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(&(len, modified, stamp)) = stamps.get(path)
+                    && (len, modified) == seen
+                {
+                    return stamp;
+                }
+            }
+            self.data.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+            let stamp = self.data(path).map_or(0, |bytes| stamp_of(&bytes));
+            self.stamps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(path.to_owned(), (seen.0, seen.1, stamp));
+            stamp
+        }
     }
 }
 
@@ -208,6 +262,38 @@ mod data_tests {
         assert_eq!(&*resolver.data("places/x/table.bin").unwrap(), &[1, 2, 3]);
         let error = resolver.data("places/x/missing.bin").unwrap_err().to_string();
         assert!(error.contains("places/x/missing.bin"), "{error}");
+    }
+
+    #[test]
+    fn data_stamps_follow_the_bytes() {
+        let mut resolver = MemoryResolver::new();
+        assert_eq!(
+            resolver.data_stamp("places/x/table.bin"),
+            0,
+            "a missing file stamps as 0"
+        );
+        resolver.insert_data("places/x/table.bin", vec![1u8, 2, 3]);
+        let first = resolver.data_stamp("places/x/table.bin");
+        assert_eq!(first, stamp_of(&[1, 2, 3]));
+        resolver.insert_data("places/x/table.bin", vec![1u8, 2, 4]);
+        assert_ne!(resolver.data_stamp("places/x/table.bin"), first);
+
+        let folder = std::env::temp_dir().join(format!("wurld-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("data")).unwrap();
+        std::fs::write(folder.join("data/a.bin"), [1u8, 2, 3]).unwrap();
+        let files = FsResolver::new(&folder);
+        let before = files.data_stamp("data/a.bin");
+        assert_eq!(before, first);
+        // A different length is always noticed, whatever the clock's resolution.
+        std::fs::write(folder.join("data/a.bin"), [1u8, 2, 3, 4]).unwrap();
+        assert_ne!(files.data_stamp("data/a.bin"), before);
+        assert_eq!(
+            &*files.data("data/a.bin").unwrap(),
+            &[1, 2, 3, 4],
+            "and the new bytes are served"
+        );
+        assert_eq!(files.data_stamp("../etc/passwd"), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

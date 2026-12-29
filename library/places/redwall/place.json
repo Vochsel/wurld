@@ -1,0 +1,195 @@
+{
+  "wurld": 1,
+  "kind": "place",
+  "meta": {
+    "id": "redwall",
+    "name": "Redwall Canyon",
+    "category": "landscape",
+    "tags": ["desert", "canyon", "sandstone", "mesa", "generated"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Invented. A plateau of noise, a canyon along two sines, terraces for the beds of rock, then slumping and rain.",
+    "description": "A sandstone canyon in the desert: banded red walls 120 m high stepping back in ledges, side canyons and alcoves, fallen blocks at the foot of the walls, and a dry wash winding down a floor of red sand and grey brush. Best late in the day, when one wall burns and the other is in shade."
+  },
+  "params": [
+    {"name": "seed", "type": "int", "default": 11, "doc": "Cuts another canyon."},
+    {"name": "hour", "type": "float", "default": 14.4, "min": 0, "max": 24, "doc": "Local hour of day in early October at 36.9 N. Sunset is about 18:00; by mid afternoon the west wall throws its shadow across the floor."},
+    {"name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "coastal", "mist", "overcast", "rain", "golden_hour", "night"], "doc": "The sky: clear, scattered cloud, mist, overcast, rain, a low evening sun, or moonlight."},
+    {"name": "erosion", "type": "int", "default": 90000, "min": 0, "max": 1000000, "doc": "Raindrops that streak the walls and wash the floor."}
+  ],
+  "nodes": {
+    "assembled": {"type": "scene_output", "inputs": {"geometry": ["ground", "stones", "pebbles", "bushes", "tussocks"]}},
+    "benches": {"type": "hf_terrace", "inputs": {"in": "cut"}, "params": {"step": 19, "sharpness": 0.86, "offset": 4}},
+    "bush": {"type": "asset:plant/shrub", "params": {"seed": "=$ITER", "lod": 1}},
+    "bush_kinds": {"type": "foreach", "inputs": {"body": "bush"}, "params": {"count": 3, "mode": "pack"}},
+    "bush_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "bush_spots"},
+      "params": {
+        "code": "i@variant = floor(rand(@id) * 3); @pscale = 0.35 + 0.6 * rand(@id, 1); @Cd = lerp(vec3(0.95, 0.85, 0.75), vec3(1.45, 1.25, 1.1), rand(@id, 2));"
+      },
+      "note": "Sagebrush: the library shrub, small and greyed."
+    },
+    "bush_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "zones", "region": "site"},
+      "params": {"spacing": 5, "density": "scrub", "density_scale": 0.55, "seed": 21}
+    },
+    "bushes": {"type": "copy_to_points", "inputs": {"geometry": "bush_kinds", "points": "bush_sizes"}, "params": {"random_yaw": true}},
+    "cut": {
+      "type": "hf_wrangle",
+      "inputs": {"in": "grit"},
+      "params": {
+        "code": "s = 150 * sin(@P.z * 0.0075 + rand(ch(\"../seed\")) * 6.2832) + 55 * sin(@P.z * 0.019 + 1.7); @d = abs(@P.x - s); reach = @d - 150 * @side * smoothstep(40, 220, @d) + 30 * (@grit - 0.5); wall = smoothstep(58, 140, reach); rim = 118 + 55 * @mesa; @height = wall * rim + 2.5 * smoothstep(8, 30, @d) * (1 - wall) + 6 * (@grit - 0.5) * (1 - wall) * smoothstep(12, 40, @d) - 1.2 * smoothstep(9, 4, @d) + @P.z * 0.004; @floor = 1 - smoothstep(0, 0.12, wall);"
+      },
+      "note": "A plateau cut by a winding canyon about 120 m deep. Ridged noise pushes side canyons and alcoves into the walls; a dry wash runs down the middle of the floor."
+    },
+    "eroded": {
+      "type": "hf_erode",
+      "inputs": {"in": "talus"},
+      "params": {"droplets": "=ch(\"../erosion\")", "radius": 2, "erosion": 0.22, "seed": "=ch(\"../seed\")"}
+    },
+    "flat": {"type": "hf_create", "params": {"size": [2800, 0, 2800], "cell": 3.5}},
+    "grit": {
+      "type": "hf_noise",
+      "inputs": {"in": "side"},
+      "params": {"layer": "grit", "kind": "fbm", "amplitude": 1, "frequency": 0.02, "octaves": 3, "mode": "set", "seed": "=ch(\"../seed\")"}
+    },
+    "ground": {"type": "material_assign", "inputs": {"in": "ground_paint", "material": "stone_mat"}},
+    "ground_mesh": {
+      "type": "hf_mesh",
+      "inputs": {"in": "zones"},
+      "params": {"lod": "clipmap", "inner": 520, "levels": 3, "layers": "steep wash floor flow grit mesa debris"}
+    },
+    "ground_paint": {
+      "type": "wrangle",
+      "inputs": {"in": "ground_mesh"},
+      "params": {
+        "code": "n = fbm(@P * 0.02, 3) * 0.5 + 0.5; n2 = fbm(@P * 0.3 + vec3(5, 0, 9), 3) * 0.5 + 0.5; h = @P.y + 5 * n; b1 = smoothstep(-0.2, 0.2, sin(h * 0.37)); b2 = smoothstep(-0.4, 0.4, sin(h * 0.093 + 1.3)); b3 = smoothstep(0.55, 0.9, sin(h * 0.21 + 4)); rock = lerp(vec3(0.42, 0.14, 0.06), vec3(0.6, 0.25, 0.1), b1); rock = lerp(rock, vec3(0.3, 0.09, 0.045), b2 * 0.55); rock = lerp(rock, vec3(0.72, 0.5, 0.3), b3 * 0.8); rock = rock * (0.8 + 0.4 * n2); rock = lerp(rock, rock * vec3(0.5, 0.42, 0.4), @flow * 0.7 * @steep); sand = lerp(vec3(0.55, 0.3, 0.15), vec3(0.7, 0.45, 0.24), n) * (0.9 + 0.2 * n2); top = lerp(vec3(0.5, 0.26, 0.13), vec3(0.62, 0.38, 0.2), n2); c = lerp(lerp(top, sand, @floor), rock, @steep); c = lerp(c, vec3(0.74, 0.56, 0.36) * (0.9 + 0.2 * n2), @wash * @floor); @Cd = c;"
+      },
+      "note": "Banded sandstone on the walls: thin beds, broad dark bands and pale caprock ledges, streaked where water runs; red sand on the floor and a paler wash."
+    },
+    "mesa": {
+      "type": "hf_noise",
+      "inputs": {"in": "flat"},
+      "params": {"layer": "mesa", "kind": "fbm", "amplitude": 1, "frequency": 0.0016, "octaves": 5, "mode": "set", "warp": 120, "seed": "=ch(\"../seed\")"}
+    },
+    "out": {"type": "null", "inputs": {"in": "view_high"}},
+    "pebble_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "pebble_spots"},
+      "params": {
+        "code": "r = rand(@id); i@variant = floor(rand(@id, 4) * 6); @pscale = 0.12 + 0.5 * r * r; @P.y -= 0.1 * @pscale; @Cd = lerp(vec3(1.0, 0.6, 0.4), vec3(1.9, 1.5, 1.1), rand(@id, 1));"
+      }
+    },
+    "pebble_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "zones", "region": "site"},
+      "params": {"spacing": 1.3, "density": "wash", "density_scale": 0.35, "seed": 4}
+    },
+    "pebbles": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "pebble_sizes"}, "params": {"random_yaw": true}},
+    "side": {
+      "type": "hf_noise",
+      "inputs": {"in": "mesa"},
+      "params": {
+        "layer": "side",
+        "kind": "ridged",
+        "amplitude": 1,
+        "frequency": 0.0032,
+        "octaves": 4,
+        "mode": "set",
+        "warp": 80,
+        "offset": [500, 0, 200],
+        "seed": "=ch(\"../seed\")"
+      }
+    },
+    "site": {"type": "curve", "params": {"points": "-700 -900, 700 -900, 700 900, -700 900", "closed": true}},
+    "sky": {
+      "type": "scene_environment",
+      "inputs": {"scene": "assembled"},
+      "params": {
+        "weather": "=ch(\"../weather\")",
+        "hour": "=ch(\"../hour\")",
+        "latitude": 36.9,
+        "longitude": -111.5,
+        "month": 10,
+        "day": 5,
+        "utc_offset": -7,
+        "seed": "=ch(\"../seed\")"
+      },
+      "note": "The Colorado Plateau in early October."
+    },
+    "steep": {"type": "hf_mask_slope", "inputs": {"in": "eroded"}, "params": {"layer": "steep", "from": 30, "to": 52}},
+    "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.55 + 0.08 * $ITER"}},
+    "stone_kinds": {"type": "foreach", "inputs": {"body": "stone"}, "params": {"count": 6, "mode": "pack"}},
+    "stone_mat": {
+      "type": "material",
+      "params": {
+        "name": "redwall/ground",
+        "base_color": [1, 1, 1],
+        "roughness": 0.93,
+        "pattern": "noise",
+        "pattern_space": "world",
+        "pattern_scale": 0.8,
+        "pattern_color": [0.7, 0.66, 0.62],
+        "pattern_bump": 0.07
+      }
+    },
+    "stone_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "stone_spots"},
+      "params": {
+        "code": "r = rand(@id); i@variant = floor(rand(@id, 4) * 6); @pscale = 0.4 + 1.2 * r + 5 * r * r * r * r * r * r * r * r; @P.y -= 0.15 * @pscale; @Cd = lerp(vec3(0.95, 0.48, 0.28), vec3(1.5, 0.9, 0.58), rand(@id, 1));"
+      },
+      "note": "Fallen blocks under the walls, tinted to the sandstone."
+    },
+    "stone_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "zones", "region": "site"},
+      "params": {"spacing": 2.2, "density": "foot", "density_scale": 0.5, "seed": 3}
+    },
+    "stones": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "stone_sizes"}, "params": {"random_yaw": true}},
+    "talus": {"type": "hf_thermal", "inputs": {"in": "benches"}, "params": {"talus": 63, "iterations": 14, "rate": 0.4}},
+    "tussock": {"type": "asset:plant/tussock", "params": {"seed": "=$ITER", "lod": 1}},
+    "tussock_kinds": {"type": "foreach", "inputs": {"body": "tussock"}, "params": {"count": 3, "mode": "pack"}},
+    "tussock_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "tussock_spots"},
+      "params": {"code": "i@variant = floor(rand(@id) * 3); @pscale = 0.6 + 0.9 * rand(@id, 1); @Cd = lerp(vec3(1.3, 1.15, 0.7), vec3(2.0, 1.7, 0.9), rand(@id, 2));"},
+      "note": "Dry bunch grass, bleached straw."
+    },
+    "tussock_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "zones", "region": "site"},
+      "params": {"spacing": 1.6, "density": "scrub", "density_scale": 0.7, "seed": 22}
+    },
+    "tussocks": {"type": "copy_to_points", "inputs": {"geometry": "tussock_kinds", "points": "tussock_sizes"}, "params": {"random_yaw": true}},
+    "view_high": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_main", "terrain": "zones"},
+      "params": {"name": "high", "position": [700, 520, 900], "target": [0, 60, 0], "above_ground": false, "fov": 45},
+      "note": "From the air."
+    },
+    "view_main": {
+      "type": "scene_camera",
+      "inputs": {"scene": "sky", "terrain": "zones"},
+      "params": {
+        "name": "main",
+        "position": ["=150 * sin(260 * 0.0075 + rand(ch(\"../seed\")) * 6.2832) + 55 * sin(260 * 0.019 + 1.7) + 16", 1.7, 260],
+        "target": ["=150 * sin(-80 * 0.0075 + rand(ch(\"../seed\")) * 6.2832) + 55 * sin(-80 * 0.019 + 1.7)", 40, -80],
+        "above_ground": true,
+        "fov": 54
+      },
+      "note": "On the canyon floor beside the wash, looking down the canyon in the late afternoon."
+    },
+    "zones": {
+      "type": "hf_wrangle",
+      "inputs": {"in": "steep"},
+      "params": {
+        "code": "@wash = smoothstep(11, 5, @d); @scrub = (1 - @steep) * (1 - @wash) * smoothstep(0.35, 0.6, @grit) * (0.3 + 0.7 * @floor); @foot = @floor * smoothstep(0.02, 0.5, @debris) + (1 - @steep) * smoothstep(0.5, 2, @debris) * 0.6;"
+      },
+      "note": "`wash` is the dry stream bed, `scrub` where brush grows (mostly on the floor), `foot` the rubble under the walls."
+    }
+  },
+  "output": "out"
+}

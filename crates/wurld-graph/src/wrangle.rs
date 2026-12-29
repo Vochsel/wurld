@@ -39,6 +39,33 @@ impl Output {
         Ok(())
     }
 
+    fn ty(&self) -> AttribType {
+        match self {
+            Output::F32(_) => AttribType::F32,
+            Output::I32(_) => AttribType::I32,
+            Output::Vec2(_) => AttribType::Vec2,
+            Output::Vec3(_) => AttribType::Vec3,
+            Output::Str(_) => AttribType::Str,
+        }
+    }
+
+    /// Adds the values of a later run of elements. Both hold the same type.
+    #[cfg(feature = "parallel")]
+    fn append(&mut self, later: Output) {
+        match (self, later) {
+            (Output::F32(out), Output::F32(more)) => out.extend(more),
+            (Output::I32(out), Output::I32(more)) => out.extend(more),
+            (Output::Vec2(out), Output::Vec2(more)) => out.extend(more),
+            (Output::Vec3(out), Output::Vec3(more)) => out.extend(more),
+            (Output::Str(out), Output::Str(more)) => {
+                for value in more.iter() {
+                    out.push(value);
+                }
+            }
+            _ => unreachable!("every run of elements is given the types of the first"),
+        }
+    }
+
     fn into_column(self) -> Column {
         match self {
             Output::F32(v) => v.into(),
@@ -49,6 +76,11 @@ impl Output {
         }
     }
 }
+
+/// Elements per piece of a parallel run. Fixed, so results never depend on
+/// how many threads there are.
+#[cfg(feature = "parallel")]
+const PIECE: usize = 8192;
 
 fn read(column: &Column, i: usize) -> ExprValue {
     match column {
@@ -89,9 +121,56 @@ impl Program {
             inputs.push(column);
         }
 
+        // Elements do not see each other, so with the `parallel` feature long
+        // columns are run in fixed pieces on several threads and joined in
+        // order. The first piece runs alone: it settles the type of every new
+        // attribute, as the first element does in a plain run. The pieces do
+        // not depend on the number of threads, so neither does the result.
+        #[cfg(feature = "parallel")]
+        let outputs = if len >= 2 * PIECE {
+            use rayon::prelude::*;
+            let mut outputs = self.run_range(&inputs, 0..PIECE, len, &[])?;
+            let types: Vec<Option<AttribType>> = outputs.iter().map(|o| o.as_ref().map(Output::ty)).collect();
+            let pieces: Vec<Result<Vec<Option<Output>>, String>> = (1..len.div_ceil(PIECE))
+                .into_par_iter()
+                .map(|k| self.run_range(&inputs, k * PIECE..((k + 1) * PIECE).min(len), len, &types))
+                .collect();
+            for piece in pieces {
+                for (output, more) in outputs.iter_mut().zip(piece?) {
+                    if let (Some(output), Some(more)) = (output, more) {
+                        output.append(more);
+                    }
+                }
+            }
+            outputs
+        } else {
+            self.run_range(&inputs, 0..len, len, &[])?
+        };
+        #[cfg(not(feature = "parallel"))]
+        let outputs = self.run_range(&inputs, 0..len, len, &[])?;
+        for (slot, output) in self.slots.iter().zip(outputs) {
+            if let Some(output) = output {
+                attribs
+                    .insert(&slot.name, output.into_column())
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the code on a run of elements and returns what it wrote, one
+    /// output per slot. `types` gives the type of each new attribute where an
+    /// earlier run settled it; otherwise the first element here decides.
+    fn run_range(
+        &self,
+        inputs: &[Option<Column>],
+        range: std::ops::Range<usize>,
+        len: usize,
+        types: &[Option<AttribType>],
+    ) -> Result<Vec<Option<Output>>, String> {
         let mut outputs: Vec<Option<Output>> = self.slots.iter().map(|_| None).collect();
         let mut values = vec![ExprValue::Num(0.0); self.slots.len()];
-        for i in 0..len {
+        for i in range {
             for (s, slot) in self.slots.iter().enumerate() {
                 values[s] = match (&inputs[s], slot.name.as_str()) {
                     (Some(column), _) => read(column, i),
@@ -133,12 +212,13 @@ impl Program {
                     continue;
                 }
                 if outputs[s].is_none() {
-                    let ty = match (&inputs[s], slot.hint, &values[s]) {
-                        (Some(column), _, _) => column.ty(),
-                        (None, Some(hint), _) => hint,
-                        (None, None, ExprValue::Num(_)) => AttribType::F32,
-                        (None, None, ExprValue::Vec3(_)) => AttribType::Vec3,
-                        (None, None, ExprValue::Str(_)) => AttribType::Str,
+                    let ty = match (types.get(s).copied().flatten(), &inputs[s], slot.hint, &values[s]) {
+                        (Some(settled), _, _, _) => settled,
+                        (None, Some(column), _, _) => column.ty(),
+                        (None, None, Some(hint), _) => hint,
+                        (None, None, None, ExprValue::Num(_)) => AttribType::F32,
+                        (None, None, None, ExprValue::Vec3(_)) => AttribType::Vec3,
+                        (None, None, None, ExprValue::Str(_)) => AttribType::Str,
                     };
                     outputs[s] = Some(Output::new(ty, &slot.name)?);
                 }
@@ -148,14 +228,7 @@ impl Program {
                     .map_err(|e| format!("element {i}: {e}"))?;
             }
         }
-        for (slot, output) in self.slots.iter().zip(outputs) {
-            if let Some(output) = output {
-                attribs
-                    .insert(&slot.name, output.into_column())
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(())
+        Ok(outputs)
     }
 }
 
@@ -201,6 +274,69 @@ mod tests {
         assert_eq!(
             run("@P = sqrt('x')"),
             "element 0: sqrt(): expected a number or vector, found a string"
+        );
+    }
+    #[test]
+    fn long_columns_give_the_same_result_in_pieces() {
+        // Longer than two pieces, so the `parallel` feature splits the run.
+        let n = 40_000;
+        let mut attribs = AttribSet::with_len(n);
+        attribs
+            .set(
+                "P",
+                (0..n)
+                    .map(|i| Vec3::new(i as f32 * 0.1, 0.0, (i % 97) as f32))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        let code = "h = noise(@P * 0.3); @P.y = h * 4; @Cd = vec3(h, rand(@elemnum), 1 - h); i@band = floor(@P.z / 10); \
+                    s@kind = h > 0.5 ? 'high' : 'low'; @w = @elemnum / @numelem;";
+        Program::parse(code).unwrap().run(&mut attribs).unwrap();
+        let one = |i: usize| {
+            let mut single = AttribSet::with_len(1);
+            single
+                .set("P", vec![Vec3::new(i as f32 * 0.1, 0.0, (i % 97) as f32)])
+                .unwrap();
+            Program::parse(
+                &code
+                    .replace("@elemnum", &i.to_string())
+                    .replace("@numelem", &n.to_string()),
+            )
+            .unwrap()
+            .run(&mut single)
+            .unwrap();
+            single
+        };
+        for i in [0, 1, 8191, 8192, 8193, 16_384, 39_999] {
+            let single = one(i);
+            assert_eq!(
+                attribs.get::<Vec3>("P").unwrap()[i],
+                single.get::<Vec3>("P").unwrap()[0],
+                "P of {i}"
+            );
+            assert_eq!(
+                attribs.get::<Vec3>("Cd").unwrap()[i],
+                single.get::<Vec3>("Cd").unwrap()[0],
+                "Cd of {i}"
+            );
+            assert_eq!(
+                attribs.get::<i32>("band").unwrap()[i],
+                single.get::<i32>("band").unwrap()[0]
+            );
+            assert_eq!(attribs.get::<f32>("w").unwrap()[i], single.get::<f32>("w").unwrap()[0]);
+            assert_eq!(
+                attribs.strings("kind").unwrap().get(i),
+                single.strings("kind").unwrap().get(0)
+            );
+        }
+        attribs.validate().unwrap();
+        let error = Program::parse("@P.y = @elemnum > 30000 ? sqrt('x') : 1;")
+            .unwrap()
+            .run(&mut attribs)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "element 30001: sqrt(): expected a number or vector, found a string"
         );
     }
 }

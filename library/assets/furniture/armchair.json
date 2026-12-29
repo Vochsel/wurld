@@ -1,0 +1,76 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/armchair",
+    "name": "Tub armchair",
+    "category": "furniture",
+    "tags": [
+      "armchair",
+      "tub chair",
+      "lounge",
+      "seat",
+      "upholstered"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A low tub chair whose back wraps round into its arms, on short timber feet. The sitter faces +Z.",
+    "bounds": {
+      "min": [
+        -0.4,
+        -0.01,
+        -0.35
+      ],
+      "max": [
+        0.4,
+        0.77,
+        0.32
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          1.13,
+          0.96,
+          1.29
+        ],
+        "target": [
+          0.0,
+          0.38,
+          -0.01
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "color",
+      "type": "string",
+      "default": "#b8402e",
+      "doc": "Colour of the upholstery. As `#rrggbb`."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "armchair",
+        "materials": "fitting/armchair",
+        "color": "=ch(\"../color\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

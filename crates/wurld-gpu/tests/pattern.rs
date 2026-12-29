@@ -2,7 +2,7 @@
 
 mod common;
 
-use wurld_core::{NoiseKind, NoiseSpec, Pattern, Rng, Vec3};
+use wurld_core::{NoiseKind, NoiseSpec, Pattern, Rng, TilePlane, Vec2, Vec3};
 
 #[test]
 fn wgsl_patterns_match_the_cpu() {
@@ -44,6 +44,22 @@ fn wgsl_patterns_match_the_cpu() {
             direction: Vec3::new(1.0, 0.0, 1.0),
             width: 0.3,
             duty: 0.4,
+        },
+        Pattern::Tiles {
+            plane: TilePlane::Zy,
+            size: Vec2::new(0.23, 0.076),
+            gap: 0.012,
+            bond: 0.5,
+            variation: 0.6,
+            seed: 9,
+        },
+        Pattern::Tiles {
+            plane: TilePlane::Xz,
+            size: Vec2::new(1.8, 0.13),
+            gap: 0.006,
+            bond: 0.37,
+            variation: 1.0,
+            seed: 2,
         },
     ];
     let mut rng = Rng::new(7);

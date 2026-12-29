@@ -1,0 +1,51 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "golf/golfer",
+    "name": "Golfer",
+    "category": "golf",
+    "tags": ["person", "golfer", "swing", "character"],
+    "licence": "MIT (figure, Microsoft Rocketbox), LicenseRef-CMU-Mocap (motion), CC0-1.0 (club)",
+    "author": "WURLD",
+    "source": "A library character skinned to the CMU golf captures, with a club on the clip's `Club` track.",
+    "description": "A golfer caught at one moment of a drive or a putt, club in hand. `time` picks the moment: on the drive, 2.0 s is the top of the backswing, 2.6 s the downswing and 3.4 s the finish. Faces +Z at address; stands on y = 0.",
+    "preview": {"camera": {"name": "preview", "position": [2.6, 1.3, 3.2], "target": [0, 0.95, 0], "fov": 35}},
+    "bounds": {"min": [-1.6, -0.05, -1.6], "max": [1.6, 2.6, 1.6]}
+  },
+  "params": [
+    {"name": "character", "type": "string", "default": "rocketbox/male-adult-01", "doc": "Character id under library/characters."},
+    {"name": "clip", "type": "string", "default": "cmu/golf/drive", "doc": "`cmu/golf/drive` or `cmu/golf/putt`."},
+    {"name": "time", "type": "float", "default": 2.0, "min": 0, "max": 6, "doc": "Seconds into the swing."},
+    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail of the figure."}
+  ],
+  "nodes": {
+    "body": {"type": "character_load", "params": {"id": "=ch(\"../character\")", "lod": "=ch(\"../lod\")"}},
+    "bones": {"type": "skeleton_load", "params": {"id": "=ch(\"../character\")"}},
+    "club": {"type": "merge", "inputs": {"in": ["shaft_paint", "dark"]}},
+    "club_held": {
+      "type": "joint_attach",
+      "inputs": {"geometry": "club", "skeleton": "bones", "clip": "motion"},
+      "params": {"joint": "Club", "time": "=ch(\"../time\")", "root_motion": "in_place"}
+    },
+    "dark": {"type": "surface", "inputs": {"in": "dark_parts"}, "params": {"name": "golf/golfer/club", "base_color": [0.03, 0.03, 0.035], "roughness": 0.35}},
+    "dark_parts": {"type": "merge", "inputs": {"in": ["grip", "head_shape"]}},
+    "figure": {
+      "type": "skin",
+      "inputs": {"geometry": "body", "skeleton": "bones", "clip": "motion"},
+      "params": {"time": "=ch(\"../time\")", "root_motion": "in_place"}
+    },
+    "grip": {"type": "cylinder", "params": {"radius": 0.012, "from": [0, -0.13, 0], "to": [0, 0.16, 0], "sides": 8}},
+    "head": {"type": "superquadric", "params": {}},
+    "head_shape": {"type": "transform", "inputs": {"in": "head"}, "params": {"scale": [0.11, 0.05, 0.08], "translate": [0.04, 1.02, 0]}},
+    "motion": {"type": "clip_load", "params": {"id": "=ch(\"../clip\")"}},
+    "out": {"type": "merge", "inputs": {"in": ["figure", "club_held"]}},
+    "shaft": {"type": "cylinder", "params": {"radius": 0.006, "from": [0, -0.12, 0], "to": [0, 1.0, 0], "sides": 6}},
+    "shaft_paint": {
+      "type": "surface",
+      "inputs": {"in": "shaft"},
+      "params": {"name": "golf/golfer/shaft", "base_color": [0.6, 0.6, 0.62], "metallic": 1, "roughness": 0.3}
+    }
+  },
+  "output": "out"
+}

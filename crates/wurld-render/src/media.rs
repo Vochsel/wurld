@@ -66,25 +66,130 @@ impl FogMedium {
         }
     }
 
-    /// The distance to the first collision before `t_max`, if any.
-    pub fn sample(&self, o: Vec3, d: Vec3, t_max: f32, u: f32) -> Option<f32> {
+    /// The distance at which the optical depth along the ray reaches `tau`, if it ever does.
+    pub fn distance(&self, o: Vec3, d: Vec3, tau: f32) -> Option<f32> {
         let (rho, a) = self.along(o, d);
-        let tau = -ln((1.0 - u).max(1e-12));
-        let t = if a.abs() * t_max.min(1e7) < 1e-4 {
-            tau / rho
+        if a.abs() * (tau / rho).min(1e7) < 1e-4 {
+            Some(tau / rho)
         } else {
             let x = 1.0 - tau * a / rho;
-            if x <= 0.0 {
-                return None;
-            }
-            -ln(x) / a
-        };
+            (x > 0.0).then(|| -ln(x) / a)
+        }
+    }
+
+    /// How much brighter light scattered once at `p` looks for the light scattered there
+    /// twice and more: the sum of a series in which each further scattering keeps the share
+    /// that a ray leaving `p` loses to the fog within a couple of its falloff heights.
+    pub fn scatters_again(&self, p: Vec3) -> Vec3 {
+        let (rho, _) = self.along(p, Vec3::X);
+        let caught = (1.0 - exp(-rho * 2.0 * std::f32::consts::LN_2 / self.k)).min(0.6);
+        Vec3::ONE / (Vec3::ONE - self.albedo * caught)
+    }
+
+    /// The distance to the first collision before `t_max`, if any.
+    pub fn sample(&self, o: Vec3, d: Vec3, t_max: f32, u: f32) -> Option<f32> {
+        let t = self.distance(o, d, -ln((1.0 - u).max(1e-12)))?;
         (t < t_max).then_some(t)
+    }
+
+    /// A point of the first `t_max` metres of the ray, chosen in proportion to the light
+    /// that fog there scatters towards the ray's origin, and the fraction of the ray's light
+    /// that the fog on that stretch scatters or absorbs. `None` where there is next to none.
+    pub fn sample_within(&self, o: Vec3, d: Vec3, t_max: f32, u: f32) -> Option<(f32, f32)> {
+        let tau = self.optical_depth(o, d, t_max.min(1e6));
+        if tau < 1e-5 {
+            return None;
+        }
+        let caught = 1.0 - exp(-tau);
+        let t = self.distance(o, d, -ln((1.0 - u * caught).max(1e-12)))?;
+        Some((t.min(t_max), caught))
     }
 }
 
-/// The cloud layer: a baked grid for shape, with procedural detail, and a
-/// map of the shadow it casts on the ground.
+/// Cauliflower noise that repeats: Worley cells turned over, so each is a round puff, in three
+/// sizes laid on one another. Stored once as a cube and read with wrap-around, which is far
+/// cheaper than searching cells at every density lookup.
+struct Puffs {
+    data: Vec<f32>,
+}
+
+const PUFF_SIZE: usize = 64;
+
+impl Puffs {
+    fn get() -> &'static Puffs {
+        static PUFFS: std::sync::OnceLock<Puffs> = std::sync::OnceLock::new();
+        PUFFS.get_or_init(Puffs::build)
+    }
+
+    fn build() -> Self {
+        let n = PUFF_SIZE;
+        // A feature point in each cell of a grid that repeats after `cells`.
+        let feature = |cells: i32, octave: u32, x: i32, y: i32, z: i32| -> Vec3 {
+            let (wx, wy, wz) = (x.rem_euclid(cells), y.rem_euclid(cells), z.rem_euclid(cells));
+            let key = wurld_core::hash::mix32(
+                (wx as u32).wrapping_mul(0x8da6_b343)
+                    ^ (wy as u32).wrapping_mul(0xd816_3841)
+                    ^ (wz as u32).wrapping_mul(0xcb1a_b31f)
+                    ^ octave.wrapping_mul(0x9e37_79b9),
+            );
+            let r = |salt: u32| wurld_core::hash::unit_f32(wurld_core::hash::mix32(key ^ salt));
+            Vec3::new(x as f32 + r(1), y as f32 + r(2), z as f32 + r(3))
+        };
+        let puff = |p: Vec3, cells: i32, octave: u32| -> f32 {
+            let q = p * cells as f32;
+            let base = q.floor();
+            let mut nearest = f32::MAX;
+            for dz in -1..=1 {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let f = feature(
+                            cells,
+                            octave,
+                            base.x as i32 + dx,
+                            base.y as i32 + dy,
+                            base.z as i32 + dz,
+                        );
+                        nearest = nearest.min((f - q).length_squared());
+                    }
+                }
+            }
+            (1.0 - nearest.sqrt()).max(0.0)
+        };
+        let mut data = vec![0.0f32; n * n * n];
+        for_each_chunk(&mut data, n, &|row, out| {
+            let (y, z) = (row % n, row / n);
+            for (x, value) in out.iter_mut().enumerate() {
+                let p = Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5) / n as f32;
+                *value = 0.57 * puff(p, 3, 0) + 0.28 * puff(p, 6, 1) + 0.15 * puff(p, 12, 2);
+            }
+        });
+        Self { data }
+    }
+
+    /// The noise at `p`, in periods: about 0.1 to 0.9, mostly near 0.45.
+    fn sample(&self, p: Vec3) -> f32 {
+        let n = PUFF_SIZE as i32;
+        let q = p * n as f32 - 0.5;
+        let b = q.floor();
+        let f = q - b;
+        let wrap = |v: f32| (v as i32).rem_euclid(n) as usize;
+        let (x0, y0, z0) = (wrap(b.x), wrap(b.y), wrap(b.z));
+        let (x1, y1, z1) = ((x0 + 1) % PUFF_SIZE, (y0 + 1) % PUFF_SIZE, (z0 + 1) % PUFF_SIZE);
+        let at = |x: usize, y: usize, z: usize| self.data[(z * PUFF_SIZE + y) * PUFF_SIZE + x];
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let row = |y: usize, z: usize| mix(at(x0, y, z), at(x1, y, z), f.x);
+        mix(
+            mix(row(y0, z0), row(y1, z0), f.y),
+            mix(row(y0, z1), row(y1, z1), f.y),
+            f.z,
+        )
+    }
+}
+
+/// The cloud layer: cumulus that thickens into a sheet as the cover closes. The broad shape
+/// is baked to a grid around the camera; rounded detail is carved from it as it is read. The
+/// layer also keeps the shadow it casts on the ground and how deep each part of it lies in
+/// cloud as the sun sees it.
 pub struct CloudLayer {
     base: f32,
     top: f32,
@@ -94,7 +199,6 @@ pub struct CloudLayer {
     ny: usize,
     min: Vec2,
     cell: f32,
-    seed: u32,
     offset: Vec3,
     /// Extinction per metre at full density.
     pub sigma: f32,
@@ -103,18 +207,33 @@ pub struct CloudLayer {
     shadow: Vec<f32>,
     /// Optical depth from each cell of a coarser grid towards the sun.
     light: Vec<f32>,
+    puffs: &'static Puffs,
+}
+
+/// What [`CloudLayer::march`] finds along a ray.
+#[derive(Clone, Copy, Debug)]
+pub struct CloudSeen {
+    /// The fraction of the light from behind the layer that comes through.
+    pub through: f32,
+    /// The layer's light, as a multiple of the sun's irradiance.
+    pub sun: f32,
+    /// The layer's light, as a multiple of the sky's mean radiance.
+    pub ambient: f32,
+    /// The mean distance of that light, in metres.
+    pub distance: f32,
 }
 
 /// Horizontal reach of the cloud grid from its centre, in metres.
 const CLOUD_REACH: f32 = 22_000.0;
 const SHADOW_SIZE: usize = 512;
-/// The phase function of cloud droplets is sharply forward; over many
-/// scatterings it behaves like a mild one in thinner air, which is what a path
-/// tracer can afford. These are the reduced values.
-pub const CLOUD_G: f32 = 0.6;
-const CLOUD_SIGMA: f32 = 0.03;
+const CLOUD_SIGMA: f32 = 0.045;
 /// Cells of the cloud grid per cell of the light grid, across the ground.
 const LIGHT_STEP: usize = 2;
+/// How far the sun's light is followed through the cloud's fine detail before the baked grid takes over.
+const NEAR_LIGHT: f32 = 420.0;
+/// Metres after which the large and the small puffs repeat.
+const LUMP_PERIOD: f32 = 5200.0;
+const DETAIL_PERIOD: f32 = 1150.0;
 
 /// Puffy noise: ridges of Perlin noise turned over, so the lumps are round.
 fn billow(p: Vec3, octaves: u32, seed: u32) -> f32 {
@@ -128,18 +247,29 @@ impl CloudLayer {
         if clouds.coverage <= 0.0 || clouds.density <= 0.0 || clouds.top <= clouds.base {
             return None;
         }
-        let (n, ny) = (448usize, 28usize);
+        let puffs = Puffs::get();
+        let (n, ny) = (448usize, 32usize);
         let cell = 2.0 * CLOUD_REACH / n as f32;
         // Snapping the grid to its cells keeps the clouds still when the camera moves.
         let middle = Vec2::new((centre.x / cell).floor() * cell, (centre.z / cell).floor() * cell);
         let min = middle - CLOUD_REACH;
-        let offset = Vec3::new(-clouds.wind.x * time, 0.0, -clouds.wind.y * time);
+        let seed = clouds.seed.wrapping_mul(7919).wrapping_add(11);
+        // The seed also moves the repeating noise, so two seeds do not share puffs.
+        let shift = Vec3::new(
+            wurld_core::hash::rand01(seed, 1),
+            wurld_core::hash::rand01(seed, 2),
+            wurld_core::hash::rand01(seed, 3),
+        ) * 40_000.0;
+        let offset = Vec3::new(-clouds.wind.x * time, 0.0, -clouds.wind.y * time) + shift;
         // The shape noise is close to a bell curve around 0.5 with deviation 0.075; this is the
         // level that the wanted fraction of it lies above (a logistic fit to the normal quantile).
         let c = clouds.coverage.clamp(0.01, 0.99);
         let threshold = 0.5 + 0.075 * (0.61 * ln((1.0 - c) / c) - 0.35);
+        // Broken cloud is heaps with flat bases; as the cover closes it becomes a sheet.
+        let sheet = ((c - 0.6) / 0.3).clamp(0.0, 1.0);
+        // Fair-weather heaps are a kilometre or two across; a closing sky gathers into wider masses.
+        let spread = 3300.0 + 2400.0 * sheet;
         let thickness = clouds.top - clouds.base;
-        let seed = clouds.seed.wrapping_mul(7919).wrapping_add(11);
         let mut grid = vec![0.0f32; n * n * ny];
         let column = |ix: usize, iz: usize, out: &mut [f32]| {
             let flat = Vec2::new(min.x + (ix as f32 + 0.5) * cell, min.y + (iz as f32 + 0.5) * cell);
@@ -147,22 +277,34 @@ impl CloudLayer {
             // Where clouds are, and how tall each one grows.
             let shape = 0.5
                 + 0.5
-                    * fbm(Vec3::new(p.x, 0.0, p.z) / 5200.0, 4, 2.1, 0.5, |q, o| {
+                    * fbm(Vec3::new(p.x, 0.0, p.z) / spread, 4, 2.1, 0.5, |q, o| {
                         perlin3(q, seed + o)
                     });
             // Clouds thin out before the grid ends, so its edge never shows.
             let edge = (1.0 - (flat - middle).length() / CLOUD_REACH).clamp(0.0, 0.12) / 0.12;
-            let amount = ((shape - threshold) / 0.045).clamp(0.0, 1.0) * edge;
+            let amount = ((shape - threshold) / 0.05).clamp(0.0, 1.0) * edge;
             if amount <= 0.0 {
                 return;
             }
-            let height = 0.3 + 0.7 * amount * (0.6 + 0.4 * (0.5 + 0.5 * perlin3(p / 2600.0, seed + 17)));
+            // Small clouds stay low; the middle of a big one towers.
+            let tall = 0.5 + 0.5 * perlin3(p / 2600.0, seed + 17);
+            // Turrets: each puff of the plan pushes up its own dome.
+            let turret = puffs.sample(Vec3::new(p.x, 0.0, p.z) / (LUMP_PERIOD * 0.6) + Vec3::splat(0.21));
+            let height = (0.2 + 0.8 * amount * (0.35 + 0.3 * tall + 0.75 * (turret - 0.25)).clamp(0.1, 1.0))
+                * (1.0 - 0.35 * sheet);
             for (iy, value) in out.iter_mut().enumerate() {
                 let h = (iy as f32 + 0.5) / ny as f32;
                 // A flat base, a swelling middle and a domed top.
-                let profile = (h / 0.07).clamp(0.0, 1.0) * (1.0 - (h / height) * (h / height)).max(0.0);
-                let lumps = billow(Vec3::new(p.x, h * thickness * 1.3, p.z) / 1500.0, 4, seed + 31);
-                *value = ((amount * profile - 0.62 + 0.75 * lumps) * 2.4).clamp(0.0, 1.0);
+                let rise = (h / 0.06).clamp(0.0, 1.0);
+                let dome = (1.0 - (h / height) * (h / height)).max(0.0);
+                let q = Vec3::new(p.x, h * thickness, p.z);
+                // Heaped puffs, with slower lumps to keep them from looking stamped out.
+                let lumps =
+                    0.62 * puffs.sample(q / LUMP_PERIOD) + 0.38 * (0.5 + 0.5 * billow(q / 1700.0, 3, seed + 31));
+                let body = amount * rise * dome;
+                // The base is cut flat however the puffs fall; higher up they shape everything.
+                let carve = (1.0 - sheet * 0.6) * (0.3 + 0.7 * (h / 0.2).clamp(0.0, 1.0));
+                *value = ((body - 0.36 - (0.5 - lumps) * 2.0 * carve) * 3.5).clamp(0.0, 1.0);
             }
         };
         // Each column of the grid is independent, so order does not matter.
@@ -175,12 +317,12 @@ impl CloudLayer {
             ny,
             min,
             cell,
-            seed,
             offset,
             sigma: CLOUD_SIGMA * clouds.density,
             sun,
             shadow: Vec::new(),
             light: Vec::new(),
+            puffs,
         };
         layer.light = layer.bake_light();
         if sun.y > 0.01 {
@@ -264,8 +406,8 @@ impl CloudLayer {
         light
     }
 
-    /// Optical depth from a point in the layer towards the sun.
-    pub fn sun_depth(&self, p: Vec3) -> f32 {
+    /// Optical depth from a point in the layer towards the sun, through the cloud's broad shape.
+    fn far_depth(&self, p: Vec3) -> f32 {
         let m = (self.n / LIGHT_STEP) as i32;
         let ny = self.ny as i32;
         let cell = self.cell * LIGHT_STEP as f32;
@@ -286,6 +428,27 @@ impl CloudLayer {
         mix(mix(row(0, 0), row(1, 0), f.y), mix(row(0, 1), row(1, 1), f.y), f.z)
     }
 
+    /// Optical depth from a point in the layer towards the sun.
+    pub fn sun_depth(&self, p: Vec3) -> f32 {
+        if self.sun.y <= 0.01 {
+            return 50.0;
+        }
+        // Nearby, every puff counts: it is their shadows on each other that give a cloud its
+        // form. Steps lengthen with distance; beyond them the baked grid knows the rest.
+        const STEPS: [(f32, f32); 5] = [(0.04, 0.08), (0.14, 0.12), (0.3, 0.2), (0.53, 0.26), (0.83, 0.34)];
+        let mut depth = 0.0;
+        for (at, length) in STEPS {
+            depth += self.density(p + self.sun * (at * NEAR_LIGHT)) * length * NEAR_LIGHT;
+        }
+        let beyond = p + self.sun * NEAR_LIGHT;
+        depth * self.sigma
+            + if beyond.y < self.top {
+                self.far_depth(beyond)
+            } else {
+                0.0
+            }
+    }
+
     /// Light leaving a point in a cloud towards the eye, as multiples of the sun's irradiance
     /// and of the sky's mean radiance. `cos_sun` is between the view ray and the sun.
     ///
@@ -294,17 +457,21 @@ impl CloudLayer {
     /// and less directional than the one before (Wrenninge, Kulla and Fajardo 2013).
     pub fn glow(&self, p: Vec3, cos_sun: f32) -> (f32, f32) {
         let depth = self.sun_depth(p);
-        let (mut energy, mut shadow, mut g) = (1.0f32, 1.0f32, CLOUD_G);
+        let (mut energy, mut shadow, mut spread) = (1.0f32, 1.0f32, 1.0f32);
         let mut sun = 0.0;
         for _ in 0..8 {
-            sun += energy * exp(-depth * shadow) * phase_hg(cos_sun, g);
-            energy *= 0.8;
-            shadow *= 0.42;
-            g *= 0.5;
+            // Droplets throw most light forwards (the silver lining) and a little straight back.
+            let phase = 0.82 * phase_hg(cos_sun, 0.8 * spread) + 0.18 * phase_hg(cos_sun, -0.3 * spread);
+            sun += energy * exp(-depth * shadow) * phase;
+            energy *= 0.72;
+            shadow *= 0.4;
+            spread *= 0.5;
         }
-        // Sky light soaks in from the top and sides; the base sees the darker ground.
+        // Sky light soaks in from the top and sides; the base sees the darker ground, and the
+        // heart of a thick cloud sees little of either.
         let h = ((p.y - self.base) / (self.top - self.base)).clamp(0.0, 1.0);
-        (sun, 0.45 + 0.55 * h)
+        let buried = exp(-depth * 0.06);
+        (sun, (0.3 + 0.7 * h) * (0.45 + 0.55 * buried))
     }
 
     /// Whether a point is under the layer, where the shadow map answers for the sun.
@@ -352,9 +519,12 @@ impl CloudLayer {
         if coarse >= 0.999 {
             return 1.0;
         }
-        // Carve the soft edges with finer lumps than the grid can hold.
-        let detail = billow((p + self.offset) / 420.0, 4, self.seed + 71);
-        ((coarse - 0.5 * (1.0 - coarse) * (0.9 - detail)) * 1.25).clamp(0.0, 1.0)
+        // Carve the soft edge of the broad shape into small round puffs with hard edges; the
+        // deeper into the cloud, the less is carved.
+        let q = p + self.offset;
+        let detail = 0.65 * self.puffs.sample(q / DETAIL_PERIOD)
+            + 0.35 * self.puffs.sample(q / (DETAIL_PERIOD * 0.31) + Vec3::splat(0.37));
+        ((coarse - (1.0 - coarse) * (0.92 - 1.55 * detail)) * 3.5).clamp(0.0, 1.0)
     }
 
     /// The part of a ray inside the layer and its reach.
@@ -379,18 +549,55 @@ impl CloudLayer {
         (t0 < t1).then_some((t0, t1))
     }
 
-    /// Delta tracking: the distance to a real collision before `t_max`.
-    pub fn sample(&self, o: Vec3, d: Vec3, t_max: f32, rng: &mut Rng) -> Option<f32> {
-        let (mut t, t1) = self.span(o, d, t_max)?;
-        loop {
-            t -= ln((1.0 - rng.f32()).max(1e-12)) / self.sigma;
-            if t >= t1 {
-                return None;
+    /// What an eye at `o` sees of the layer towards `d`, as far as `t_max`: the fraction of
+    /// what is behind that shows through, the layer's own light as multiples of the sun's
+    /// irradiance and of the sky's mean radiance, and how far away that light comes from on
+    /// average. `jitter` in 0..1 places the steps.
+    ///
+    /// The layer is marched in even steps rather than sampled by chance collisions: a thin
+    /// veil of cloud then gives every ray a little light, instead of a few rays a lot (which
+    /// shows as white specks), and it costs fewer density lookups too.
+    pub fn march(&self, o: Vec3, d: Vec3, t_max: f32, jitter: f32, fine: bool, cos_sun: f32) -> CloudSeen {
+        let mut seen = CloudSeen {
+            through: 1.0,
+            sun: 0.0,
+            ambient: 0.0,
+            distance: 0.0,
+        };
+        let Some((t0, t1)) = self.span(o, d, t_max) else {
+            return seen;
+        };
+        let steps = if fine {
+            (((t1 - t0) / 70.0).ceil() as usize).clamp(8, 80)
+        } else {
+            24
+        };
+        let step = (t1 - t0) / steps as f32;
+        let mut weight = 0.0;
+        for i in 0..steps {
+            let t = t0 + (i as f32 + jitter) * step;
+            let p = o + d * t;
+            let density = self.density(p);
+            if density <= 0.0 {
+                continue;
             }
-            if rng.f32() < self.density(o + d * t) {
-                return Some(t);
+            let stays = exp(-density * self.sigma * step);
+            let (sun, ambient) = self.glow(p, cos_sun);
+            let share = seen.through * (1.0 - stays);
+            seen.sun += share * sun;
+            seen.ambient += share * ambient;
+            seen.distance += share * t;
+            weight += share;
+            seen.through *= stays;
+            if seen.through < 0.005 {
+                seen.through = 0.0;
+                break;
             }
         }
+        if weight > 0.0 {
+            seen.distance /= weight;
+        }
+        seen
     }
 
     /// Ratio tracking: the fraction of light that crosses the layer along the ray.
@@ -496,7 +703,9 @@ impl VolumeBox {
 }
 
 /// Small waves on water: the surface normal at a point and time.
-pub fn wave_normal(x: f32, z: f32, time: f32, height: f32, length: f32, flow: Vec2) -> Vec3 {
+pub fn wave_normal(x: f32, z: f32, time: f32, height: f32, length: f32, flow: Vec2, footprint: f32) -> Vec3 {
+    // Waves shorter than what a pixel covers there are left out: they would only be noise.
+    let resolved = |wavelength: f32| ((wavelength / footprint.max(1e-6) - 1.0) * 0.5).clamp(0.0, 1.0);
     if height <= 0.0 || length <= 0.0 {
         return Vec3::Y;
     }
@@ -521,10 +730,11 @@ pub fn wave_normal(x: f32, z: f32, time: f32, height: f32, length: f32, flow: Ve
         // Deep-water waves: speed grows with the root of the wavelength.
         let speed = (9.81 / k).sqrt();
         let phase = k * (px * cx + pz * cz) - k * speed * time + i as f32 * 1.7 + warp * (1.0 + 0.6 * i as f32);
-        let slope = amplitude * k * cos(phase);
+        let slope = amplitude * k * cos(phase) * resolved(wavelength);
         dx += slope * cx;
         dz += slope * cz;
-        amplitude *= 0.74;
+        // Each shorter train is also a little less steep, as on real water.
+        amplitude *= 0.5;
         wavelength *= 0.68;
     }
     // Fine ripples from noise keep the pattern from looking regular.
@@ -535,7 +745,7 @@ pub fn wave_normal(x: f32, z: f32, time: f32, height: f32, length: f32, flow: Ve
         )
     };
     let e = length * 0.01;
-    let scale = height * 0.12 / e;
+    let scale = height * 0.08 / e * resolved(length / 9.0);
     dx += (ripple(e, 0.0) - ripple(-e, 0.0)) * scale;
     dz += (ripple(0.0, e) - ripple(0.0, -e)) * scale;
     Vec3::new(-dx, 1.0, -dz).normalize()
@@ -683,8 +893,8 @@ mod tests {
 
     #[test]
     fn still_water_is_flat_and_waves_tilt_it() {
-        assert_eq!(wave_normal(1.0, 2.0, 3.0, 0.0, 2.0, Vec2::ZERO), Vec3::Y);
-        let n = wave_normal(1.0, 2.0, 3.0, 0.1, 2.0, Vec2::ZERO);
+        assert_eq!(wave_normal(1.0, 2.0, 3.0, 0.0, 2.0, Vec2::ZERO, 0.0), Vec3::Y);
+        let n = wave_normal(1.0, 2.0, 3.0, 0.1, 2.0, Vec2::ZERO, 0.0);
         assert!(n.y > 0.5 && n.y < 0.9999 && (n.length() - 1.0).abs() < 1e-5);
     }
 }

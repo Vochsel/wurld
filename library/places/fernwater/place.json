@@ -9,17 +9,20 @@
     "licence": "CC0-1.0",
     "author": "WURLD",
     "source": "Ported from legacy/worlds/fernwater/recipe.js. No height map, textures or models: everything comes from the seed.",
-    "description": "A fictional river valley grown from a seed: a stream winds between rainforest banks under hills up to 150 m high. Ported from the legacy recipe: the stream line, the elevation and canopy formulas, the mix of tree kinds, the three views and the flight down the river. Different from the legacy world: the noise is WURLD's own, so a seed gives another valley than it did there; the hillsides are eroded (set `erosion` to 0 to switch that off); trees stand where the canopy layer allows, on a blue-noise pattern, instead of on the legacy survey's jittered grid, and only within 800 m of the centre; the horizon ends at 1.6 km instead of 4.8 km. Not ported: the far survey grid, the legacy bank stones' own shapes (WURLD boulders stand in), ground cover beyond 330 m of the centre, wind, sound and the interactive ripples."
+    "description": "A fictional river valley grown from a seed: a dark stream winds between a meadow clearing on its west bank and rainforest on its east, under eroded hills up to 150 m high. The banks are dressed: water-worn stones and pebbles of several sizes and colours half sunk at the waterline, a wet mud edge, reeds, ferns, tussocks, a lawn of grass tufts in the clearing, leaf litter and mottled soil under the trees, and stand-in trees out to 1.6 km. Ported from the legacy recipe: the stream line, the elevation and canopy formulas, the mix of tree kinds, the three views and the flight down the river. Different from the legacy world: the noise is WURLD's own, so a seed gives another valley than it did there; trees stand on a blue-noise pattern where the canopy layer allows; the horizon ends at 1.6 km instead of 4.8 km. Not ported: the far survey grid, wind, sound and the interactive ripples."
   },
   "params": [
     {"name": "seed", "type": "int", "default": 7921, "doc": "Grows another valley: the course of the stream, the hills and the forest."},
     {"name": "hour", "type": "float", "default": 7.75, "min": 0, "max": 24, "doc": "Local hour of day at 28.8 S on 28 December. Sets where the sun stands."},
     {"name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "coastal", "mist", "overcast", "rain", "golden_hour", "night"], "doc": "The sky: clear, scattered coastal cloud, valley mist, overcast, rain, a low evening sun, or moonlight."},
     {"name": "erosion", "type": "int", "default": 120000, "min": 0, "max": 1000000, "doc": "Raindrops that carve the hillsides. 0 leaves the smooth legacy ground."},
-    {"name": "tree_lod", "type": "int", "default": 1, "min": 0, "max": 2, "doc": "Level of detail of the trees: 0 full, 1 about half, 2 distant stand-ins."}
+    {"name": "tree_lod", "type": "int", "default": 2, "min": 0, "max": 3, "doc": "Level of detail of the trees: 0 hero, 1 mid, 2 far, 3 distant stand-ins."}
   ],
   "nodes": {
-    "assembled": {"type": "scene_output", "inputs": {"geometry": ["ground", "trees", "stones", "reeds", "ferns"], "water": "river"}},
+    "assembled": {
+      "type": "scene_output",
+      "inputs": {"geometry": ["ground", "trees", "stones", "pebbles", "reeds", "ferns", "tufts", "tussocks", "far_trees"], "water": "river"}
+    },
     "bank": {
       "type": "hf_noise",
       "inputs": {"in": "hills"},
@@ -37,20 +40,9 @@
     "bed": {
       "type": "hf_carve",
       "inputs": {"in": "eroded", "curves": "stream"},
-      "params": {
-        "half_width": 7.8,
-        "falloff": 7,
-        "elevation": "downhill",
-        "offset": -0.47,
-        "depth": 0.95,
-        "spacing": 4,
-        "smooth": 10,
-        "mask": "wet"
-      }
+      "params": {"half_width": 6.5, "falloff": 4.5, "elevation": "downhill", "offset": -0.5, "depth": 0.9, "spacing": 4, "smooth": 10, "mask": "wet"}
     },
-    "boulder": {"type": "asset:rock/boulder", "params": {"seed": "=$ITER", "lumpiness": "=0.12 + 0.04 * $ITER"}},
-    "boulders": {"type": "foreach", "inputs": {"body": "boulder"}, "params": {"count": 5, "mode": "pack"}},
-    "camphor": {"type": "asset:plant/camphor", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "camphor": {"type": "asset:plant/camphor", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")", "age": 22}},
     "camphors": {"type": "foreach", "inputs": {"body": "camphor"}, "params": {"count": 3, "mode": "pack"}},
     "eroded": {
       "type": "hf_erode",
@@ -72,22 +64,39 @@
         "seed": "=ch(\"../seed\")"
       }
     },
+    "far_camphor": {"type": "asset:plant/camphor", "params": {"seed": 1, "lod": 3, "age": 22}},
+    "far_gum": {"type": "asset:plant/gum", "params": {"seed": 1, "lod": 3}},
+    "far_kinds": {
+      "type": "wrangle",
+      "inputs": {"in": "far_ring"},
+      "params": {
+        "code": "h = max(@canopy, 6); k = rand(@id) < 0.4 ? 0 : rand(@id) < 0.75 ? 1 : 2; base = k == 0 ? 22 : k == 1 ? 24 : 15; i@variant = k; @pscale = 1.5 * h / base * (0.85 + 0.3 * rand(@id, 2)); @Cd = lerp(vec3(0.82, 0.86, 0.8), vec3(1.08, 1.05, 0.95), rand(@id, 3));"
+      },
+      "note": "Distant stand-ins, half again as large so fewer of them close the canopy."
+    },
+    "far_rain": {"type": "asset:plant/rainforest-tree", "params": {"seed": 1, "lod": 3}},
+    "far_ring": {"type": "scatter_exclude", "inputs": {"points": "far_spots", "shapes": "site"}, "note": "Only beyond the 800 m square of full trees."},
+    "far_site": {"type": "curve", "params": {"points": "-1590 -1590, 1590 -1590, 1590 1590, -1590 1590", "closed": true}},
+    "far_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "bed", "region": "far_site"},
+      "params": {"spacing": 13, "density": "canopy", "density_scale": 0.2, "layers": "canopy", "seed": "=ch(\"../seed\") + 5"}
+    },
+    "far_trees": {"type": "copy_to_points", "inputs": {"geometry": ["far_gum", "far_rain", "far_camphor"], "points": "far_kinds"}, "params": {"random_yaw": true}},
     "fern": {"type": "asset:plant/fern", "params": {"seed": "=$ITER", "lod": 1}},
     "fern_kinds": {"type": "foreach", "inputs": {"body": "fern"}, "params": {"count": 3, "mode": "pack"}},
     "fern_sizes": {
       "type": "wrangle",
       "inputs": {"in": "fern_spots"},
-      "params": {
-        "code": "i@variant = floor(rand(@id) * 5); @pscale = 0.7 + 0.9 * rand(@id, 1); @Cd = lerp(vec3(0.8, 0.9, 0.8), vec3(1.1, 1.1, 0.95), rand(@id, 2));"
-      }
+      "params": {"code": "i@variant = floor(rand(@id) * 5); @pscale = 0.7 + 0.9 * rand(@id, 1); @Cd = lerp(vec3(0.8, 0.9, 0.8), vec3(1.1, 1.1, 0.95), rand(@id, 2));"}
     },
     "fern_spots": {
       "type": "scatter_poisson",
       "inputs": {"terrain": "shore", "region": "reach"},
-      "params": {"spacing": 2.2, "density": "shade", "density_scale": 0.5, "seed": 31}
+      "params": {"spacing": 1.8, "density": "shade", "density_scale": 0.55, "seed": 31}
     },
     "ferns": {"type": "copy_to_points", "inputs": {"geometry": ["fern_kinds", "shrub_kinds"], "points": "fern_sizes"}, "params": {"random_yaw": true}},
-    "fig": {"type": "asset:plant/fig", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "fig": {"type": "asset:plant/fig", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")", "age": 22}},
     "figs": {"type": "foreach", "inputs": {"body": "fig"}, "params": {"count": 3, "mode": "pack"}},
     "flat": {"type": "hf_create", "params": {"size": [3200, 0, 3200], "cell": 4}},
     "flight_axis": {"type": "line", "params": {"from": [0, 0, 143], "to": [0, 0, -141], "points": 8}},
@@ -101,14 +110,18 @@
     },
     "flight_path": {"type": "hf_project", "inputs": {"points": "flight_line", "terrain": "bed"}, "params": {"mode": "offset"}},
     "ground": {"type": "material_assign", "inputs": {"in": "ground_paint", "material": "soil"}},
-    "ground_mesh": {"type": "hf_mesh", "inputs": {"in": "steep"}, "params": {"lod": "clipmap", "inner": 420, "levels": 3, "layers": "wet steep canopy d flow"}},
+    "ground_mesh": {
+      "type": "hf_mesh",
+      "inputs": {"in": "shore"},
+      "params": {"lod": "clipmap", "inner": 420, "levels": 3, "layers": "steep canopy d flow mud open patch"}
+    },
     "ground_paint": {
       "type": "wrangle",
       "inputs": {"in": "ground_mesh"},
       "params": {
-        "code": "grass = lerp(vec3(0.16, 0.24, 0.06), vec3(0.24, 0.3, 0.09), fbm(@P * 0.05, 3) * 0.5 + 0.5); floor = vec3(0.1, 0.085, 0.045); rock = vec3(0.27, 0.25, 0.22); gravel = vec3(0.3, 0.27, 0.22); c = lerp(grass, floor, smoothstep(2, 9, @canopy)); c = lerp(c, rock, @steep); c = lerp(c, c * 0.72, @flow * (1 - @steep)); @Cd = lerp(c, gravel, smoothstep(0.25, 0.9, @wet));"
+        "code": "n1 = fbm(@P * 0.045, 3) * 0.5 + 0.5; n2 = fbm(@P * 0.31 + vec3(40, 0, 7), 3) * 0.5 + 0.5; n3 = noise(@P * 1.7) * 0.5 + 0.5; grass = lerp(vec3(0.13, 0.21, 0.045), vec3(0.3, 0.33, 0.085), n1); grass = lerp(grass, vec3(0.36, 0.34, 0.12), smoothstep(0.55, 0.85, n2) * 0.55); grass = grass * (0.86 + 0.28 * n3); floor = lerp(vec3(0.085, 0.07, 0.035), vec3(0.2, 0.14, 0.07), n2); floor = lerp(floor, vec3(0.1, 0.14, 0.04), smoothstep(0.5, 0.8, n1) * 0.6) * (0.8 + 0.4 * n3); rock = vec3(0.27, 0.25, 0.22) * (0.8 + 0.4 * n2); c = lerp(grass, floor, smoothstep(1.5, 8, @canopy)); c = lerp(c, rock, @steep); c = lerp(c, c * 0.72, @flow * (1 - @steep)); mud = lerp(vec3(0.075, 0.055, 0.035), vec3(0.13, 0.1, 0.06), n2); c = lerp(c, mud, @mud * (0.75 + 0.25 * n3)); @Cd = c;"
       },
-      "note": "Colours by layer: forest floor under the canopy, grass in the clearings, rock on steep ground, gravel at the stream."
+      "note": "Colours by layer: grass in the clearings, mottled with drier patches; leaf litter under the canopy; rock on steep ground; dark wet mud at the stream."
     },
     "gum": {"type": "asset:plant/gum", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
     "gums": {"type": "foreach", "inputs": {"body": "gum"}, "params": {"count": 3, "mode": "pack"}},
@@ -145,6 +158,19 @@
         "seed": "=ch(\"../seed\")"
       }
     },
+    "pebble_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "pebble_spots"},
+      "params": {
+        "code": "i@variant = floor(rand(@id, 4) * 6); @pscale = 0.1 + 0.3 * rand(@id); @P.y -= 0.05 * @pscale; @Cd = lerp(vec3(0.6, 0.5, 0.4), vec3(1.05, 0.95, 0.85), rand(@id, 1));"
+      }
+    },
+    "pebble_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "shore", "region": "reach"},
+      "params": {"spacing": 0.45, "density": "edge", "density_scale": 0.13, "seed": 12}
+    },
+    "pebbles": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "pebble_sizes"}, "params": {"random_yaw": true}},
     "rain": {"type": "asset:plant/rainforest-tree", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
     "rains": {"type": "foreach", "inputs": {"body": "rain"}, "params": {"count": 3, "mode": "pack"}},
     "reach": {"type": "curve", "params": {"points": "-260 -330, 260 -330, 260 330, -260 330", "closed": true}},
@@ -158,32 +184,32 @@
     "reed_spots": {
       "type": "scatter_poisson",
       "inputs": {"terrain": "shore", "region": "reach"},
-      "params": {"spacing": 1.7, "density": "edge", "density_scale": 0.5, "seed": 23}
+      "params": {"spacing": 1.3, "density": "edge", "density_scale": 0.3, "seed": 23}
     },
     "reeds": {"type": "copy_to_points", "inputs": {"geometry": "reed_kinds", "points": "reed_sizes"}, "params": {"random_yaw": true}},
     "river": {
       "type": "water_river",
       "inputs": {"curve": "stream", "terrain": "bed"},
       "params": {
-        "width": 15.6,
-        "depth": 0.75,
-        "margin": 1.5,
+        "width": 15,
+        "depth": 0.72,
+        "margin": 2.0,
         "spacing": 4,
         "speed": 0.7,
         "name": "fernwater",
-        "color": [0.05, 0.09, 0.055],
-        "clarity": 1.1,
-        "wave_height": 0.03,
-        "wave_length": 0.8
+        "color": [0.02, 0.035, 0.04],
+        "clarity": 0.7,
+        "wave_height": 0.014,
+        "wave_length": 0.6
       }
     },
     "shore": {
       "type": "hf_wrangle",
-      "inputs": {"in": "bed"},
+      "inputs": {"in": "steep"},
       "params": {
-        "code": "@edge = smoothstep(0.02, 0.3, @wet) * smoothstep(0.98, 0.6, @wet); @shade = smoothstep(4, 60, @d) * smoothstep(150, 40, @d);"
+        "code": "@rim = smoothstep(7.2, 8.2, @d) * smoothstep(11, 9.6, @d); @edge = smoothstep(9.6, 11, @d) * smoothstep(11 + 6, 11 + 1, @d); @mud = smoothstep(11 + 3.5, 9.6, @d); @shade = smoothstep(4, 60, @d) * smoothstep(150, 40, @d) * smoothstep(1, 6, @canopy); @open = smoothstep(11, 11 + 3, @d) * smoothstep(5, 1.5, @canopy) * (1 - @steep); @lawn = @open * smoothstep(175, 110, distance(@P, vec3(0, @P.y, 40))) * (0.45 + 0.55 * smoothstep(0.35, 0.6, fbm(@P * 0.09 + vec3(9, 0, 3), 2) * 0.5 + 0.5));"
       },
-      "note": "Where things grow at the water: `edge` is the rim of the stream bed, `shade` the damp ground under trees near it."
+      "note": "Where things grow: `rim` is the waterline where stones sit half-sunk, `edge` the damp strip above it, `mud` the wet ground, `shade` the forest floor near the stream, `open` the grass, `lawn` the grass near the views."
     },
     "shrub": {"type": "asset:plant/shrub", "params": {"seed": "=$ITER", "lod": 1}},
     "shrub_kinds": {"type": "foreach", "inputs": {"body": "shrub"}, "params": {"count": 2, "mode": "pack"}},
@@ -211,9 +237,9 @@
         "roughness": 0.95,
         "pattern": "noise",
         "pattern_space": "world",
-        "pattern_scale": 0.9,
-        "pattern_color": [0.72, 0.7, 0.66],
-        "pattern_bump": 0.02
+        "pattern_scale": 0.32,
+        "pattern_color": [0.6, 0.6, 0.55],
+        "pattern_bump": 0.03
       }
     },
     "stand": {
@@ -231,19 +257,22 @@
       }
     },
     "steep": {"type": "hf_mask_slope", "inputs": {"in": "bed"}, "params": {"layer": "steep", "from": 24, "to": 42}},
+    "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.5 + 0.07 * $ITER"}},
+    "stone_kinds": {"type": "foreach", "inputs": {"body": "stone"}, "params": {"count": 6, "mode": "pack"}},
     "stone_sizes": {
       "type": "wrangle",
       "inputs": {"in": "stone_spots"},
       "params": {
-        "code": "r = rand(@id); @pscale = 0.3 + 1.5 * r * r * r; @P.y -= 0.12 * @pscale; @Cd = lerp(vec3(0.75, 0.74, 0.7), vec3(1.05, 1, 0.94), rand(@id, 1));"
-      }
+        "code": "r = rand(@id); i@variant = floor(rand(@id, 4) * 6); @pscale = 0.35 + 0.75 * r + 1.5 * r * r * r * r * r * r; @P.y -= 0.1 * @pscale; warm = lerp(vec3(0.78, 0.6, 0.42), vec3(1.25, 0.98, 0.72), rand(@id, 1)); grey = lerp(vec3(0.5, 0.5, 0.5), vec3(0.95, 0.95, 0.93), rand(@id, 2)); @Cd = rand(@id, 3) < 0.68 ? warm : grey;"
+      },
+      "note": "Mostly small stones and a few boulders up to 2.5 m, warm sandstone browns among greys, each sunk a little."
     },
     "stone_spots": {
       "type": "scatter_poisson",
       "inputs": {"terrain": "shore", "region": "reach"},
-      "params": {"spacing": 2.4, "density": "edge", "density_scale": 0.55, "seed": 11}
+      "params": {"spacing": 0.8, "density": "rim", "density_scale": 0.62, "seed": 11}
     },
-    "stones": {"type": "copy_to_points", "inputs": {"geometry": "boulders", "points": "stone_sizes"}, "params": {"random_yaw": true}},
+    "stones": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "stone_sizes"}, "params": {"random_yaw": true}},
     "stream": {
       "type": "wrangle",
       "inputs": {"in": "stream_axis"},
@@ -270,13 +299,43 @@
       "inputs": {"geometry": ["gums", "palms", "rains", "camphors", "figs"], "points": "tree_kinds"},
       "params": {"random_yaw": true}
     },
+    "tuft": {"type": "asset:plant/grass-tuft", "params": {"seed": "=$ITER", "height": "=0.12 + 0.04 * $ITER", "lod": 1}},
+    "tuft_kinds": {"type": "foreach", "inputs": {"body": "tuft"}, "params": {"count": 4, "mode": "pack"}},
+    "tuft_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "tuft_spots"},
+      "params": {
+        "code": "i@variant = floor(rand(@id) * 4); n = fbm(@P * 0.31 + vec3(40, 0, 7), 3) * 0.5 + 0.5; r = rand(@id, 1); @pscale = 0.7 + 0.5 * r + 0.4 * n + 2.2 * r * r * r * r * r * r * r * r * r * r * r * r; @Cd = lerp(vec3(0.7, 1.0, 0.55), vec3(1.0, 1.12, 0.62), n * 0.6 + 0.4 * rand(@id, 2));"
+      }
+    },
+    "tuft_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "shore", "region": "reach"},
+      "params": {"spacing": 0.24, "density": "lawn", "density_scale": 0.9, "seed": 41}
+    },
+    "tufts": {"type": "copy_to_points", "inputs": {"geometry": "tuft_kinds", "points": "tuft_sizes"}, "params": {"random_yaw": true}},
+    "tussock": {"type": "asset:plant/tussock", "params": {"seed": "=$ITER", "lod": 1}},
+    "tussock_kinds": {"type": "foreach", "inputs": {"body": "tussock"}, "params": {"count": 3, "mode": "pack"}},
+    "tussock_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "tussock_spots"},
+      "params": {
+        "code": "i@variant = floor(rand(@id) * 3); @pscale = 0.7 + 0.9 * rand(@id, 1); @Cd = lerp(vec3(0.75, 0.9, 0.7), vec3(1.25, 1.15, 0.85), rand(@id, 2));"
+      }
+    },
+    "tussock_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "shore", "region": "reach"},
+      "params": {"spacing": 1.1, "density": "edge", "density_scale": 0.5, "seed": 43}
+    },
+    "tussocks": {"type": "copy_to_points", "inputs": {"geometry": "tussock_kinds", "points": "tussock_sizes"}, "params": {"random_yaw": true}},
     "valley": {
       "type": "hf_wrangle",
       "inputs": {"in": "patch"},
       "params": {
-        "code": "ph = rand(ch(\"../seed\")) * 6.2832; s = 26 * sin(@P.z * 0.022 + ph) + 52 * sin(@P.z * 0.008) - 26 * sin(ph); @d = abs(@P.x - s); @height = 18 + @P.z * 0.007 + (1.2 + @bank * 3.6) * smoothstep(7, 57, @d) + smoothstep(10, 430, @d) * (12 + 137 * @hills * @hills) + smoothstep(320, 1750, @d) * @far * 88; @canopy = smoothstep(12, 33, @d + 0.18 * @patch) * smoothstep(0.29, 0.56, @stand + 0.16 * (@patch - 0.5)) * (6 + 19 * @patch);"
+        "code": "ph = rand(ch(\"../seed\")) * 6.2832; s = 26 * sin(@P.z * 0.022 + ph) + 52 * sin(@P.z * 0.008) - 26 * sin(ph); @d = abs(@P.x - s); west = @P.x < s; @height = 18 + @P.z * 0.007 + (1.2 + @bank * 3.6) * smoothstep(7, 57, @d) + smoothstep(10, 430, @d) * (12 + 137 * @hills * @hills) + smoothstep(320, 1750, @d) * @far * 88 + smoothstep(-380, -1250, @P.z) * (20 + 120 * @hills) * smoothstep(25, 240, @d); @meadow = west * smoothstep(95 + 60 * @patch, 55 + 60 * @patch, @d) * smoothstep(-150, -90, @P.z) * smoothstep(175, 125, @P.z); stand = smoothstep(0.29, 0.56, @stand + 0.16 * (@patch - 0.5)); stand = lerp(stand, 1, (1 - west) * 0.9 * smoothstep(260, 110, @d)); @canopy = smoothstep(12, 33, @d + 0.18 * @patch) * stand * (6 + 19 * @patch) * (1 - @meadow * smoothstep(0.68, 0.58, @patch));"
       },
-      "note": "Elevation and canopy height, term for term from legacy/worlds/fernwater/recipe.js. `d` is the distance east or west of the stream."
+      "note": "Elevation and canopy height from legacy/worlds/fernwater/recipe.js; `d` is the distance east or west of the stream. New here: `meadow`, a clearing on the west bank with a lone tree where `patch` peaks; unbroken forest on the east bank; and hills that close the valley to the north."
     },
     "view_canopy": {
       "type": "scene_camera",
@@ -295,12 +354,12 @@
       "inputs": {"scene": "sky", "terrain": "bed"},
       "params": {
         "name": "main",
-        "position": ["=26 * sin(77 * 0.022 + rand(ch(\"../seed\")) * 6.2832) + 52 * sin(77 * 0.008) - 26 * sin(rand(ch(\"../seed\")) * 6.2832)", 14, 77],
-        "target": ["=26 * sin(4 * 0.022 + rand(ch(\"../seed\")) * 6.2832) + 52 * sin(4 * 0.008) - 26 * sin(rand(ch(\"../seed\")) * 6.2832)", 2, 4],
+        "position": ["=26 * sin(100 * 0.022 + rand(ch(\"../seed\")) * 6.2832) + 52 * sin(100 * 0.008) - 26 * sin(rand(ch(\"../seed\")) * 6.2832) + -2", 10, 100],
+        "target": ["=26 * sin(-30 * 0.022 + rand(ch(\"../seed\")) * 6.2832) + 52 * sin(-30 * 0.008) - 26 * sin(rand(ch(\"../seed\")) * 6.2832)", 4, -30],
         "above_ground": true,
-        "fov": 44
+        "fov": 50
       },
-      "note": "River valley: the legacy overview."
+      "note": "River valley: the legacy overview, lower and wider so the sky has room."
     },
     "view_stream": {
       "type": "scene_camera",

@@ -171,7 +171,7 @@ fn smooth01(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 // A pattern packed by `scene::pack_pattern`.
-// pi: kind (0 none, 1 noise, 2 bricks, 3 wood, 4 grain, 5 checker, 6 stripes), noise kind, seed, octaves | ridged << 8.
+// pi: kind (0 none, 1 noise, 2 bricks, 3 wood, 4 grain, 5 checker, 6 stripes, 7 tiles), noise kind, seed, octaves | ridged << 8.
 // For stripes (kind 6) the second integer holds the bits of the duty.
 // pa: noise (frequency, lacunarity, gain) | bricks (size, mortar) | wood (ring, wobble) | grain (scale, stretch) | checker (size) | stripes (direction, width).
 fn pattern_eval(p: vec3<f32>, pi: vec4<u32>, pa: vec4<f32>) -> f32 {
@@ -214,6 +214,20 @@ fn pattern_eval(p: vec3<f32>, pi: vec4<u32>, pa: vec4<f32>) -> f32 {
             let f = t - floor(t);
             let duty = clamp(bitcast<f32>(pi.y), 0.02, 0.98);
             return smooth01(0.0, 0.05, f) * (1.0 - smooth01(duty, duty + 0.05, f));
+        }
+        case 7u {
+            // Tiles: pi.y holds the bits of the variation, pi.z the seed, pi.w the plane; pa is (size, gap, bond).
+            var uv = p.xy;
+            if pi.w == 1u { uv = p.zy; } else if pi.w == 2u { uv = p.xz; } else if pi.w == 3u { uv = p.zx; }
+            let row = floor(uv.y / pa.y);
+            let along = uv.x / pa.x + pa.w * row;
+            let column = floor(along);
+            let fu = along - column;
+            let fv = uv.y / pa.y - row;
+            let edge = min(min(fu, 1.0 - fu) * pa.x, min(fv, 1.0 - fv) * pa.y);
+            let joint = 1.0 - smooth01(pa.z * 0.5, pa.z * 0.5 + 0.002, edge);
+            let tone = bitcast<f32>(pi.y) * unit_f32(hash_coords(pi.z, i32(column), i32(row), 0));
+            return tone + (1.0 - tone) * joint;
         }
         default {
             return 0.0;

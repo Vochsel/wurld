@@ -15,6 +15,62 @@ pub fn register(registry: &mut Registry) {
     place::register(registry);
     registry.add(
         NodeDef::new(
+            "points",
+            "scatter",
+            "Bare points written out as a table, one row per point: where hand-placed things stand. `columns` names what each number is. `x`, `y` and `z` are the position; `yaw` is a compass bearing in degrees the copy faces (its +Z turned from south: 0 faces north), stored as `orient`; `variant` and `id` are whole numbers; any other name becomes a number attribute, such as `pscale` or `height`.",
+        )
+        .param(ParamDef::string("points", "0 0").doc("The rows: numbers separated by spaces, rows by commas or new lines."))
+        .param(ParamDef::string("columns", "x z").doc("The name of each column, separated by spaces: `x z`, `x y z`, `x z yaw pscale variant`."))
+        .cook(|c| {
+            let columns: Vec<&str> = c.str("columns").split_whitespace().collect();
+            if columns.is_empty() {
+                return Err("`columns` names no column".into());
+            }
+            let mut rows: Vec<Vec<f32>> = Vec::new();
+            for row in c.str("points").split([',', ';', '\n']).map(str::trim).filter(|r| !r.is_empty()) {
+                let numbers = row
+                    .split_whitespace()
+                    .map(|n| n.parse::<f32>().map_err(|_| format!("`{n}` is not a number")))
+                    .collect::<Result<Vec<f32>, String>>()?;
+                if numbers.len() != columns.len() {
+                    return Err(format!("the row `{row}` has {} numbers for {} columns", numbers.len(), columns.len()).into());
+                }
+                rows.push(numbers);
+            }
+            let column = |name: &str| columns.iter().position(|&n| n == name);
+            let read = |row: &[f32], name: &str| column(name).map_or(0.0, |k| row[k]);
+            let mut geo = Geometry::new();
+            geo.add_points(rows.iter().map(|r| Vec3::new(read(r, "x"), read(r, "y"), read(r, "z"))));
+            for (k, &name) in columns.iter().enumerate() {
+                match name {
+                    "x" | "y" | "z" => {}
+                    "yaw" => {
+                        // A copy's front is +Z (south); bearing 0 turns it to north.
+                        let orient = rows
+                            .iter()
+                            .map(|r| {
+                                let q = Quat::from_rotation_y((180.0 - r[k]).to_radians());
+                                Vec4::new(q.x, q.y, q.z, q.w)
+                            })
+                            .collect::<Vec<_>>();
+                        geo.points_mut().set(names::ORIENT, orient)?;
+                    }
+                    "variant" | "id" => {
+                        geo.points_mut().set(name, rows.iter().map(|r| r[k].round() as i32).collect::<Vec<i32>>())?;
+                    }
+                    _ => {
+                        geo.points_mut().set(name, rows.iter().map(|r| r[k]).collect::<Vec<f32>>())?;
+                    }
+                }
+            }
+            if column("id").is_none() {
+                geo.points_mut().set(names::ID, (0..rows.len() as i32).collect::<Vec<i32>>())?;
+            }
+            Ok(geo.into())
+        }),
+    );
+    registry.add(
+        NodeDef::new(
             "scatter",
             "scatter",
             "Random points on the polygons of a surface, even by area, with `N` and `id`.",
@@ -147,7 +203,7 @@ pub fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use crate::testing::{cook_error, cook_geometry};
-    use wurld_core::Vec3;
+    use wurld_core::{Quat, Vec3, Vec4};
 
     const GROUND: &str = r#""ground": { "type": "grid", "params": { "size": [10, 0, 4], "columns": 3, "rows": 1 } }"#;
 
@@ -257,6 +313,25 @@ mod tests {
                 r#"{ "p": { "type": "box" }, "out": { "type": "copy_to_points", "inputs": { "points": "p" } } }"#
             )
             .contains("at least one geometry")
+        );
+    }
+    #[test]
+    fn points_reads_a_table_of_positions_and_attributes() {
+        let geo = cook_geometry(
+            r#"{ "out": { "type": "points", "params": { "points": "1 2 90 3 1.5, 4 5 0 7 2", "columns": "x z yaw variant pscale" } } }"#,
+        );
+        assert_eq!((geo.num_points(), geo.num_prims()), (2, 0));
+        assert_eq!(geo.positions()[1], Vec3::new(4.0, 0.0, 5.0));
+        assert_eq!(geo.points().get::<i32>("variant").unwrap(), &[3, 7]);
+        assert_eq!(geo.points().get::<f32>("pscale").unwrap(), &[1.5, 2.0]);
+        assert_eq!(geo.points().get::<i32>("id").unwrap(), &[0, 1]);
+        // Bearing 90 faces east: the copy's +Z turns to +X.
+        let q = geo.points().get::<Vec4>("orient").unwrap()[0];
+        let front = Quat::from_xyzw(q.x, q.y, q.z, q.w) * Vec3::Z;
+        assert!((front - Vec3::X).length() < 1e-5, "{front:?}");
+        assert!(
+            cook_error(r#"{ "out": { "type": "points", "params": { "points": "1 2 3", "columns": "x z" } } }"#)
+                .contains("3 numbers for 2 columns")
         );
     }
 }

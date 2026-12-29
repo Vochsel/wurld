@@ -1,0 +1,68 @@
+---
+name: wurld-film
+description: Make a whole film with WURLD from a brief, automatically. Runs the production pipeline (story, layout, assets, animation, fx, lighting, render, comp, edit, sound, deliver, QC) with `wurld make`, reads the review, fixes and repeats. Use for "make a film/animation/trailer of ...", to continue or re-render a production, or to find where a production stands. Points to the other wurld-* skills for each department.
+---
+
+# Make a film
+
+A **production** is a folder: `library/productions/<id>/` with
+
+| File | What |
+| --- | --- |
+| `production.json` | brief, format, look, titles, sound, deliverables, quality overrides |
+| `story.json` | beats and shots; a shot may use a `template` (see `wurld-story`) |
+| `overrides/<department>.json` | small patches by shot id: `camera`, `lighting`, `animation`, `fx`, `edit`, `sound` |
+| `places/`, `assets/`, `cameras/` | things only this film uses; they shadow the library |
+
+Formats and every field: [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md), section "Pipeline".
+Start from `library/productions/tiny` (5 s to make) or `creek-walk` (three places, 24 s film).
+
+## The loop
+
+```sh
+cargo build --release -p wurld-cli          # once; the binary is target/release/wurld
+wurld make tiny --dry-run                   # the plan, with times from measured costs
+wurld make tiny                             # draft quality: small, fast, noisy
+wurld review tiny                           # what QC found; exit code 1 if errors
+```
+
+1. **Write** `production.json` and `story.json` (`wurld-story`). Build what the story needs: places (`wurld-place`), assets (`wurld-asset`), walkers and motion (`wurld-animate`), weather and effects (`wurld-fx`).
+2. **`wurld make <id> --stage layout`**, then LOOK at `layout/storyboard.png` with the Read tool: three panels a shot. Fix the story before paying for a render.
+3. **`wurld make <id>`**. Every stage is cached by a hash of what it reads; a stopped run picks up where it stopped, and only what changed is redone.
+4. **`wurld review <id>`**, then look at `qc/review.png` and `deliver/contact.png` (`wurld-review`). Apply fixes, go to 3.
+5. When draft is clean: `--quality preview`, then `--quality final`. Each quality has its own run folder and cache.
+
+Runs go to `renders/<id>/<quality>/` beside the library (`-o` moves them). In it:
+`story/shots.md`, `layout/storyboard.png`, `layout/animatic.mp4`, `assets/assets.png`,
+`animation/animation.json`, `fx/fx.json`, `lighting/look.json`, `comp/frames/`, `edit/edl.json`,
+`sound/mix.wav`, `deliver/film.mp4`, `deliver/poster.png`, `deliver/contact.png`, `deliver/report.md`,
+`qc/qc.json`, `qc/review.png`, `manifest.json` (what ran, when, from what).
+
+## Useful switches
+
+```sh
+wurld make tiny --stage render      # that stage and what it needs, then stop
+wurld make tiny --shot beside       # one shot: render and comp it alone (comp/shots/beside.mp4)
+wurld make tiny --force --stage sound
+wurld status tiny                   # done, stale or missing, per stage
+wurld make tiny --jobs 1            # on a busy machine
+```
+
+## Quality and time
+
+| Quality | Size | Rate | Samples | Use |
+| --- | --- | --- | --- | --- |
+| `draft` | 1/6 | 12 fps | 4 | timing, framing, continuity |
+| `preview` | 1/2 | story fps | 16 | look and motion |
+| `final` | full | story fps | 64 | delivery |
+
+A production may override any of these under `"quality": { "draft": { ... } }`.
+Cost is almost all rendering, and it is per place: at draft (320x180) a bare flat takes
+about 1 s a frame on 4 busy cores, a forest about 8 s. Keep forest shots short while drafting.
+`--dry-run` is honest once a place has been rendered once at that quality.
+
+## Rules
+
+- Never judge a film from numbers alone: open the sheets.
+- Fix causes in the production's files, not in `renders/`.
+- Sound is synthesised from the scenes (wind by weather, water by distance, rain, footsteps from the walk); `overrides/sound.json` adds cues. See "Pipeline" for the form.

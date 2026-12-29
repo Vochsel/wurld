@@ -1,0 +1,33 @@
+{
+  "wurld": 1,
+  "id": "creek-walk",
+  "title": "Creek Walk",
+  "subjects": { "walker": { "heading": 90, "speed": 1.35 } },
+  "side": "right",
+  "beats": [
+    {
+      "id": "country",
+      "title": "The country",
+      "shots": [
+        { "id": "valley", "template": "establishing", "place": "fernwater", "route": "overview", "from": 0.1, "to": 0.3,
+          "duration": 4, "captions": [{ "at": 0.8, "duration": 2.6, "text": "Fernwater, first light" }] },
+        { "id": "fairway", "place": "teven", "route_file": "cameras/hole-3.route.json", "duration": 3.5,
+          "transition": { "kind": "fade", "seconds": 0.75 },
+          "captions": [{ "at": 0.9, "duration": 2.2, "text": "Teven, hole 3" }] }
+      ]
+    },
+    {
+      "id": "crossing",
+      "title": "The crossing",
+      "shots": [
+        { "id": "arrive", "template": "reveal", "place": "pebble-walk", "subject": "walker", "duration": 4, "time": 1,
+          "transition": { "kind": "fade", "seconds": 0.75 } },
+        { "id": "beside", "template": "follow", "subject": "walker", "place": "pebble-walk", "from": "side", "duration": 3.5 },
+        { "id": "close", "template": "insert", "subject": "walker", "place": "pebble-walk", "duration": 1.5 },
+        { "id": "stones", "template": "montage", "place": "pebble-walk", "subject": "walker", "count": 2, "duration": 2 },
+        { "id": "leave", "template": "follow", "subject": "walker", "place": "pebble-walk", "from": "behind", "size": "wide",
+          "duration": 3 }
+      ]
+    }
+  ]
+}

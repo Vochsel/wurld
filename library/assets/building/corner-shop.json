@@ -1,0 +1,113 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/corner-shop",
+    "name": "Corner shop",
+    "category": "building",
+    "tags": [
+      "shop",
+      "shopfront",
+      "awning",
+      "parapet",
+      "corner",
+      "high street",
+      "city"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A two-storey shop on a corner, one shop for about every 5.4 m: plate glass over a tiled stall riser, a door set in beside it, an awning over the footpath with a trade lettered on it, windows above, a cornice and parapet. The front faces +Z and the right-hand side faces a street too.",
+    "bounds": {
+      "min": [
+        -5.46,
+        -0.16,
+        -6.06
+      ],
+      "max": [
+        8.22,
+        8.03,
+        8.82
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          22.93,
+          15.06,
+          26.4
+        ],
+        "target": [
+          1.38,
+          3.93,
+          1.38
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "width",
+      "type": "float",
+      "default": 10.8,
+      "doc": "Width of the front in metres.",
+      "min": 3,
+      "max": 60
+    },
+    {
+      "name": "depth",
+      "type": "float",
+      "default": 12,
+      "doc": "Depth in metres.",
+      "min": 3,
+      "max": 60
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 7.5,
+      "doc": "Height to the eaves or the parapet in metres.",
+      "min": 2.5,
+      "max": 20
+    },
+    {
+      "name": "glow",
+      "type": "float",
+      "default": 0,
+      "doc": "Strength of lit windows and lamps. 0 by day.",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes colours and details."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "lot_buildings",
+      "params": {
+        "style": "shop",
+        "width": "=ch(\"../width\")",
+        "depth": "=ch(\"../depth\")",
+        "height": "=ch(\"../height\")",
+        "corner": true,
+        "glow": "=ch(\"../glow\")",
+        "seed": "=ch(\"../seed\")",
+        "materials": "lot/shop",
+        "footing": 0.15
+      }
+    },
+    "out": {
+      "type": "null",
+      "inputs": {
+        "in": "made"
+      }
+    }
+  },
+  "output": "out"
+}

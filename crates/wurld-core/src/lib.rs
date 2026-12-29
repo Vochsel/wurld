@@ -23,7 +23,7 @@ pub use field::{Field, HeightField};
 pub use geometry::{Census, FlatInstance, FlatScene, GeoStats, Geometry, GeometryError, Instances, PrimKind};
 pub use hash::StableHasher;
 pub use image::Image;
-pub use material::{Material, Pattern, PatternSample, PatternSpace, Texture};
+pub use material::{Material, Pattern, PatternSample, PatternSpace, Texture, TilePlane};
 pub use math::{Aabb, Mat4, Quat, Vec2, Vec3, Vec4};
 pub use mesh::TriMesh;
 pub use noise::{NoiseKind, NoiseSpec};
@@ -58,6 +58,8 @@ pub mod names {
     pub const MATERIAL: &str = "material";
     /// Velocity in metres per second, vec3.
     pub const V: &str = "v";
+    /// Angular velocity of an instance in radians per second, about its origin.
+    pub const W: &str = "w";
     /// Prefix of group attributes: `group:<name>` is an i32 column of 0 or 1.
     pub const GROUP_PREFIX: &str = "group:";
 }

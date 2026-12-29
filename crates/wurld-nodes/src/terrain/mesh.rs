@@ -2,6 +2,8 @@
 //! points onto it.
 
 use super::{gradient, heightfield, named_layers};
+use crate::curve::shapes::{ear_clip, nearest_on_path, resample, shapes, xz};
+use std::collections::HashMap;
 use std::sync::Arc;
 use wurld_core::{AttribClass, Field, Geometry, HeightField, Vec2, Vec3, names};
 use wurld_graph::{Cook, CookResult, NodeDef, ParamDef, Registry, ValueType};
@@ -55,6 +57,22 @@ pub(super) fn register(registry: &mut Registry) {
             }
             Ok(geo.into())
         }),
+    );
+    registry.add(
+        NodeDef::new(
+            "hf_drape",
+            "terrain",
+            "Lays shapes on the ground as their own fine mesh: outlines are filled and open curves become ribbons, cut every `spacing` metres and lifted `offset` above the heightfield. The edge follows the curve, not the grid, so sand, greens, roads and paths get crisp edges and their own material. Points carry `inside` (metres from the edge), `uv` (across and along a ribbon, x and z of an outline, in metres) and `N`.",
+        )
+        .input("shapes", ValueType::Geometry)
+        .input("terrain", ValueType::HeightField)
+        .param(ParamDef::float("spacing", 1.0).range(0.05, 50.0).doc("Longest edge of the mesh in metres. Match the heightfield's cell so it hugs the ground."))
+        .param(ParamDef::float("offset", 0.03).range(-5.0, 5.0).doc("Height above the ground in metres, so the mesh does not fight the ground under it."))
+        .param(ParamDef::float("half_width", 1.0).range(0.01, 100.0).doc("Half the width of the ribbon along open curves, in metres. A curve's `width` attribute overrides it."))
+        .param(ParamDef::float("grow", 0.0).range(-20.0, 20.0).doc("Widens ribbons by this many metres on each side; negative narrows."))
+        .param(ParamDef::float("crown", 0.0).range(-2.0, 2.0).doc("Extra height in the middle of a shape, falling to none at its edge over `crown_width`: a cambered road, or a hollow when negative."))
+        .param(ParamDef::float("crown_width", 1.0).range(0.01, 100.0).doc("Distance from the edge over which `crown` is reached, in metres."))
+        .cook(drape),
     );
 }
 
@@ -237,5 +255,109 @@ fn mesh(c: &mut Cook) -> CookResult {
             .collect::<Vec<f32>>();
         geo.points_mut().set(name, values)?;
     }
+    Ok(geo.into())
+}
+
+fn drape(c: &mut Cook) -> CookResult {
+    let input = c.geometry("shapes")?;
+    let terrain: Arc<HeightField> = heightfield(c, "terrain")?;
+    let height = terrain.height();
+    let spacing = c.f32("spacing").max(0.05);
+    let (offset, grow) = (c.f32("offset"), c.f32("grow"));
+    let (crown, crown_width) = (c.f32("crown"), c.f32("crown_width").max(1e-3));
+    let mut flat: Vec<Vec2> = Vec::new();
+    let mut inside: Vec<f32> = Vec::new();
+    let mut uvs: Vec<Vec2> = Vec::new();
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    for shape in shapes(&input) {
+        let first = flat.len() as u32;
+        if shape.closed {
+            let outline = shape.flat();
+            if outline.len() < 3 {
+                continue;
+            }
+            // Bisect the longest edge of each triangle until it is short enough.
+            // Midpoints are shared by edge, so neighbours of one size meet exactly.
+            let mut local = outline.clone();
+            let mut midpoints: HashMap<(u32, u32), u32> = HashMap::new();
+            let mut work = ear_clip(&outline);
+            while let Some([a, b, d]) = work.pop() {
+                let corners = [a, b, d];
+                let (mut longest, mut at) = (0.0f32, 0);
+                for k in 0..3 {
+                    let l = local[corners[k] as usize].distance(local[corners[(k + 1) % 3] as usize]);
+                    if l > longest {
+                        (longest, at) = (l, k);
+                    }
+                }
+                if longest <= spacing {
+                    triangles.push([first + a, first + b, first + d]);
+                    continue;
+                }
+                let (p, q, r) = (corners[at], corners[(at + 1) % 3], corners[(at + 2) % 3]);
+                let mid = *midpoints.entry((p.min(q), p.max(q))).or_insert_with(|| {
+                    local.push((local[p as usize] + local[q as usize]) * 0.5);
+                    local.len() as u32 - 1
+                });
+                work.push([p, mid, r]);
+                work.push([mid, q, r]);
+            }
+            for &p in &local {
+                inside.push(nearest_on_path(&outline, true, p).0);
+                uvs.push(p);
+            }
+            flat.extend(local);
+        } else {
+            let half = (shape.width.unwrap_or(c.f32("half_width")) + grow).max(0.01);
+            let line = resample(&shape.points, false, spacing);
+            if line.len() < 2 {
+                continue;
+            }
+            let across = ((2.0 * half / spacing).ceil() as usize).max(1);
+            let mut along = 0.0;
+            for (i, &p) in line.iter().enumerate() {
+                let (before, after) = (line[i.saturating_sub(1)], line[(i + 1).min(line.len() - 1)]);
+                let tangent = (xz(after) - xz(before)).normalize_or_zero();
+                // To the right of travel on the ground plane.
+                let right = Vec2::new(-tangent.y, tangent.x);
+                if i > 0 {
+                    along += xz(p).distance(xz(line[i - 1]));
+                }
+                for k in 0..=across {
+                    let t = k as f32 / across as f32 * 2.0 - 1.0;
+                    flat.push(xz(p) + right * (t * half));
+                    inside.push((1.0 - t.abs()) * half);
+                    uvs.push(Vec2::new(t * half, along));
+                }
+            }
+            let row = across as u32 + 1;
+            for i in 0..line.len() as u32 - 1 {
+                for k in 0..across as u32 {
+                    let (a, b) = (first + i * row + k, first + i * row + k + 1);
+                    let (d, e) = (a + row, b + row);
+                    triangles.push([a, d, b]);
+                    triangles.push([b, d, e]);
+                }
+            }
+        }
+    }
+    let mut geo = Geometry::new();
+    geo.add_points(flat.iter().zip(&inside).map(|(p, &d)| {
+        let lift = crown * wurld_core::math::smoothstep(0.0, crown_width, d);
+        Vec3::new(p.x, height.linear(p.x, p.y) + offset + lift, p.y)
+    }));
+    for [a, b, d] in triangles {
+        // Face up whichever way the outline or the ribbon was drawn.
+        let (pa, pb, pd) = (flat[a as usize], flat[b as usize], flat[d as usize]);
+        if (pb - pa).perp_dot(pd - pa) > 0.0 {
+            geo.add_polygon(&[a, d, b]);
+        } else {
+            geo.add_polygon(&[a, b, d]);
+        }
+    }
+    let normals = flat.iter().map(|p| height.normal(p.x, p.y)).collect::<Vec<_>>();
+    geo.points_mut().set(names::N, normals)?;
+    geo.points_mut().set(names::UV, uvs)?;
+    geo.points_mut().set("inside", inside)?;
     Ok(geo.into())
 }

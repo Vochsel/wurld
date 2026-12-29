@@ -66,6 +66,38 @@ pub enum Pattern {
         width: f32,
         duty: f32,
     },
+    /// Rectangular units laid in courses in one plane: wall and floor tiles,
+    /// bricks, pavers, weatherboards, floor boards. The mask is 1 in the
+    /// joints. Inside each unit it is a level of its own between 0 and
+    /// `variation`, so every brick or board takes a slightly different tone.
+    /// `bond` shifts each course along by that fraction of a unit: 0 stacks
+    /// them, 0.5 is running bond.
+    Tiles {
+        plane: TilePlane,
+        /// Length along the course and height of a course, in metres.
+        size: Vec2,
+        /// Width of the joint in metres.
+        gap: f32,
+        bond: f32,
+        variation: f32,
+        seed: u32,
+    },
+}
+
+/// The plane a [`Pattern::Tiles`] is laid in: courses run along the first
+/// axis and stack along the second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TilePlane {
+    /// A wall that runs along X.
+    #[default]
+    Xy,
+    /// A wall that runs along Z.
+    Zy,
+    /// A floor: courses along X, stacking along Z.
+    Xz,
+    /// A floor with courses along Z.
+    Zx,
 }
 
 impl Pattern {
@@ -115,6 +147,31 @@ impl Pattern {
                 // Soft edges a twentieth of a band wide, so the bump has a slope.
                 let (duty, soft) = (duty.clamp(0.02, 0.98), 0.05);
                 smoothstep(0.0, soft, f) * (1.0 - smoothstep(duty, duty + soft, f))
+            }
+            Pattern::Tiles {
+                plane,
+                size,
+                gap,
+                bond,
+                variation,
+                seed,
+            } => {
+                let (u, v) = match plane {
+                    TilePlane::Xy => (p.x, p.y),
+                    TilePlane::Zy => (p.z, p.y),
+                    TilePlane::Xz => (p.x, p.z),
+                    TilePlane::Zx => (p.z, p.x),
+                };
+                let size = size.max(Vec2::splat(1e-4));
+                let row = (v / size.y).floor();
+                let along = u / size.x + bond * row;
+                let column = along.floor();
+                let (fu, fv) = (along - column, v / size.y - row);
+                let edge = (fu.min(1.0 - fu) * size.x).min(fv.min(1.0 - fv) * size.y);
+                let joint = 1.0 - smoothstep(gap * 0.5, gap * 0.5 + 0.002, edge);
+                let tone = variation.clamp(0.0, 1.0)
+                    * crate::hash::unit_f32(crate::hash::hash_coords(seed, column as i32, row as i32, 0));
+                tone + (1.0 - tone) * joint
             }
         }
     }
@@ -253,6 +310,14 @@ mod tests {
                 width: 0.3,
                 duty: 0.5,
             },
+            Pattern::Tiles {
+                plane: TilePlane::Xy,
+                size: Vec2::new(0.23, 0.076),
+                gap: 0.01,
+                bond: 0.5,
+                variation: 0.4,
+                seed: 3,
+            },
         ];
         for pattern in patterns {
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
@@ -295,6 +360,34 @@ mod tests {
             stripes.eval(Vec3::new(2.05, 9.0, 9.0)),
             stripes.eval(Vec3::new(0.05, 0.0, 0.0))
         );
+    }
+
+    #[test]
+    fn tiles_have_joints_and_each_its_own_tone() {
+        let tiles = |plane| Pattern::Tiles {
+            plane,
+            size: Vec2::new(0.2, 0.1),
+            gap: 0.01,
+            bond: 0.5,
+            variation: 0.5,
+            seed: 1,
+        };
+        let wall = tiles(TilePlane::Xy);
+        assert_eq!(wall.eval(Vec3::new(0.1, 0.1, 7.0)), 1.0, "a bed joint");
+        assert_eq!(
+            wall.eval(Vec3::new(0.2, 0.05, 7.0)),
+            1.0,
+            "a head joint in an even course"
+        );
+        assert!(wall.eval(Vec3::new(0.2, 0.15, 7.0)) <= 0.5, "courses break joint");
+        // One tile has one tone, whatever the depth; its neighbours differ somewhere.
+        let a = wall.eval(Vec3::new(0.05, 0.05, 0.0));
+        assert_eq!(a, wall.eval(Vec3::new(0.15, 0.06, 3.0)));
+        assert!((0..8).any(|i| (wall.eval(Vec3::new(0.1 + 0.2 * i as f32, 0.05, 0.0)) - a).abs() > 0.05));
+        // The same tiles on a wall along Z and on a floor.
+        assert_eq!(tiles(TilePlane::Zy).eval(Vec3::new(7.0, 0.05, 0.05)), a);
+        assert_eq!(tiles(TilePlane::Xz).eval(Vec3::new(0.05, 7.0, 0.05)), a);
+        assert_eq!(tiles(TilePlane::Zx).eval(Vec3::new(0.05, 7.0, 0.05)), a);
     }
 
     #[test]

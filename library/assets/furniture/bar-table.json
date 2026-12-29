@@ -1,0 +1,76 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/bar-table",
+    "name": "High bar table",
+    "category": "furniture",
+    "tags": [
+      "table",
+      "bar",
+      "pub",
+      "high table",
+      "poseur"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A square high table, 75 cm across and 105 cm tall, on a brass column with a round foot.",
+    "bounds": {
+      "min": [
+        -0.39,
+        -0.01,
+        -0.39
+      ],
+      "max": [
+        0.39,
+        1.06,
+        0.39
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          1.45,
+          1.27,
+          1.68
+        ],
+        "target": [
+          0.0,
+          0.53,
+          0.0
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "color",
+      "type": "string",
+      "default": "#5a3622",
+      "doc": "Colour of the timber top. As `#rrggbb`."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "bar_table",
+        "materials": "fitting/bar_table",
+        "color": "=ch(\"../color\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

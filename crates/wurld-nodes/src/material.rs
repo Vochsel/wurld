@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use wurld_core::material::PatternLayer;
-use wurld_core::{AttribClass, Geometry, Material, NoiseSpec, Pattern, PatternSpace, Vec3, names};
+use wurld_core::{AttribClass, Geometry, Material, NoiseSpec, Pattern, PatternSpace, TilePlane, Vec3, names};
 use wurld_graph::{Cook, CookError, NodeDef, ParamDef, Registry, ValueType};
 
 pub fn register(registry: &mut Registry) {
@@ -91,7 +91,7 @@ fn surface_params(def: NodeDef) -> NodeDef {
             ParamDef::choice(
                 "pattern",
                 &[
-                    "none", "noise", "bricks", "wood", "grain", "checker", "stripes", "boards",
+                    "none", "noise", "bricks", "wood", "grain", "checker", "stripes", "boards", "tiles",
                 ],
             )
             .doc("Procedural mask that blends in the pattern values."),
@@ -118,6 +118,30 @@ fn surface_params(def: NodeDef) -> NodeDef {
         .param(
             ParamDef::vec3("pattern_direction", [1.0, 0.0, 0.0])
                 .doc("For `stripes` and `boards`: the direction the bands repeat along, so they run square to it."),
+        )
+        .param(
+            ParamDef::choice("pattern_plane", &["xy", "zy", "xz", "zx"])
+                .doc("For `tiles`: the plane they are laid in. `xy` and `zy` are walls along X and Z, `xz` and `zx` floors with courses along X and Z."),
+        )
+        .param(
+            ParamDef::float("pattern_aspect", 3.0)
+                .range(0.2, 60.0)
+                .doc("For `tiles`: length of a unit over its height (`pattern_scale`). 3 is a brick, 1 a square tile, 30 a board."),
+        )
+        .param(
+            ParamDef::float("pattern_gap", 0.01)
+                .range(0.0, 0.1)
+                .doc("For `tiles`: width of the joints in metres. The mask is 1 there."),
+        )
+        .param(
+            ParamDef::float("pattern_bond", 0.5)
+                .range(0.0, 1.0)
+                .doc("For `tiles`: how far each course is shifted along, as a fraction of a unit. 0 stacks them."),
+        )
+        .param(
+            ParamDef::float("pattern_variation", 0.3)
+                .range(0.0, 1.0)
+                .doc("For `tiles`: how far each unit's own tone may move towards the pattern colour."),
         )
 }
 
@@ -157,6 +181,19 @@ fn material_from(c: &Cook) -> Result<Material, CookError> {
             direction: c.vec3("pattern_direction"),
             width: scale,
             duty: 0.06,
+        }),
+        "tiles" => Some(Pattern::Tiles {
+            plane: match c.str("pattern_plane") {
+                "zy" => TilePlane::Zy,
+                "xz" => TilePlane::Xz,
+                "zx" => TilePlane::Zx,
+                _ => TilePlane::Xy,
+            },
+            size: wurld_core::Vec2::new(scale * c.f32("pattern_aspect"), scale),
+            gap: c.f32("pattern_gap"),
+            bond: c.f32("pattern_bond"),
+            variation: c.f32("pattern_variation"),
+            seed,
         }),
         _ => None,
     };

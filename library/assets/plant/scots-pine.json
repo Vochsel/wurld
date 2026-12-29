@@ -1,0 +1,93 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/scots-pine",
+    "name": "Scots pine",
+    "category": "plant",
+    "tags": [
+      "tree",
+      "pine",
+      "conifer",
+      "evergreen"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: grown year by year by `tree_grow` from the `scots-pine` species preset.",
+    "description": "A Scots pine: a bare orange-plated trunk and a flat, irregular crown of heavy limbs carrying tufts of blue-green needles.",
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          28.5,
+          9.2,
+          38.4
+        ],
+        "target": [
+          0,
+          11.4,
+          0
+        ],
+        "fov": 35
+      }
+    },
+    "bounds": {
+      "min": [
+        -5.67,
+        -0.39,
+        -9.06
+      ],
+      "max": [
+        9.47,
+        22.89,
+        6.55
+      ]
+    }
+  },
+  "params": [
+    {
+      "name": "age",
+      "type": "float",
+      "default": 40,
+      "min": 1,
+      "max": 250,
+      "doc": "Age in years. The same seed at a greater age is the same tree, older."
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 40,
+      "doc": "Height in metres at this age. 0 lets the species and age decide."
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes the tree."
+    },
+    {
+      "name": "lod",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "doc": "Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far, 3 distant (a few thousand polygons)."
+    }
+  ],
+  "nodes": {
+    "out": {
+      "type": "tree_grow",
+      "params": {
+        "species": "scots-pine",
+        "age": "=ch(\"../age\")",
+        "height": "=ch(\"../height\")",
+        "seed": "=ch(\"../seed\")",
+        "lod": "=ch(\"../lod\")",
+        "materials": "plant/scots-pine"
+      }
+    }
+  },
+  "output": "out"
+}

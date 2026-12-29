@@ -5,12 +5,18 @@
 
 use crate::bvh::{Bvh, inverse_direction};
 use crate::sampler::combine;
-use glam::{Affine3A, Mat3};
+use glam::{Affine3A, Mat3, Quat};
 use std::collections::HashMap;
 use std::sync::Arc;
 use wurld_core::{Aabb, AttribClass, Geometry, PrimKind, Vec2, Vec3, names};
 
 pub const MAX_DEPTH: usize = 8;
+/// Marks a triangle without an instance id of its own.
+pub const NO_ID: i32 = i32::MIN;
+/// A prototype of at most this many triangles may be copied into the mesh of what holds it.
+const BAKE_PROTOTYPE: usize = 4096;
+/// The most triangles one mesh may reach by baking instances into it.
+const BAKE_OBJECT: usize = 2_500_000;
 
 /// Triangles of one geometry.
 pub struct Mesh {
@@ -20,6 +26,11 @@ pub struct Mesh {
     pub colors: Option<Vec<Vec3>>,
     /// Metres per second per vertex, when the geometry has `v` and motion blur is on.
     pub velocities: Option<Vec<Vec3>>,
+    /// Positions in the space the geometry was modelled in, where instances were baked in
+    /// and a material's pattern needs them.
+    pub rest: Option<Vec<Vec3>>,
+    /// The instance `id` of each triangle that came from a baked instance ([`NO_ID`] otherwise).
+    pub ids: Option<Vec<i32>>,
     pub indices: Vec<[u32; 3]>,
     /// Scene material index per triangle.
     pub materials: Vec<u32>,
@@ -35,6 +46,9 @@ pub struct Segment {
     pub b: Vec3,
     pub ra: f32,
     pub rb: f32,
+    /// Metres per second of each end.
+    pub va: Vec3,
+    pub vb: Vec3,
     pub color: Vec3,
     pub material: u32,
 }
@@ -47,14 +61,85 @@ pub struct Sphere {
     pub color: Vec3,
 }
 
+#[derive(Clone)]
 pub struct Child {
     pub object: u32,
+    /// Which instance of its geometry this was, before any were dropped or moved up a level.
+    pub index: u32,
     pub to_local: Affine3A,
     pub to_parent: Affine3A,
     pub tint: Option<Vec3>,
     pub id: Option<i32>,
     /// Metres per second in the parent's space.
     pub velocity: Vec3,
+    /// Radians per second about `pivot`, in the parent's space.
+    pub spin: Vec3,
+    /// The instance's origin in the parent's space.
+    pub pivot: Vec3,
+}
+
+impl Child {
+    fn moving(&self) -> bool {
+        self.velocity != Vec3::ZERO || self.spin != Vec3::ZERO
+    }
+
+    /// The transform that carries the instance from where it is at the frame time to where it is `time` seconds on.
+    fn motion(&self, time: f32) -> Affine3A {
+        let rotation = Quat::from_scaled_axis(self.spin * time);
+        Affine3A::from_translation(self.pivot + self.velocity * time)
+            * Affine3A::from_quat(rotation)
+            * Affine3A::from_translation(-self.pivot)
+    }
+
+    /// The parent's ray in the instance's space at `time`.
+    #[inline]
+    fn localise(&self, o: Vec3, d: Vec3, time: f32) -> (Vec3, Vec3) {
+        if !self.moving() || time == 0.0 {
+            return (self.to_local.transform_point3(o), self.to_local.transform_vector3(d));
+        }
+        let mut o = o - self.velocity * time;
+        let mut d = d;
+        if self.spin != Vec3::ZERO {
+            let back = Quat::from_scaled_axis(self.spin * -time);
+            o = self.pivot + back * (o - self.pivot);
+            d = back * d;
+        }
+        (self.to_local.transform_point3(o), self.to_local.transform_vector3(d))
+    }
+}
+
+/// The box of everything `b` sweeps while it moves by `velocity` and turns by `spin` about `pivot` for `shutter` seconds.
+fn swept(b: Aabb, velocity: Vec3, spin: Vec3, pivot: Vec3, shutter: f32) -> Aabb {
+    if shutter <= 0.0 || (velocity == Vec3::ZERO && spin == Vec3::ZERO) {
+        return b;
+    }
+    if spin == Vec3::ZERO {
+        let shift = velocity * shutter;
+        return Aabb::new(b.min + shift.min(Vec3::ZERO), b.max + shift.max(Vec3::ZERO));
+    }
+    // Boxes at a few moments, grown by how far an arc bulges beyond its chord between them.
+    let angle = spin.length() * shutter;
+    let steps = ((angle / 0.3).ceil() as usize).clamp(1, 32);
+    let reach = (0..8)
+        .map(|i| {
+            let corner = Vec3::new(
+                if i & 1 == 0 { b.min.x } else { b.max.x },
+                if i & 2 == 0 { b.min.y } else { b.max.y },
+                if i & 4 == 0 { b.min.z } else { b.max.z },
+            );
+            corner.distance(pivot)
+        })
+        .fold(0.0f32, f32::max);
+    let bulge = reach * (1.0 - wurld_core::math::cos(angle / steps as f32 * 0.5)) + reach * 1e-4;
+    let mut out = b;
+    for i in 1..=steps {
+        let t = shutter * i as f32 / steps as f32;
+        let moved = Affine3A::from_translation(pivot + velocity * t)
+            * Affine3A::from_quat(Quat::from_scaled_axis(spin * t))
+            * Affine3A::from_translation(-pivot);
+        out = out.union(&b.transformed(&wurld_core::Mat4::from(moved)));
+    }
+    Aabb::new(out.min - Vec3::splat(bulge), out.max + Vec3::splat(bulge))
 }
 
 #[derive(Default)]
@@ -147,6 +232,99 @@ pub struct Accel {
     pub instances: usize,
 }
 
+/// Triangles being gathered for one object: its own and those of instances baked into it.
+#[derive(Default)]
+struct Soup {
+    positions: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    uvs: Option<Vec<Vec2>>,
+    colors: Option<Vec<Vec3>>,
+    velocities: Option<Vec<Vec3>>,
+    rest: Option<Vec<Vec3>>,
+    ids: Option<Vec<i32>>,
+    indices: Vec<[u32; 3]>,
+    materials: Vec<u32>,
+}
+
+/// Makes `column` exist and reach `len`, filling what was missing with `fill`.
+fn column<T: Clone>(column: &mut Option<Vec<T>>, len: usize, fill: T) -> &mut Vec<T> {
+    let column = column.get_or_insert_with(Vec::new);
+    column.resize(len, fill);
+    column
+}
+
+impl Soup {
+    /// Adds a placed copy of `mesh`. `motion` is the instance's velocity, spin and pivot.
+    fn append(
+        &mut self,
+        mesh: &Mesh,
+        to_parent: &Affine3A,
+        tint: Option<Vec3>,
+        id: Option<i32>,
+        motion: (Vec3, Vec3, Vec3),
+        patterned: &[bool],
+    ) {
+        let (first, first_triangle) = (self.positions.len(), self.indices.len());
+        let linear = Mat3::from(to_parent.matrix3);
+        let normal_matrix = linear.inverse().transpose();
+        self.positions
+            .extend(mesh.positions.iter().map(|&p| to_parent.transform_point3(p)));
+        self.normals
+            .extend(mesh.normals.iter().map(|&n| (normal_matrix * n).normalize_or(Vec3::Y)));
+        let count = self.positions.len();
+        if mesh.uvs.is_some() || self.uvs.is_some() {
+            let uvs = column(&mut self.uvs, first, Vec2::ZERO);
+            match &mesh.uvs {
+                Some(own) => uvs.extend_from_slice(own),
+                None => uvs.resize(count, Vec2::ZERO),
+            }
+        }
+        if mesh.colors.is_some() || tint.is_some() || self.colors.is_some() {
+            let tint = tint.unwrap_or(Vec3::ONE);
+            let colors = column(&mut self.colors, first, Vec3::ONE);
+            match &mesh.colors {
+                Some(own) => colors.extend(own.iter().map(|&c| c * tint)),
+                None => colors.resize(count, tint),
+            }
+        }
+        let (velocity, spin, pivot) = motion;
+        let moving = velocity != Vec3::ZERO || spin != Vec3::ZERO;
+        if mesh.velocities.is_some() || moving || self.velocities.is_some() {
+            let positions = &self.positions;
+            let velocities = column(&mut self.velocities, first, Vec3::ZERO);
+            velocities.extend((first..count).map(|i| {
+                let own = mesh.velocities.as_ref().map_or(Vec3::ZERO, |v| linear * v[i - first]);
+                // Over a shutter, a turning leaf is close enough to one moving straight.
+                own + velocity + spin.cross(positions[i] - pivot)
+            }));
+        }
+        if mesh.rest.is_some() || self.rest.is_some() || mesh.materials.iter().any(|&m| patterned[m as usize]) {
+            let rest = match &mut self.rest {
+                Some(rest) => rest,
+                // Until now every position was its own rest position.
+                None => self.rest.insert(self.positions[..first].to_vec()),
+            };
+            rest.extend_from_slice(mesh.rest.as_ref().unwrap_or(&mesh.positions));
+        }
+        self.indices.extend(
+            mesh.indices
+                .iter()
+                .map(|t| [t[0] + first as u32, t[1] + first as u32, t[2] + first as u32]),
+        );
+        self.materials.extend_from_slice(&mesh.materials);
+        if mesh.ids.is_some() || id.is_some() || self.ids.is_some() {
+            let ids = column(&mut self.ids, first_triangle, NO_ID);
+            match (&mesh.ids, id) {
+                // The innermost id wins.
+                (Some(own), outer) => {
+                    ids.extend(own.iter().map(|&i| if i == NO_ID { outer.unwrap_or(NO_ID) } else { i }))
+                }
+                (None, outer) => ids.resize(self.indices.len(), outer.unwrap_or(NO_ID)),
+            }
+        }
+    }
+}
+
 struct Builder<'a> {
     objects: Vec<Object>,
     seen: HashMap<*const Geometry, u32>,
@@ -155,6 +333,10 @@ struct Builder<'a> {
     shadow_alphas: &'a [f32],
     /// Seconds before and after the frame time that the shutter is open; 0 turns motion off.
     shutter: f32,
+    /// Materials whose pattern reads the object-space position.
+    patterned: &'a [bool],
+    /// Triangles that may still be made by baking instances into meshes.
+    bake_budget: usize,
     triangles: usize,
     instances: usize,
 }
@@ -170,20 +352,31 @@ impl Builder<'_> {
         }
         let mut object = Object::default();
         let mut bounds = Aabb::default();
-        let pad = |b: Aabb, v: Vec3, shutter: f32| -> Aabb {
-            if shutter > 0.0 && v != Vec3::ZERO {
-                let shift = v * shutter;
-                Aabb::new(b.min + shift.min(-shift), b.max + shift.max(-shift))
-            } else {
-                b
-            }
+        let pad = |b: Aabb, v: Vec3, shutter: f32| swept(b, v, Vec3::ZERO, Vec3::ZERO, shutter);
+
+        // Child prototypes first: small ones may be baked into this object's mesh.
+        let instances = &geo.instances;
+        let prototypes: Vec<u32> = instances.prototypes().iter().map(|p| self.object(p)).collect();
+        let simple = |o: &Object| {
+            o.children.is_empty()
+                && o.segments.is_empty()
+                && o.spheres.is_empty()
+                && o.mesh.as_ref().is_some_and(|m| m.indices.len() <= BAKE_PROTOTYPE)
         };
+        let baked_triangles: usize = instances
+            .prototype_ids()
+            .iter()
+            .map(|&p| &self.objects[prototypes[p as usize] as usize])
+            .filter(|o| simple(o))
+            .map(|o| o.mesh.as_ref().map_or(0, |m| m.indices.len()))
+            .sum();
 
         // Triangles.
         let has_polygons = (0..geo.num_prims()).any(|p| geo.prim_kind(p) == PrimKind::Polygon);
+        let mut soup = Soup::default();
         if has_polygons {
             let tri = geo.tri_mesh();
-            let velocities = (self.shutter > 0.0 && geo.points().has(names::V)).then(|| {
+            soup.velocities = (self.shutter > 0.0 && geo.points().has(names::V)).then(|| {
                 // The same topology with `v` in place of `P` gives velocities per mesh vertex.
                 let mut moved = (**geo).clone();
                 let v = geo.points().get::<Vec3>(names::V).expect("checked").to_vec();
@@ -191,48 +384,28 @@ impl Builder<'_> {
                 moved.tri_mesh().positions
             });
             let ids: Vec<u32> = tri.materials.iter().map(|name| self.material(name)).collect();
-            let materials: Vec<u32> = tri.tri_material.iter().map(|&m| ids[m as usize]).collect();
-            let boxes: Vec<Aabb> = tri
-                .indices
-                .iter()
-                .map(|t| {
-                    let mut b = Aabb::from_points(t.iter().map(|&i| &tri.positions[i as usize]));
-                    if let Some(v) = &velocities {
-                        for &i in t {
-                            b = b.union(&pad(
-                                Aabb::new(tri.positions[i as usize], tri.positions[i as usize]),
-                                v[i as usize],
-                                self.shutter,
-                            ));
-                        }
-                    }
-                    b
-                })
-                .collect();
-            let bvh = Bvh::build(&boxes);
-            bounds = bounds.union(&bvh.bounds());
-            self.triangles += tri.indices.len();
-            object.mesh = Some(Mesh {
-                cutout: ids
-                    .iter()
-                    .any(|&m| self.alphas[m as usize] < 1.0 || self.shadow_alphas[m as usize] < 1.0),
-                positions: tri.positions,
-                normals: tri.normals,
-                uvs: tri.uvs,
-                colors: tri.colors,
-                velocities,
-                indices: tri.indices,
-                materials,
-                bvh,
-            });
+            soup.materials = tri.tri_material.iter().map(|&m| ids[m as usize]).collect();
+            soup.positions = tri.positions;
+            soup.normals = tri.normals;
+            soup.uvs = tri.uvs;
+            soup.colors = tri.colors;
+            soup.indices = tri.indices;
+            self.triangles += soup.indices.len();
         }
-
+        let own_triangles = soup.indices.len();
+        let bake = baked_triangles > 0
+            && own_triangles + baked_triangles <= BAKE_OBJECT
+            && baked_triangles <= self.bake_budget;
+        if bake {
+            self.bake_budget -= baked_triangles;
+        }
         // Curves: polylines with a `width` (diameter in metres) on their points.
         let points = geo.points();
         let colors = points.get::<Vec3>(names::CD);
         if let Some(widths) = points.get::<f32>("width") {
             let prim_materials = geo.prims().strings(names::MATERIAL);
             let prim_colors = geo.prims().get::<Vec3>(names::CD);
+            let curve_velocities = points.get::<Vec3>(names::V).filter(|_| self.shutter > 0.0);
             let positions = geo.positions();
             for prim in 0..geo.num_prims() {
                 if geo.prim_kind(prim) != PrimKind::Polyline {
@@ -251,6 +424,8 @@ impl Builder<'_> {
                         b: positions[j],
                         ra: (widths[i] * 0.5).max(1e-5),
                         rb: (widths[j] * 0.5).max(1e-5),
+                        va: curve_velocities.map_or(Vec3::ZERO, |v| v[i]),
+                        vb: curve_velocities.map_or(Vec3::ZERO, |v| v[j]),
                         color,
                         material,
                     });
@@ -260,8 +435,16 @@ impl Builder<'_> {
                 .segments
                 .iter()
                 .map(|s| {
-                    Aabb::new(s.a - Vec3::splat(s.ra), s.a + Vec3::splat(s.ra))
-                        .union(&Aabb::new(s.b - Vec3::splat(s.rb), s.b + Vec3::splat(s.rb)))
+                    pad(
+                        Aabb::new(s.a - Vec3::splat(s.ra), s.a + Vec3::splat(s.ra)),
+                        s.va,
+                        self.shutter,
+                    )
+                    .union(&pad(
+                        Aabb::new(s.b - Vec3::splat(s.rb), s.b + Vec3::splat(s.rb)),
+                        s.vb,
+                        self.shutter,
+                    ))
                 })
                 .collect();
             object.segment_bvh = Bvh::build(&boxes);
@@ -306,14 +489,17 @@ impl Builder<'_> {
                 .map_or(0, |m| self.material(m.get(0)));
         }
 
-        // Child instances.
-        let instances = &geo.instances;
+        // Child instances: baked into the mesh, or kept as leaves of their own tree.
         if !instances.is_empty() {
-            let prototypes: Vec<u32> = instances.prototypes().iter().map(|p| self.object(p)).collect();
             let tints = instances.attribs.get::<Vec3>(names::CD);
             let ids = instances.attribs.get::<i32>(names::ID);
             let velocities = instances.attribs.get::<Vec3>(names::V).filter(|_| self.shutter > 0.0);
-            let mut boxes = Vec::with_capacity(instances.len());
+            let spins = instances.attribs.get::<Vec3>(names::W).filter(|_| self.shutter > 0.0);
+            let mut boxes = Vec::new();
+            let mut uses = vec![0u32; prototypes.len()];
+            for &prototype in instances.prototype_ids() {
+                uses[prototype as usize] += 1;
+            }
             for (i, (&prototype, transform)) in instances.prototype_ids().iter().zip(instances.transforms()).enumerate()
             {
                 let child = prototypes[prototype as usize];
@@ -323,14 +509,82 @@ impl Builder<'_> {
                     continue;
                 }
                 let velocity = velocities.map_or(Vec3::ZERO, |v| v[i]);
-                boxes.push(pad(child_bounds.transformed(transform), velocity, self.shutter));
+                let spin = spins.map_or(Vec3::ZERO, |w| w[i]);
+                let pivot = Vec3::from(to_parent.translation);
+                if bake && simple(&self.objects[child as usize]) {
+                    let mesh = self.objects[child as usize]
+                        .mesh
+                        .as_ref()
+                        .expect("simple objects have a mesh");
+                    soup.append(
+                        mesh,
+                        &to_parent,
+                        tints.map(|t| t[i]),
+                        ids.map(|ids| ids[i]),
+                        (velocity, spin, pivot),
+                        self.patterned,
+                    );
+                    continue;
+                }
+                // A still instance of something that only holds instances (a scatter of trees
+                // beside a scatter of grass) gives its instances to this level: one tree over
+                // all of them is searched far faster than several that overlap.
+                let inner = &self.objects[child as usize];
+                if uses[prototype as usize] == 1
+                    && velocity == Vec3::ZERO
+                    && spin == Vec3::ZERO
+                    && inner.mesh.is_none()
+                    && inner.segments.is_empty()
+                    && inner.spheres.is_empty()
+                    && (to_parent == Affine3A::IDENTITY || inner.children.iter().all(|c| !c.moving()))
+                {
+                    for grandchild in &inner.children {
+                        let placed = to_parent * grandchild.to_parent;
+                        if placed.matrix3.determinant().abs() < 1e-20 {
+                            continue;
+                        }
+                        let bounds = self.objects[grandchild.object as usize]
+                            .bounds
+                            .transformed(&wurld_core::Mat4::from(placed));
+                        boxes.push(swept(
+                            bounds,
+                            grandchild.velocity,
+                            grandchild.spin,
+                            grandchild.pivot,
+                            self.shutter,
+                        ));
+                        object.children.push(Child {
+                            object: grandchild.object,
+                            index: i as u32,
+                            to_local: placed.inverse(),
+                            to_parent: placed,
+                            tint: match (tints.map(|t| t[i]), grandchild.tint) {
+                                (Some(a), Some(b)) => Some(a * b),
+                                (a, b) => a.or(b),
+                            },
+                            id: grandchild.id.or(ids.map(|ids| ids[i])),
+                            ..grandchild.clone()
+                        });
+                    }
+                    continue;
+                }
+                boxes.push(swept(
+                    child_bounds.transformed(transform),
+                    velocity,
+                    spin,
+                    pivot,
+                    self.shutter,
+                ));
                 object.children.push(Child {
                     object: child,
+                    index: i as u32,
                     to_local: to_parent.inverse(),
                     to_parent,
                     tint: tints.map(|t| t[i]),
                     id: ids.map(|ids| ids[i]),
                     velocity,
+                    spin,
+                    pivot,
                 });
             }
             self.instances += object.children.len();
@@ -338,6 +592,43 @@ impl Builder<'_> {
             if !boxes.is_empty() {
                 bounds = bounds.union(&object.child_bvh.bounds());
             }
+        }
+
+        if !soup.indices.is_empty() {
+            let shutter = self.shutter;
+            let boxes: Vec<Aabb> = soup
+                .indices
+                .iter()
+                .map(|t| {
+                    let mut b = Aabb::from_points(t.iter().map(|&i| &soup.positions[i as usize]));
+                    if let Some(v) = &soup.velocities {
+                        for &i in t {
+                            let p = soup.positions[i as usize] + v[i as usize] * shutter;
+                            b = b.union(&Aabb::new(p, p));
+                        }
+                    }
+                    b
+                })
+                .collect();
+            let bvh = Bvh::build(&boxes);
+            bounds = bounds.union(&bvh.bounds());
+            let cutout = soup
+                .materials
+                .iter()
+                .any(|&m| self.alphas[m as usize] < 1.0 || self.shadow_alphas[m as usize] < 1.0);
+            object.mesh = Some(Mesh {
+                cutout,
+                positions: soup.positions,
+                normals: soup.normals,
+                uvs: soup.uvs,
+                colors: soup.colors,
+                velocities: soup.velocities,
+                rest: soup.rest,
+                ids: soup.ids,
+                indices: soup.indices,
+                materials: soup.materials,
+                bvh,
+            });
         }
 
         object.bounds = bounds;
@@ -363,7 +654,9 @@ impl Accel {
         material_ids: &HashMap<String, u32>,
         alphas: &[f32],
         shadow_alphas: &[f32],
+        patterned: &[bool],
         shutter: f32,
+        bake_budget: usize,
     ) -> (Self, Vec<u32>) {
         let mut builder = Builder {
             objects: Vec::new(),
@@ -372,6 +665,8 @@ impl Accel {
             alphas,
             shadow_alphas,
             shutter,
+            patterned,
+            bake_budget,
             triangles: 0,
             instances: 0,
         };
@@ -498,7 +793,7 @@ impl Accel {
             let rd = ray.d / scale;
             object.segment_bvh.traverse(ray.o, inv, t_min, &mut t_max, |i, t_max| {
                 let s = &object.segments[i as usize];
-                if let Some((t, normal)) = round_cone(ray.o, rd, s.a, s.b, s.ra, s.rb) {
+                if let Some((t, normal)) = round_cone(ray.o, rd, s.a + s.va * time, s.b + s.vb * time, s.ra, s.rb) {
                     let t = t / scale;
                     if t > t_min && t < *t_max {
                         *t_max = t;
@@ -563,15 +858,8 @@ impl Accel {
         if !object.children.is_empty() && depth < MAX_DEPTH {
             let stop = object.child_bvh.traverse(ray.o, inv, t_min, &mut t_max, |i, t_max| {
                 let child = &object.children[i as usize];
-                let origin = if child.velocity != Vec3::ZERO {
-                    ray.o - child.velocity * time
-                } else {
-                    ray.o
-                };
-                let local = Local {
-                    o: child.to_local.transform_point3(origin),
-                    d: child.to_local.transform_vector3(ray.d),
-                };
+                let (o, d) = child.localise(ray.o, ray.d, time);
+                let local = Local { o, d };
                 chain[depth] = i;
                 if self.visit(child.object, local, t_min, time, seed, any, hit, chain, depth + 1) {
                     found = true;
@@ -592,13 +880,25 @@ impl Accel {
         let mut to_world = Affine3A::IDENTITY;
         let mut tint = Vec3::ONE;
         // Without an `id` attribute, things are told apart by which top-level instance they are in.
-        let mut id = if hit.depth > 0 { 1 + hit.chain[0] as i32 } else { 0 };
+        let mut id = if hit.depth > 0 {
+            1 + self.objects[root as usize].children[hit.chain[0] as usize].index as i32
+        } else {
+            0
+        };
         let mut velocity = Vec3::ZERO;
         let mut object = &self.objects[root as usize];
         for level in 0..hit.depth as usize {
             let child = &object.children[hit.chain[level] as usize];
-            // A child's velocity is in its parent's space.
-            velocity += to_world.transform_vector3(child.velocity);
+            // A child's motion is in its parent's space.
+            if child.moving() {
+                let mut own = child.velocity;
+                if child.spin != Vec3::ZERO {
+                    let p = to_world.inverse().transform_point3(o + d * hit.t);
+                    own += child.spin.cross(p - (child.pivot + child.velocity * time));
+                }
+                velocity += to_world.transform_vector3(own);
+                to_world *= child.motion(time);
+            }
             to_world *= child.to_parent;
             if let Some(t) = child.tint {
                 tint *= t;
@@ -643,7 +943,10 @@ impl Accel {
                 Surface {
                     position,
                     smooth_position: position + linear * lifted,
-                    object_position: mix3(mesh.positions[i0], mesh.positions[i1], mesh.positions[i2]),
+                    object_position: match &mesh.rest {
+                        Some(rest) => mix3(rest[i0], rest[i1], rest[i2]),
+                        None => mix3(mesh.positions[i0], mesh.positions[i1], mesh.positions[i2]),
+                    },
                     geometric_normal: geometric,
                     // A shading normal on the wrong side of the face (bad input) falls back to the face.
                     normal: if shading.dot(geometric) > 0.0 {
@@ -656,7 +959,10 @@ impl Accel {
                     }),
                     color: tint * mesh.colors.as_ref().map_or(Vec3::ONE, |c| mix3(c[i0], c[i1], c[i2])),
                     material: mesh.materials[hit.prim as usize],
-                    id,
+                    id: match &mesh.ids {
+                        Some(ids) if ids[hit.prim as usize] != NO_ID => ids[hit.prim as usize],
+                        _ => id,
+                    },
                     velocity,
                     to_world: linear,
                 }
@@ -665,7 +971,7 @@ impl Accel {
                 let normal = world_normal(hit.normal);
                 let (color, material, own) = if hit.kind == HitKind::Segment {
                     let s = &object.segments[hit.prim as usize];
-                    (s.color, s.material, Vec3::ZERO)
+                    (s.color, s.material, (s.va + s.vb) * 0.5)
                 } else {
                     let s = &object.spheres[hit.prim as usize];
                     (s.color, object.sphere_material, s.velocity)
@@ -739,9 +1045,10 @@ fn round_cone(ro: Vec3, rd: Vec3, pa: Vec3, pb: Vec3, ra: f32, rb: f32) -> Optio
 mod tests {
     use super::*;
     use wurld_core::Mat4;
+    use wurld_core::math::{cos, sin};
 
     fn build(geo: Geometry) -> (Accel, u32) {
-        let (accel, roots) = Accel::build(&[Arc::new(geo)], &HashMap::new(), &[1.0], &[1.0], 0.0);
+        let (accel, roots) = Accel::build(&[Arc::new(geo)], &HashMap::new(), &[1.0], &[1.0], &[false], 0.0, 0);
         (accel, roots[0])
     }
 
@@ -857,12 +1164,161 @@ mod tests {
     }
 
     #[test]
+    fn spinning_and_nested_instances_are_where_their_motion_puts_them() {
+        // A blade: a quad two metres out from the hub, in a rotor that spins about Y, in a
+        // carriage that drives along X.
+        let mut rotor = Geometry::new();
+        let blade = rotor.instances.add_prototype(Arc::new(quad()));
+        rotor.instances.push(blade, Mat4::from_translation(Vec3::X * 3.0));
+        let mut carriage = Geometry::new();
+        let id = carriage.instances.add_prototype(Arc::new(rotor));
+        carriage.instances.push(id, Mat4::from_translation(Vec3::Y * 1.0));
+        carriage
+            .instances
+            .attribs
+            .set(names::W, vec![Vec3::Y * std::f32::consts::FRAC_PI_2])
+            .unwrap();
+        let mut world = Geometry::new();
+        let id = world.instances.add_prototype(Arc::new(carriage));
+        world.instances.push(id, Mat4::IDENTITY);
+        world.instances.attribs.set(names::V, vec![Vec3::X * 4.0]).unwrap();
+        for budget in [0, 1000] {
+            let (accel, roots) = Accel::build(
+                &[Arc::new(world.clone())],
+                &HashMap::new(),
+                &[1.0],
+                &[1.0],
+                &[false],
+                1.0,
+                budget,
+            );
+            let down = |x: f32, z: f32, time: f32| {
+                let mut hit = Hit::none(f32::MAX);
+                let o = Vec3::new(x, 5.0, z);
+                accel
+                    .intersect(roots[0], o, Vec3::NEG_Y, 0.0, time, 0, false, &mut hit)
+                    .then(|| (hit.t, accel.surface(roots[0], &hit, o, Vec3::NEG_Y, time)))
+            };
+            // At the start the blade is at x = 3; a quarter turn about Y a second later puts it
+            // at z = -3, and the carriage has driven 4 m.
+            let (t, s) = down(3.0, 0.0, 0.0).expect("the blade at the start");
+            assert!((t - 4.0).abs() < 1e-4);
+            assert!((s.normal - Vec3::Y).length() < 1e-4);
+            // A twentieth of a second on it has swung 4.5 degrees and been carried 0.2 m.
+            let angle = std::f32::consts::FRAC_PI_2 * 0.05;
+            let at = Vec3::new(0.2 + 3.0 * cos(angle), 0.0, -3.0 * sin(angle));
+            let (_, s) = down(at.x, at.z, 0.05).expect("the blade a moment later");
+            let expect = Vec3::X * 4.0 + (Vec3::Y * std::f32::consts::FRAC_PI_2).cross(at - Vec3::X * 0.2);
+            assert!((s.velocity - expect).length() < 0.4, "{} vs {expect}", s.velocity);
+            assert!(down(at.x + 1.3, at.z, 0.05).is_none());
+            if budget > 0 {
+                // Baked into one mesh, the blade moves straight instead of turning, which is
+                // only meant for the small angles of a shutter.
+                assert_eq!(accel.instances, 0);
+                continue;
+            }
+            // A quarter turn about Y, a second later, puts the blade at z = -3, 4 m along.
+            assert!(down(3.0, 0.0, 1.0).is_none());
+            assert!(down(4.0, -3.0, 1.0).is_some());
+            // Half way: an eighth of a turn, 2 m along.
+            let r = 3.0 * std::f32::consts::FRAC_1_SQRT_2;
+            let (_, s) = down(2.0 + r, -r, 0.5).expect("the blade half way");
+            // It is carried along X and swings towards -Z around the hub.
+            let expect = Vec3::X * 4.0 + (Vec3::Y * std::f32::consts::FRAC_PI_2).cross(Vec3::new(r, 0.0, -r));
+            assert!((s.velocity - expect).length() < 1e-3, "{} vs {expect}", s.velocity);
+            assert!(down(2.0 - r, r, 0.5).is_none());
+        }
+    }
+
+    #[test]
+    fn baked_instances_trace_like_instances() {
+        // A cloud of small tilted quads with tints, ids and motion, in a prototype placed twice.
+        let leaf = Arc::new(quad());
+        let mut spray = Geometry::new();
+        let id = spray.instances.add_prototype(leaf);
+        let mut rng = wurld_core::Rng::new(5);
+        let (mut tints, mut ids, mut v, mut w) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for i in 0..200 {
+            let at = Vec3::new(rng.range(-5.0, 5.0), rng.range(0.0, 6.0), rng.range(-5.0, 5.0));
+            let turn = wurld_core::Quat::from_euler(
+                glam::EulerRot::XYZ,
+                rng.range(-1.0, 1.0),
+                rng.range(-3.0, 3.0),
+                rng.range(-1.0, 1.0),
+            );
+            spray
+                .instances
+                .push(id, Mat4::from_scale_rotation_translation(Vec3::splat(0.4), turn, at));
+            tints.push(Vec3::new(rng.f32(), rng.f32(), rng.f32()));
+            ids.push(100 + i);
+            v.push(Vec3::new(rng.range(-1.0, 1.0), 0.0, rng.range(-1.0, 1.0)));
+            w.push(Vec3::new(rng.range(-2.0, 2.0), rng.range(-2.0, 2.0), 0.0));
+        }
+        spray.instances.attribs.set(names::CD, tints).unwrap();
+        spray.instances.attribs.set(names::ID, ids).unwrap();
+        spray.instances.attribs.set(names::V, v).unwrap();
+        spray.instances.attribs.set(names::W, w).unwrap();
+        let mut world = Geometry::new();
+        let id = world.instances.add_prototype(Arc::new(spray));
+        world.instances.push(id, Mat4::IDENTITY);
+        world.instances.push(id, Mat4::from_translation(Vec3::X * 20.0));
+        let build = |shutter: f32, budget: usize| {
+            Accel::build(
+                &[Arc::new(world.clone())],
+                &HashMap::new(),
+                &[1.0],
+                &[1.0],
+                &[false],
+                shutter,
+                budget,
+            )
+        };
+        let ((plain, plain_root), (baked, baked_root), (loose, loose_root)) =
+            (build(0.02, 0), build(0.02, 1_000_000), build(0.2, 0));
+        assert_eq!((plain.instances, baked.instances), (202, 0));
+        let mut found = 0;
+        for i in 0..4000 {
+            let o = Vec3::new(rng.range(-6.0, 26.0), 12.0, rng.range(-6.0, 6.0));
+            let d = Vec3::new(rng.range(-0.4, 0.4), -1.0, rng.range(-0.4, 0.4)).normalize();
+            // At the frame time the two are the same picture; during the shutter a baked leaf
+            // moves straight where an instanced one turns, which over 0.02 s is very close.
+            let time = if i % 2 == 0 { 0.0 } else { rng.range(0.0, 0.02) };
+            let (mut a, mut b, mut c) = (Hit::none(f32::MAX), Hit::none(f32::MAX), Hit::none(f32::MAX));
+            let hit_a = plain.intersect(plain_root[0], o, d, 0.0, time, 0, false, &mut a);
+            let hit_b = baked.intersect(baked_root[0], o, d, 0.0, time, 0, false, &mut b);
+            let hit_c = loose.intersect(loose_root[0], o, d, 0.0, time, 0, false, &mut c);
+            // Boxes ten times looser than the motion needs find nothing more: the tight ones are safe.
+            assert_eq!((hit_a, a.t), (hit_c, c.t));
+            if time == 0.0 {
+                assert_eq!(hit_a, hit_b);
+            }
+            if hit_a && hit_b && (a.t - b.t).abs() < 0.01 {
+                found += 1;
+                let (sa, sb) = (
+                    plain.surface(plain_root[0], &a, o, d, time),
+                    baked.surface(baked_root[0], &b, o, d, time),
+                );
+                assert_eq!(sa.id, sb.id);
+                assert!((sa.color - sb.color).length() < 1e-4);
+                assert!((sa.normal - sb.normal).length() < 0.05);
+                assert!(
+                    (sa.velocity - sb.velocity).length() < 0.05,
+                    "{} vs {}",
+                    sa.velocity,
+                    sb.velocity
+                );
+            }
+        }
+        assert!(found > 300, "{found}");
+    }
+
+    #[test]
     fn moving_instances_follow_time() {
         let mut world = Geometry::new();
         let id = world.instances.add_prototype(Arc::new(quad()));
         world.instances.push(id, Mat4::IDENTITY);
         world.instances.attribs.set(names::V, vec![Vec3::X * 10.0]).unwrap();
-        let (accel, roots) = Accel::build(&[Arc::new(world)], &HashMap::new(), &[1.0], &[1.0], 0.5);
+        let (accel, roots) = Accel::build(&[Arc::new(world)], &HashMap::new(), &[1.0], &[1.0], &[false], 0.5, 0);
         let o = Vec3::new(4.0, 5.0, 0.0);
         let mut hit = Hit::none(f32::MAX);
         assert!(!accel.intersect(roots[0], o, Vec3::NEG_Y, 0.0, 0.0, 0, false, &mut hit));

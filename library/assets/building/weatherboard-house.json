@@ -1,0 +1,112 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/weatherboard-house",
+    "name": "Weatherboard cottage",
+    "category": "building",
+    "tags": [
+      "house",
+      "cottage",
+      "weatherboard",
+      "verandah",
+      "picket fence",
+      "suburb"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A single-storey weatherboard or brick cottage: a verandah on timber posts under a hipped or gabled iron roof, a brick chimney, a picket fence, a hedge and shrubs in the front garden. The seed chooses which. The front faces +Z.",
+    "bounds": {
+      "min": [
+        -5.51,
+        -0.16,
+        -6.02
+      ],
+      "max": [
+        5.51,
+        6.61,
+        8.36
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          19.73,
+          13.41,
+          24.08
+        ],
+        "target": [
+          0.0,
+          3.23,
+          1.17
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "width",
+      "type": "float",
+      "default": 10,
+      "doc": "Width of the front in metres.",
+      "min": 3,
+      "max": 60
+    },
+    {
+      "name": "depth",
+      "type": "float",
+      "default": 11,
+      "doc": "Depth in metres.",
+      "min": 3,
+      "max": 60
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 3.4,
+      "doc": "Height to the eaves or the parapet in metres.",
+      "min": 2.5,
+      "max": 20
+    },
+    {
+      "name": "glow",
+      "type": "float",
+      "default": 0,
+      "doc": "Strength of lit windows and lamps. 0 by day.",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes colours and details."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "lot_buildings",
+      "params": {
+        "style": "house",
+        "width": "=ch(\"../width\")",
+        "depth": "=ch(\"../depth\")",
+        "height": "=ch(\"../height\")",
+        "corner": false,
+        "glow": "=ch(\"../glow\")",
+        "seed": "=ch(\"../seed\")",
+        "materials": "lot/house",
+        "footing": 0.15
+      }
+    },
+    "out": {
+      "type": "null",
+      "inputs": {
+        "in": "made"
+      }
+    }
+  },
+  "output": "out"
+}

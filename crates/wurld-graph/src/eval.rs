@@ -570,6 +570,11 @@ impl Planner<'_> {
             .u64(def.version as u64)
             .u64(self.context.seed as u64);
         params.hash(&mut hasher);
+        if let Some(files) = def.data_files {
+            for path in files(&params) {
+                hasher.str(&path).u64(self.resolver.data_stamp(&path));
+            }
+        }
         for port in &inputs {
             hasher.u64(port.len() as u64);
             for hash in port {

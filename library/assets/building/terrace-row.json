@@ -1,0 +1,113 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/terrace-row",
+    "name": "Terrace row",
+    "category": "building",
+    "tags": [
+      "terrace",
+      "row house",
+      "victorian",
+      "iron lace",
+      "verandah",
+      "balcony",
+      "city"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A row of two-storey Victorian terraces, one for about every 5.2 m of width: party walls standing forward as fins, a verandah and balcony with iron lace and a bullnose roof of corrugated iron, a door and a window to each, chimneys, a low wall and palisade on the street. The front faces +Z.",
+    "bounds": {
+      "min": [
+        -7.85,
+        -0.16,
+        -6.26
+      ],
+      "max": [
+        7.85,
+        11.03,
+        8.33
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          22.81,
+          17.21,
+          27.53
+        ],
+        "target": [
+          0.0,
+          5.43,
+          1.04
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "width",
+      "type": "float",
+      "default": 15.6,
+      "doc": "Width of the front in metres.",
+      "min": 3,
+      "max": 60
+    },
+    {
+      "name": "depth",
+      "type": "float",
+      "default": 12,
+      "doc": "Depth in metres.",
+      "min": 3,
+      "max": 60
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "default": 7,
+      "doc": "Height to the eaves or the parapet in metres.",
+      "min": 2.5,
+      "max": 20
+    },
+    {
+      "name": "glow",
+      "type": "float",
+      "default": 0,
+      "doc": "Strength of lit windows and lamps. 0 by day.",
+      "min": 0,
+      "max": 20
+    },
+    {
+      "name": "seed",
+      "type": "int",
+      "default": 0,
+      "doc": "Changes colours and details."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "lot_buildings",
+      "params": {
+        "style": "terrace",
+        "width": "=ch(\"../width\")",
+        "depth": "=ch(\"../depth\")",
+        "height": "=ch(\"../height\")",
+        "corner": false,
+        "glow": "=ch(\"../glow\")",
+        "seed": "=ch(\"../seed\")",
+        "materials": "lot/terrace",
+        "footing": 0.15
+      }
+    },
+    "out": {
+      "type": "null",
+      "inputs": {
+        "in": "made"
+      }
+    }
+  },
+  "output": "out"
+}

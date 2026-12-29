@@ -7,9 +7,14 @@
 //! `trim`, `glass`, `door`, `roof`, ...) and has its own material, named
 //! from the `materials` prefix and the material's content.
 
+pub mod city;
 mod facade;
+pub mod fittings;
+pub mod joinery;
+pub mod lots;
 mod parts;
 mod site;
+pub mod venue;
 
 use crate::util::kit::Mesh;
 use facade::{BALCONY_KINDS, BuildingSpec, FacadeSpec, GROUND_KINDS};
@@ -186,6 +191,10 @@ fn fitting_node(name: &str, kind: Fitting, doc: &str, w: f64, h: f64) -> NodeDef
 }
 
 pub fn register(registry: &mut Registry) {
+    venue::register(registry);
+    city::register(registry);
+    lots::register(registry);
+    fittings::register(registry);
     registry.add(
         style_params(
             NodeDef::new(

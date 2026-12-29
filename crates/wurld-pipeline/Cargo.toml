@@ -1,0 +1,18 @@
+[package]
+name = "wurld-pipeline"
+description = "WURLD productions: a staged, cached, resumable film pipeline with automated review."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wurld-core.workspace = true
+wurld-graph = { workspace = true, features = ["parallel"] }
+wurld-nodes = { workspace = true, features = ["parallel"] }
+wurld-anim.workspace = true
+wurld-render = { workspace = true, features = ["parallel"] }
+wurld-io.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libm.workspace = true

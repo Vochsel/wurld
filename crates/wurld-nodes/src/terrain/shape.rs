@@ -31,7 +31,11 @@ pub(crate) fn near_shape(grid: Grid, flat: &[Vec2], closed: bool, reach: f32, mu
         .iter()
         .fold((flat[0], flat[0]), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
     let (columns, rows) = cells_near(grid, lo, hi, reach.max(0.0));
-    for j in rows {
+    // Rows are measured on every core and handed over in order, so the
+    // result does not depend on how the work was split.
+    let rows: Vec<u32> = rows.collect();
+    let found = crate::plant::par_map(&rows, |_, &j| {
+        let mut row = Vec::new();
         for i in columns.clone() {
             let p = grid.centre(i, j);
             let mut d = nearest_on_path(flat, closed, p).0;
@@ -39,9 +43,13 @@ pub(crate) fn near_shape(grid: Grid, flat: &[Vec2], closed: bool, reach: f32, mu
                 d = -d;
             }
             if d < reach {
-                hit((j * grid.nx + i) as usize, d);
+                row.push(((j * grid.nx + i) as usize, d));
             }
         }
+        row
+    });
+    for (k, d) in found.into_iter().flatten() {
+        hit(k, d);
     }
 }
 

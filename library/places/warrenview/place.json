@@ -1,0 +1,1084 @@
+{
+ "wurld": 1,
+ "kind": "place",
+ "meta": {
+  "id": "warrenview",
+  "name": "The Warren View Hotel",
+  "category": "city",
+  "tags": [
+   "pub",
+   "hotel",
+   "street",
+   "city",
+   "sydney",
+   "interior",
+   "bar",
+   "night",
+   "survey",
+   "legacy port"
+  ],
+  "licence": "ODbL-1.0 (survey/geo.json); CC0-1.0 (everything else)",
+  "author": "WURLD",
+  "source": "Ported from legacy/worlds/warrenview. Street map: \u00a9 OpenStreetMap contributors (https://www.openstreetmap.org/copyright) and Overture Maps Foundation (OpenStreetMap, Microsoft ML Buildings, TomTom), Open Database License 1.0. Ground: Terrain Tiles (Terrarium); Australia terrain data \u00a9 Commonwealth of Australia (Geoscience Australia) 2017. See CREDITS.md and docs/README.md beside this file.",
+  "description": "A corner pub in Sydney's inner west and 200 m of the streets round it. The hotel is built to openings and heights measured from photographs: green render over a tiled dado, arched barred windows, a tiled hipped roof with a hooded chimney, an awning round the corner lettered in an open font. Inside are the public bar and Teddy's upstairs, their windows the same holes as the facade's, lit so that they show from the street. The neighbourhood comes from an OpenStreetMap and Overture extract: surveyed footprints become terraces, shops, cottages and flats by rule; roads become kerbed streets painted to Australian rules, with parked cars, power poles and sagging wires. `hour` moves the sun and switches the lamps on at dusk. What is measured and what is guessed is set out in docs/README.md."
+ },
+ "params": [
+  {
+   "name": "hour",
+   "type": "float",
+   "default": 11,
+   "doc": "Local hour of day on 19 December. Sets where the sun stands; street lamps, lit windows and the awning lights come on from about 19.5 and go off by 6.",
+   "min": 0,
+   "max": 24
+  },
+  {
+   "name": "weather",
+   "type": "enum",
+   "default": "clear",
+   "doc": "The sky: clear, scattered coastal cloud, mist, overcast, rain, a low evening sun, or moonlight.",
+   "choices": [
+    "clear",
+    "coastal",
+    "mist",
+    "overcast",
+    "rain",
+    "golden_hour",
+    "night"
+   ]
+  },
+  {
+   "name": "lamps",
+   "type": "float",
+   "default": -1,
+   "doc": "-1 switches the lamps by the hour. 0 to 1 sets them by hand: use 1 with the `night` and `rain` weathers.",
+   "min": -1,
+   "max": 1
+  },
+  {
+   "name": "radius",
+   "type": "float",
+   "default": 150,
+   "doc": "How far from the hotel buildings and trees are built, in metres. Streets reach 200 m.",
+   "min": 40,
+   "max": 400
+  },
+  {
+   "name": "tree_lod",
+   "type": "int",
+   "default": 1,
+   "doc": "Level of detail of the trees: 0 full, 1 about half, 2 distant stand-ins.",
+   "min": 0,
+   "max": 2
+  }
+ ],
+ "nodes": {
+  "land": {
+   "type": "map_terrain",
+   "params": {
+    "path": "places/warrenview/survey/geo.json",
+    "span": 440,
+    "cell": 1
+   },
+   "note": "Geoscience Australia heights from the survey file, relative to the pin."
+  },
+  "land_venue": {
+   "type": "venue_terrain",
+   "inputs": {
+    "in": "land"
+   },
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "inner": 45,
+    "outer": 110
+   },
+   "note": "Near the hotel the ground is the measured fall of Enmore Road, which the 30 m terrain tiles cannot show."
+  },
+  "roads": {
+   "type": "map_features",
+   "params": {
+    "path": "places/warrenview/survey/geo.json",
+    "what": "roads",
+    "radius": 200,
+    "width_scale": 0.92
+   },
+   "note": "Road widths in the survey are estimates by rule; the legacy recipe narrowed Enmore Road from 11 m to 10 m by eye, about this much."
+  },
+  "land_streets": {
+   "type": "street_terrain",
+   "inputs": {
+    "in": "land_venue",
+    "roads": "roads"
+   }
+  },
+  "ground_mesh": {
+   "type": "hf_mesh",
+   "inputs": {
+    "in": "land_streets"
+   },
+   "params": {
+    "lod": "clipmap",
+    "inner": 110,
+    "levels": 2,
+    "layers": ""
+   }
+  },
+  "ground_paint": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "ground_mesh"
+   },
+   "params": {
+    "code": "n = fbm(@P * 0.06, 3) * 0.5 + 0.5; m = fbm(@P * 0.9 + vec3(31, 0, 7), 2) * 0.5 + 0.5; yard = lerp(vec3(0.16, 0.19, 0.08), vec3(0.3, 0.29, 0.2), smoothstep(0.35, 0.7, n)); @Cd = lerp(yard, vec3(0.34, 0.33, 0.31), smoothstep(0.55, 0.75, m) * 0.6);"
+   },
+   "note": "Back yards and lanes: nobody surveyed them, so this is grass, dirt and concrete by noise."
+  },
+  "ground_mat": {
+   "type": "material",
+   "params": {
+    "name": "warrenview/ground",
+    "base_color": [
+     1,
+     1,
+     1
+    ],
+    "roughness": 0.95,
+    "pattern": "noise",
+    "pattern_space": "world",
+    "pattern_scale": 0.4,
+    "pattern_color": [
+     0.7,
+     0.7,
+     0.66
+    ],
+    "pattern_bump": 0.02
+   }
+  },
+  "ground": {
+   "type": "material_assign",
+   "inputs": {
+    "in": "ground_paint",
+    "material": "ground_mat"
+   }
+  },
+  "streets": {
+   "type": "streets",
+   "inputs": {
+    "roads": "roads",
+    "terrain": "land_venue"
+   },
+   "params": {
+    "country": "au",
+    "footpath": 2.8,
+    "wear": 0.45,
+    "materials": "warrenview/street"
+   }
+  },
+  "lots": {
+   "type": "map_features",
+   "params": {
+    "path": "places/warrenview/survey/geo.json",
+    "what": "buildings",
+    "radius": "=ch(\"../radius\")"
+   }
+  },
+  "town": {
+   "type": "lot_buildings",
+   "inputs": {
+    "footprints": "lots",
+    "roads": "roads",
+    "terrain": "land_venue"
+   },
+   "params": {
+    "glow": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 2.5",
+    "seed": 3,
+    "materials": "warrenview/lot",
+    "main_road": 5
+   },
+   "note": "The neighbours are built by rule from their surveyed footprints and heights. None of their fronts is measured."
+  },
+  "tree_spots": {
+   "type": "map_features",
+   "params": {
+    "path": "places/warrenview/survey/geo.json",
+    "what": "trees",
+    "radius": "=ch(\"../radius\")"
+   }
+  },
+  "tree_ground": {
+   "type": "hf_project",
+   "inputs": {
+    "points": "tree_spots",
+    "terrain": "land_venue"
+   }
+  },
+  "tree_kinds": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "tree_ground"
+   },
+   "params": {
+    "code": "r = rand(@id, 5); k = r < 0.4 ? 0 : r < 0.6 ? 1 : r < 0.8 ? 2 : r < 0.9 ? 3 : 4; base = k == 0 ? 22 : k == 1 ? 19 : k == 2 ? 15 : k == 3 ? 12 : 9; i@variant = k; @pscale = clamp(@height, 5, 20) / base * (0.85 + 0.3 * rand(@id, 2)); @Cd = lerp(vec3(0.85, 0.9, 0.8), vec3(1.08, 1.05, 0.95), rand(@id, 3));"
+   },
+   "note": "The survey has where trees are and how tall, not what they are."
+  },
+  "tree0": {
+   "type": "asset:plant/gum",
+   "params": {
+    "seed": 2,
+    "lod": "=ch(\"../tree_lod\")"
+   }
+  },
+  "tree1": {
+   "type": "asset:plant/fig",
+   "params": {
+    "seed": 3,
+    "lod": "=ch(\"../tree_lod\")"
+   }
+  },
+  "tree2": {
+   "type": "asset:plant/camphor",
+   "params": {
+    "seed": 4,
+    "lod": "=ch(\"../tree_lod\")"
+   }
+  },
+  "tree3": {
+   "type": "asset:plant/bangalow-palm",
+   "params": {
+    "seed": 5,
+    "lod": "=ch(\"../tree_lod\")"
+   }
+  },
+  "tree4": {
+   "type": "asset:plant/poinciana",
+   "params": {
+    "seed": 6,
+    "lod": "=ch(\"../tree_lod\")"
+   }
+  },
+  "trees": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": [
+     "tree0",
+     "tree1",
+     "tree2",
+     "tree3",
+     "tree4"
+    ],
+    "points": "tree_kinds"
+   },
+   "params": {
+    "random_yaw": true
+   }
+  },
+  "hotel": {
+   "type": "venue",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "glow": "=0.25 + 0.75 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\"))",
+    "materials": "warrenview/hotel"
+   },
+   "note": "The hotel to its measured openings and heights, with the public bar and Teddy's inside it."
+  },
+  "stool_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "stool"
+   }
+  },
+  "stool_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "stool_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "stool_kind": {
+   "type": "asset:furniture/bar-stool"
+  },
+  "stools": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "stool_kind",
+    "points": "stool_plain"
+   }
+  },
+  "table_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "table"
+   }
+  },
+  "table_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "table_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "table_kind": {
+   "type": "asset:furniture/bar-table"
+  },
+  "tables": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "table_kind",
+    "points": "table_plain"
+   }
+  },
+  "booth_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "booth"
+   }
+  },
+  "booth_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "booth_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "booth_kind": {
+   "type": "asset:furniture/booth"
+  },
+  "booths": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "booth_kind",
+    "points": "booth_plain"
+   }
+  },
+  "armchair_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "armchair"
+   }
+  },
+  "armchair_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "armchair_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "armchair_kind": {
+   "type": "asset:furniture/armchair"
+  },
+  "armchairs": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "armchair_kind",
+    "points": "armchair_plain"
+   }
+  },
+  "glass_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "glass"
+   }
+  },
+  "glass_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "glass_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "glass_kind": {
+   "type": "asset:prop/pint-glass"
+  },
+  "glasss": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "glass_kind",
+    "points": "glass_plain"
+   }
+  },
+  "taps_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "taps"
+   }
+  },
+  "taps_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "taps_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "taps_kind": {
+   "type": "asset:prop/beer-taps"
+  },
+  "tapss": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "taps_kind",
+    "points": "taps_plain"
+   }
+  },
+  "candle_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "candle"
+   }
+  },
+  "candle_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "candle_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1);"
+   }
+  },
+  "candle_kind": {
+   "type": "asset:prop/candle"
+  },
+  "candles": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "candle_kind",
+    "points": "candle_plain"
+   }
+  },
+  "pendant_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "pendant"
+   }
+  },
+  "pendant_plain": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "pendant_at"
+   },
+   "params": {
+    "code": "@Cd = vec3(1, 1, 1); @pscale = 0.8;"
+   }
+  },
+  "pendant_kind": {
+   "type": "asset:light/pendant-lamp",
+   "params": {
+    "ceiling": 0,
+    "drop": 0.75,
+    "glow": 10
+   }
+  },
+  "pendants": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "pendant_kind",
+    "points": "pendant_plain"
+   }
+  },
+  "bottle_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "bottle"
+   }
+  },
+  "bottle_mix": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "bottle_at"
+   },
+   "params": {
+    "code": "i@variant = floor(rand(@id, 1) * 6); @Cd = vec3(1, 1, 1);"
+   }
+  },
+  "bottle0": {
+   "type": "asset:prop/bottle",
+   "params": {
+    "color": "#2f4a2a",
+    "seed": 1
+   }
+  },
+  "bottle1": {
+   "type": "asset:prop/bottle",
+   "params": {
+    "color": "#5a2f14",
+    "seed": 2
+   }
+  },
+  "bottle2": {
+   "type": "asset:prop/bottle",
+   "params": {
+    "color": "#c8b070",
+    "seed": 3
+   }
+  },
+  "bottle3": {
+   "type": "asset:prop/bottle",
+   "params": {
+    "color": "#1d2a1c",
+    "seed": 4
+   }
+  },
+  "bottle4": {
+   "type": "asset:prop/bottle",
+   "params": {
+    "color": "#8a3a1c",
+    "seed": 5
+   }
+  },
+  "bottle5": {
+   "type": "asset:prop/bottle",
+   "params": {
+    "color": "#d8d4c0",
+    "seed": 6
+   }
+  },
+  "bottles": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": [
+     "bottle0",
+     "bottle1",
+     "bottle2",
+     "bottle3",
+     "bottle4",
+     "bottle5"
+    ],
+    "points": "bottle_mix"
+   }
+  },
+  "hotel_ring": {
+   "type": "curve",
+   "params": {
+    "points": "11.41 40.08 , 32.39 -5.3 , -3.91 -22.09 , -24.9 23.29",
+    "closed": true
+   },
+   "note": "Where the measured poles stand, the rule keeps its own away."
+  },
+  "pole_at": {
+   "type": "street_points",
+   "inputs": {
+    "roads": "roads",
+    "terrain": "land_venue",
+    "avoid": "hotel_ring"
+   },
+   "params": {
+    "offset": 0.7,
+    "spacing": 42,
+    "jitter": 0.12,
+    "side": "left",
+    "face": "road",
+    "min_width": 3,
+    "clear": 7,
+    "seed": 4
+   }
+  },
+  "pole_kind": {
+   "type": "asset:street/power-pole",
+   "params": {
+    "glow": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 30"
+   }
+  },
+  "poles": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "pole_kind",
+    "points": "pole_at"
+   }
+  },
+  "wires": {
+   "type": "power_lines",
+   "inputs": {
+    "poles": "pole_at",
+    "buildings": "lots"
+   }
+  },
+  "hotel_pole_at": {
+   "type": "venue_points",
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "what": "pole"
+   },
+   "note": "Three poles the legacy recipe placed from photographs: across Enmore Road, at the corner, and in the side street."
+  },
+  "hotel_poles": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "pole_kind",
+    "points": "hotel_pole_at"
+   }
+  },
+  "hotel_wires": {
+   "type": "power_lines",
+   "inputs": {
+    "poles": "hotel_pole_at"
+   },
+   "params": {
+    "wires": 1,
+    "drop_reach": 0
+   },
+   "note": "The pole outside the old doorway only holds a lamp, tied across the road to the line on the far side."
+  },
+  "side_pole_at0": {
+   "type": "points",
+   "params": {
+    "points": "-1 -10 250",
+    "columns": "x z yaw"
+   },
+   "note": "A pole the legacy recipe placed on the map at 1 m west, 10 m north of the pin. Which way its lantern reaches is a guess."
+  },
+  "side_pole_at": {
+   "type": "hf_project",
+   "inputs": {
+    "points": "side_pole_at0",
+    "terrain": "land_venue"
+   }
+  },
+  "side_pole": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "pole_kind",
+    "points": "side_pole_at"
+   }
+  },
+  "no_parking": {
+   "type": "curve",
+   "params": {
+    "points": "1.24 44.19 , 24.75 -6.63 , 19.3 -9.15 , -4.2 41.68",
+    "closed": true
+   },
+   "note": "The far kerb opposite the hotel is kept clear, so the view from across the road sees the front. The legacy recipe had its own kerbside rules, which are not ported."
+  },
+  "car_at": {
+   "type": "street_points",
+   "inputs": {
+    "roads": "roads",
+    "terrain": "land_venue",
+    "avoid": "no_parking"
+   },
+   "params": {
+    "country": "au",
+    "offset": -1.15,
+    "spacing": 5.9,
+    "jitter": 0.12,
+    "keep": 0.5,
+    "face": "along",
+    "min_width": 3,
+    "clear": 11,
+    "above": -0.15,
+    "seed": 9
+   }
+  },
+  "car_mix": {
+   "type": "wrangle",
+   "inputs": {
+    "in": "car_at"
+   },
+   "params": {
+    "code": "i@variant = floor(rand(@id, 1) * 8); @Cd = lerp(vec3(0.8, 0.8, 0.8), vec3(1.05, 1.05, 1.05), rand(@id, 2));"
+   }
+  },
+  "car0": {
+   "type": "asset:vehicle/car",
+   "params": {
+    "style": "hatch",
+    "color": "#d9d9d4"
+   }
+  },
+  "car1": {
+   "type": "asset:vehicle/car",
+   "params": {
+    "style": "sedan",
+    "color": "#a9adb0"
+   }
+  },
+  "car2": {
+   "type": "asset:vehicle/car",
+   "params": {
+    "style": "wagon",
+    "color": "#3b3f45"
+   }
+  },
+  "car3": {
+   "type": "asset:vehicle/car",
+   "params": {
+    "style": "ute",
+    "color": "#e4e3dd"
+   }
+  },
+  "car4": {
+   "type": "asset:vehicle/car",
+   "params": {
+    "style": "van",
+    "color": "#e6e5df"
+   }
+  },
+  "car5": {
+   "type": "asset:vehicle/car",
+   "params": {
+    "style": "hatch",
+    "color": "#23466e"
+   }
+  },
+  "car6": {
+   "type": "asset:vehicle/car",
+   "params": {
+    "style": "sedan",
+    "color": "#16171a"
+   }
+  },
+  "car7": {
+   "type": "asset:vehicle/car",
+   "params": {
+    "style": "wagon",
+    "color": "#6e1b17"
+   }
+  },
+  "cars": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": [
+     "car0",
+     "car1",
+     "car2",
+     "car3",
+     "car4",
+     "car5",
+     "car6",
+     "car7"
+    ],
+    "points": "car_mix"
+   }
+  },
+  "red_car_at0": {
+   "type": "points",
+   "params": {
+    "points": "11.97 -2.73 8.1",
+    "columns": "x z yaw"
+   }
+  },
+  "red_car_at": {
+   "type": "hf_project",
+   "inputs": {
+    "points": "red_car_at0",
+    "terrain": "land_venue"
+   },
+   "params": {
+    "offset": -0.15
+   }
+  },
+  "red_car_kind": {
+   "type": "asset:vehicle/car",
+   "params": {
+    "style": "hatch",
+    "color": "#8f2a1e",
+    "clear_glass": true,
+    "lights": "=2 + 10 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\"))"
+   }
+  },
+  "red_car": {
+   "type": "copy_to_points",
+   "inputs": {
+    "geometry": "red_car_kind",
+    "points": "red_car_at"
+   }
+  },
+  "assembled": {
+   "type": "scene_output",
+   "inputs": {
+    "geometry": [
+     "ground",
+     "streets",
+     "town",
+     "trees",
+     "hotel",
+     "stools",
+     "tables",
+     "booths",
+     "armchairs",
+     "glasss",
+     "tapss",
+     "candles",
+     "pendants",
+     "bottles",
+     "poles",
+     "wires",
+     "hotel_poles",
+     "hotel_wires",
+     "side_pole",
+     "cars",
+     "red_car"
+    ]
+   }
+  },
+  "sky": {
+   "type": "scene_environment",
+   "inputs": {
+    "scene": "assembled"
+   },
+   "params": {
+    "weather": "=ch(\"../weather\")",
+    "hour": "=ch(\"../hour\")",
+    "latitude": -33.89955,
+    "longitude": 151.17074,
+    "month": 12,
+    "day": 19,
+    "utc_offset": 11
+   },
+   "note": "2 Stanmore Road, Enmore, on 19 December (daylight saving, UTC+11), as in the legacy recipe."
+  },
+  "hotel_lamps": {
+   "type": "venue_lights",
+   "inputs": {
+    "scene": "sky"
+   },
+   "params": {
+    "path": "places/warrenview/hotel.json",
+    "room": "=1 + 1.5 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\"))",
+    "street": "=0.3 * (ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\"))"
+   }
+  },
+  "street_lamps": {
+   "type": "lights_at_points",
+   "inputs": {
+    "scene": "hotel_lamps",
+    "points": "pole_at"
+   },
+   "params": {
+    "name": "street",
+    "offset": [
+     2.6,
+     8.25,
+     0
+    ],
+    "kind": "spot",
+    "cone": 150,
+    "color": [
+     1,
+     0.86,
+     0.66
+    ],
+    "intensity": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 10"
+   }
+  },
+  "corner_lamps": {
+   "type": "lights_at_points",
+   "inputs": {
+    "scene": "street_lamps",
+    "points": "hotel_pole_at"
+   },
+   "params": {
+    "name": "corner",
+    "offset": [
+     2.6,
+     8.25,
+     0
+    ],
+    "kind": "spot",
+    "cone": 150,
+    "color": [
+     1,
+     0.86,
+     0.66
+    ],
+    "intensity": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 10"
+   }
+  },
+  "side_lamp": {
+   "type": "lights_at_points",
+   "inputs": {
+    "scene": "corner_lamps",
+    "points": "side_pole_at"
+   },
+   "params": {
+    "name": "side",
+    "offset": [
+     2.6,
+     8.25,
+     0
+    ],
+    "kind": "spot",
+    "cone": 150,
+    "color": [
+     1,
+     0.86,
+     0.66
+    ],
+    "intensity": "=(ch(\"../lamps\") < 0 ? clamp(1 - smoothstep(5.4, 6.2, ch(\"../hour\")) + smoothstep(19.5, 20.2, ch(\"../hour\")), 0, 1) : ch(\"../lamps\")) * 10"
+   }
+  },
+  "view_hotel": {
+   "type": "scene_camera",
+   "inputs": {
+    "scene": "side_lamp"
+   },
+   "params": {
+    "name": "hotel",
+    "position": [
+     7.81,
+     -0.75,
+     37
+    ],
+    "target": [
+     -10.99,
+     4.56,
+     13.62
+    ],
+    "fov": 56.8
+   },
+   "note": "The legacy recipe's opening view, from across Enmore Road."
+  },
+  "view_corner": {
+   "type": "scene_camera",
+   "inputs": {
+    "scene": "view_hotel"
+   },
+   "params": {
+    "name": "corner",
+    "position": [
+     20.24,
+     1.9,
+     -7.61
+    ],
+    "target": [
+     -0.44,
+     3,
+     3.75
+    ],
+    "fov": 50
+   },
+   "note": "Legacy view `corner`: from the far side of the crossing, the picture in legacy/docs/warrenview.jpg."
+  },
+  "view_road": {
+   "type": "scene_camera",
+   "inputs": {
+    "scene": "view_corner"
+   },
+   "params": {
+    "name": "road",
+    "position": [
+     -7.31,
+     1.7,
+     42.44
+    ],
+    "target": [
+     8.21,
+     3.4,
+     23.18
+    ],
+    "fov": 55
+   },
+   "note": "Legacy view `road`: up Enmore Road past the front."
+  },
+  "view_mainbar": {
+   "type": "scene_camera",
+   "inputs": {
+    "scene": "view_road"
+   },
+   "params": {
+    "name": "mainbar",
+    "position": [
+     -1.64,
+     1.62,
+     8.49
+    ],
+    "target": [
+     -4.59,
+     1.25,
+     2.49
+    ],
+    "fov": 68
+   },
+   "note": "Legacy room `mainbar`: standing inside the front doors of the public bar."
+  },
+  "view_teddys": {
+   "type": "scene_camera",
+   "inputs": {
+    "scene": "view_mainbar"
+   },
+   "params": {
+    "name": "teddys",
+    "position": [
+     0.36,
+     5.52,
+     1.31
+    ],
+    "target": [
+     -5.69,
+     4.85,
+     6.28
+    ],
+    "fov": 66
+   },
+   "note": "Legacy room `teddys`: from beside the bar, the picture in legacy/docs/teddys.jpg."
+  },
+  "walk": {
+   "type": "scene_route",
+   "inputs": {
+    "scene": "view_teddys"
+   },
+   "params": {
+    "name": "enmore-road",
+    "points": "-15.64 3.2 62.83, -6.41 2.6 42.86, 2.9 2.4 25.13, 12.27 2.3 9.63, 18.98 2.2 -4.89",
+    "speed": 4,
+    "aim": "target",
+    "target": [
+     -0.3,
+     4.2,
+     8.22
+    ],
+    "look_ahead": 14,
+    "pitch": 0,
+    "fov": 50
+   },
+   "note": "Not in the legacy recipe, which has no routes (`stops: []`): a walk up Enmore Road past the front to the corner view."
+  },
+  "orbit": {
+   "type": "scene_route",
+   "inputs": {
+    "scene": "walk"
+   },
+   "params": {
+    "name": "corner-arc",
+    "points": "6.66 2.2 31.28, 16.94 2.6 16.2, 22.26 2.4 -0.07, 16.06 2.1 -12.86, 2.51 2.0 -16.92",
+    "speed": 3.5,
+    "aim": "target",
+    "target": [
+     -3.93,
+     4,
+     6.54
+    ],
+    "look_ahead": 8,
+    "pitch": 0,
+    "fov": 50
+   },
+   "note": "Not in the legacy recipe: an arc round the corner from Enmore Road into the side street."
+  },
+  "out": {
+   "type": "null",
+   "inputs": {
+    "in": "orbit"
+   }
+  }
+ },
+ "output": "out"
+}

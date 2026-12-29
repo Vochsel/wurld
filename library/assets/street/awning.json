@@ -1,0 +1,108 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "street/awning",
+    "name": "Shop awning",
+    "category": "street",
+    "tags": [
+      "awning",
+      "shop",
+      "verandah",
+      "footpath",
+      "fascia",
+      "sign"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A street awning to hang on a shopfront at the origin, reaching out over the footpath to +Z: an iron deck 3 m up, a fascia with a word in original lettering, steel rods back to the wall, lights under it.",
+    "bounds": {
+      "min": [
+        -3.01,
+        3.04,
+        -0.01
+      ],
+      "max": [
+        3.01,
+        5.07,
+        2.62
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          7.28,
+          7.81,
+          9.75
+        ],
+        "target": [
+          0.0,
+          4.05,
+          1.31
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "width",
+      "type": "float",
+      "default": 6,
+      "doc": "Width along the wall in metres.",
+      "min": 1.5,
+      "max": 30
+    },
+    {
+      "name": "reach",
+      "type": "float",
+      "default": 2.6,
+      "doc": "How far it reaches from the wall, in metres.",
+      "min": 0.5,
+      "max": 6
+    },
+    {
+      "name": "word",
+      "type": "string",
+      "default": "BOOKS",
+      "doc": "Lettering on the fascia."
+    },
+    {
+      "name": "color",
+      "type": "string",
+      "default": "#15181a",
+      "doc": "Colour of the fascia. As `#rrggbb`."
+    },
+    {
+      "name": "glow",
+      "type": "float",
+      "default": 0,
+      "doc": "Strength of the lights under it. 0 by day.",
+      "min": 0,
+      "max": 50
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "awning",
+        "materials": "fitting/awning",
+        "length": "=ch(\"../width\")",
+        "reach": "=ch(\"../reach\")",
+        "word": "=ch(\"../word\")",
+        "color": "=ch(\"../color\")",
+        "glow": "=ch(\"../glow\")"
+      }
+    },
+    "out": {
+      "type": "null",
+      "inputs": {
+        "in": "made"
+      }
+    }
+  },
+  "output": "out"
+}

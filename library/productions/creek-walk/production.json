@@ -1,0 +1,30 @@
+{
+  "wurld": 1,
+  "id": "creek-walk",
+  "title": "Creek Walk",
+  "brief": "Half a minute, three places: a forest stream at first light, a drone run down a golf hole on a path solved from real footage, then a figure crossing a boulder flat. It exists to run every stage of the pipeline on real places.",
+  "format": {
+    "resolution": [1920, 1080],
+    "fps": 24,
+    "duration": [20, 30]
+  },
+  "titles": {
+    "opening": "Creek Walk",
+    "closing": "made with WURLD",
+    "seconds": 1.5,
+    "fade_out": 1.0
+  },
+  "deliverables": {
+    "poster": "arrive",
+    "glb": ["pebble-walk"]
+  },
+  "sound": {
+    "loudness": -18,
+    "seed": 4
+  },
+  "quality": {
+    "draft": {
+      "fps": 8
+    }
+  }
+}

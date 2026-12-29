@@ -1,0 +1,85 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/bar-counter",
+    "name": "Bar counter",
+    "category": "furniture",
+    "tags": [
+      "bar",
+      "counter",
+      "pub",
+      "joinery",
+      "foot rail"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A straight run of bar 1.07 m high: a panelled timber front, a thick top that overhangs the customer, a brass foot rail on brackets. Customers stand on the +Z side.",
+    "bounds": {
+      "min": [
+        -1.84,
+        -0.01,
+        -0.57
+      ],
+      "max": [
+        1.84,
+        1.09,
+        0.23
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          4.05,
+          2.63,
+          4.53
+        ],
+        "target": [
+          0.0,
+          0.54,
+          -0.17
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "length",
+      "type": "float",
+      "default": 3.6,
+      "doc": "Length in metres.",
+      "min": 0.6,
+      "max": 20
+    },
+    {
+      "name": "color",
+      "type": "string",
+      "default": "#3a2216",
+      "doc": "Colour of the timber. As `#rrggbb`."
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "bar_counter",
+        "materials": "fitting/bar_counter",
+        "length": "=ch(\"../length\")",
+        "color": "=ch(\"../color\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

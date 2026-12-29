@@ -1,0 +1,102 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "street/power-pole",
+    "name": "Power pole",
+    "category": "street",
+    "tags": [
+      "power pole",
+      "pole",
+      "wires",
+      "street",
+      "lamp",
+      "electricity"
+    ],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A timber power pole: a crossarm along X with four insulators 8.6 m up, where `power_lines` hangs its wires, a lower arm, and optionally a street lantern on an arm reaching 2.6 m out over +X and a transformer.",
+    "bounds": {
+      "min": [
+        -1.01,
+        -0.01,
+        -0.17
+      ],
+      "max": [
+        2.92,
+        9.51,
+        0.19
+      ]
+    },
+    "preview": {
+      "camera": {
+        "name": "preview",
+        "position": [
+          10.58,
+          9.72,
+          11.18
+        ],
+        "target": [
+          0.95,
+          4.75,
+          0.01
+        ],
+        "fov": 35
+      }
+    }
+  },
+  "params": [
+    {
+      "name": "height",
+      "type": "float",
+      "default": 8.6,
+      "doc": "Height of the crossarm in metres.",
+      "min": 4,
+      "max": 16
+    },
+    {
+      "name": "lamp",
+      "type": "bool",
+      "default": true,
+      "doc": "Carries a street lantern."
+    },
+    {
+      "name": "transformer",
+      "type": "bool",
+      "default": false,
+      "doc": "Carries a transformer."
+    },
+    {
+      "name": "glow",
+      "type": "float",
+      "default": 0,
+      "doc": "Strength of the lantern. 0 by day.",
+      "min": 0,
+      "max": 50
+    }
+  ],
+  "nodes": {
+    "made": {
+      "type": "fitting",
+      "params": {
+        "kind": "power_pole",
+        "materials": "fitting/power_pole",
+        "length": "=ch(\"../height\")",
+        "lamp": "=ch(\"../lamp\")",
+        "transformer": "=ch(\"../transformer\")",
+        "glow": "=ch(\"../glow\")"
+      }
+    },
+    "out": {
+      "type": "normals",
+      "inputs": {
+        "in": "made"
+      },
+      "params": {
+        "crease": 42
+      }
+    }
+  },
+  "output": "out"
+}

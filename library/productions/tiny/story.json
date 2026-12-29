@@ -1,0 +1,18 @@
+{
+  "wurld": 1,
+  "id": "tiny",
+  "title": "Tiny",
+  "subjects": { "walker": { "heading": 90, "speed": 1.35 } },
+  "beats": [
+    {
+      "id": "walk",
+      "title": "A walk",
+      "shots": [
+        { "id": "wide", "template": "establishing", "place": "tiny-walk", "subject": "walker", "angle": 20, "to_angle": 35,
+          "duration": 1.5, "transition": { "kind": "fade", "seconds": 0.5 } },
+        { "id": "beside", "template": "follow", "place": "tiny-walk", "subject": "walker", "from": "side", "duration": 2,
+          "captions": [{ "at": 0.2, "duration": 1.6, "text": "Walking east" }] }
+      ]
+    }
+  ]
+}

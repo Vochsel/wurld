@@ -1,0 +1,53 @@
+{
+  "wurld": 1,
+  "kind": "place",
+  "meta": {
+    "id": "tiny-walk",
+    "name": "Tiny Walk",
+    "category": "example",
+    "tags": ["example", "test", "character"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Invented.",
+    "description": "A small sand flat with a few boulders and a figure walking east across it: the smallest place with a subject, for testing the pipeline."
+  },
+  "params": [
+    { "name": "hour", "type": "float", "default": 9, "min": 0, "max": 24, "doc": "Local hour of day. Sets the height of the sun." },
+    { "name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "overcast"], "doc": "Overcast dims the sun and thickens the haze." }
+  ],
+  "nodes": {
+    "flat": { "type": "grid", "params": { "size": [40, 0, 40], "columns": 24, "rows": 24 } },
+    "sand": { "type": "material", "params": { "name": "tiny-walk/sand", "base_color": [0.62, 0.55, 0.42], "roughness": 0.95 } },
+    "ground": { "type": "material_assign", "inputs": { "in": "flat", "material": "sand" } },
+    "boulder": { "type": "asset:rock/boulder", "params": { "seed": 2 } },
+    "spots": { "type": "scatter", "inputs": { "surface": "ground" }, "params": { "count": 24, "seed": 5 } },
+    "off_path": {
+      "type": "wrangle",
+      "inputs": { "in": "spots" },
+      "params": { "code": "@pscale = 0.5 + rand(@id); @P.z = @P.z + (@P.z > 0 ? 3 : -3);" },
+      "note": "Keeps the stones off the walker's path along z = 0."
+    },
+    "stones": { "type": "copy_to_points", "inputs": { "geometry": "boulder", "points": "off_path" }, "params": { "random_yaw": true } },
+    "bones": { "type": "skeleton_humanoid" },
+    "body": { "type": "mannequin", "inputs": { "skeleton": "bones" }, "params": { "top": [0.7, 0.2, 0.15] } },
+    "walk": { "type": "clip_procedural", "inputs": { "skeleton": "bones" } },
+    "path": { "type": "curve", "params": { "points": "-8 0, 14 0" } },
+    "walking": {
+      "type": "character_on_path",
+      "inputs": { "geometry": "body", "skeleton": "bones", "clip": "walk", "path": "path", "ground": "ground" }
+    },
+    "walker": { "type": "subject", "inputs": { "in": "walking" }, "params": { "name": "walker" } },
+    "out": {
+      "type": "scene_output",
+      "inputs": { "geometry": ["ground", "stones", "walker"] },
+      "params": {
+        "sun_azimuth": "=ch(\"../hour\") * 15",
+        "sun_elevation": "=max(2, 62 - abs(ch(\"../hour\") - 12) * 9)",
+        "sun_intensity": "=ch(\"../weather\") == \"overcast\" ? 0.15 : 1",
+        "camera_position": [0, 1.6, 12],
+        "camera_target": [0, 1, 0]
+      }
+    }
+  },
+  "output": "out"
+}

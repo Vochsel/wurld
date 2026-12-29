@@ -22,7 +22,7 @@ mod sky;
 pub mod text;
 
 use accel::Accel;
-pub use denoise::{DenoiseSettings, denoise, denoise_image};
+pub use denoise::{DenoiseSettings, History, denoise, denoise_image, reproject};
 use integrator::{First, LocalLight, Water, World};
 use sampler::Sampler;
 use std::collections::HashMap;
@@ -97,7 +97,18 @@ pub struct Frame {
     pub object_id: Vec<i32>,
     /// Index into the scene's materials in name order, plus one (0 is the default material); -1 for sky.
     pub material_id: Vec<i32>,
+    /// How uncertain each pixel of `beauty` still is: the variance of its brightness, as
+    /// estimated from the spread of its samples. The denoiser smooths in proportion.
+    pub variance: Vec<f32>,
 }
+
+/// The most triangles a scene may gain by baking small instanced prototypes into the meshes
+/// that hold them (a tree's leaves into the tree), which traces several times faster than
+/// instances that overlap. About 80 bytes each.
+#[cfg(not(target_arch = "wasm32"))]
+const BAKE_BUDGET: usize = 10_000_000;
+#[cfg(target_arch = "wasm32")]
+const BAKE_BUDGET: usize = 1_500_000;
 
 struct Lens {
     position: Vec3,
@@ -197,7 +208,23 @@ fn prepare(scene: &Scene, settings: &RenderSettings, camera: &Camera) -> World {
         .collect();
     let mut roots = vec![scene.root.clone()];
     roots.extend(scene.water.iter().map(|w| w.surface.clone()));
-    let (accel, indices) = Accel::build(&roots, &ids, &alphas, &shadow_alphas, settings.shutter.max(0.0));
+    let patterned: Vec<bool> = materials
+        .iter()
+        .map(|m| {
+            m.pattern
+                .as_ref()
+                .is_some_and(|p| p.space == wurld_core::PatternSpace::Object)
+        })
+        .collect();
+    let (accel, indices) = Accel::build(
+        &roots,
+        &ids,
+        &alphas,
+        &shadow_alphas,
+        &patterned,
+        settings.shutter.max(0.0),
+        BAKE_BUDGET,
+    );
     let waters = scene
         .water
         .iter()
@@ -211,23 +238,28 @@ fn prepare(scene: &Scene, settings: &RenderSettings, camera: &Camera) -> World {
             flow: w.flow,
         })
         .collect();
+    let mut sky = sky::SkyDome::new(&scene.environment);
+    let clouds = if settings.no_clouds {
+        None
+    } else {
+        media::CloudLayer::new(
+            &scene.environment.clouds,
+            camera.position,
+            settings.time,
+            scene.environment.sun.direction(),
+        )
+    };
+    if let Some(clouds) = &clouds {
+        sky.add_clouds(clouds, camera.position);
+    }
     World {
         root: indices[0],
         accel,
         waters,
         materials,
-        sky: sky::SkyDome::new(&scene.environment),
+        sky,
         fog: media::FogMedium::new(&scene.environment.fog),
-        clouds: if settings.no_clouds {
-            None
-        } else {
-            media::CloudLayer::new(
-                &scene.environment.clouds,
-                camera.position,
-                settings.time,
-                scene.environment.sun.direction(),
-            )
-        },
+        clouds,
         volumes: scene.volumes.iter().filter_map(media::VolumeBox::new).collect(),
         lights: scene.lights.iter().filter_map(LocalLight::new).collect(),
         max_bounces: settings.max_bounces,
@@ -281,6 +313,7 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
         albedo: Vec3,
         normal: Vec3,
         centre: First,
+        variance: f32,
     }
     let pixel = |x: u32, y: u32| -> Pixel {
         let mut out = Pixel {
@@ -288,7 +321,9 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
             albedo: Vec3::ZERO,
             normal: Vec3::ZERO,
             centre: First::default(),
+            variance: 0.0,
         };
+        let (mut sum, mut sum2) = (0.0f32, 0.0f32);
         for s in 0..samples {
             let mut sampler = Sampler::new(settings.seed, y * width + x, s);
             let jitter = sampler.next2();
@@ -307,6 +342,9 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
             };
             let (radiance, first) = world.trace(o, d, time, camera_water, &mut sampler);
             out.beauty += radiance;
+            let l = comp::luminance(radiance);
+            sum += l;
+            sum2 += l * l;
             out.albedo += first.albedo;
             out.normal += first.normal;
             if s == 0 {
@@ -317,6 +355,10 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
         out.beauty *= scale;
         out.albedo *= scale;
         out.normal *= scale;
+        if samples > 1 {
+            let mean = sum * scale;
+            out.variance = (sum2 * scale - mean * mean).max(0.0) / (samples - 1) as f32;
+        }
         out
     };
 
@@ -333,6 +375,7 @@ pub fn render_frame_stats(scene: &Scene, settings: &RenderSettings) -> (Frame, S
         motion: Vec::with_capacity(count),
         object_id: Vec::with_capacity(count),
         material_id: Vec::with_capacity(count),
+        variance: pixels.iter().map(|p| p.variance).collect(),
     };
     let then = close.as_ref().unwrap_or(&open);
     for (i, p) in pixels.iter().enumerate() {

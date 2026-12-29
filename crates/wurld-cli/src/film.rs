@@ -23,10 +23,10 @@ use wurld_core::{Camera, Image, Scene, StableHasher, Vec3};
 use wurld_graph::{Evaluator, Graph};
 use wurld_render::comp::{self, Grade, Lut};
 use wurld_render::text::{Font, Title};
-use wurld_render::{DenoiseSettings, RenderSettings};
+use wurld_render::{DenoiseSettings, History, RenderSettings};
 
 /// Bump when the renderer's pictures change, so old takes are not reused.
-const RENDER_VERSION: u64 = 1;
+const RENDER_VERSION: u64 = 2;
 
 /// The grades of a film: a default and overrides per shot id. Stored as JSON
 /// beside the story (`<story>.look.json`) or given by path.
@@ -271,13 +271,32 @@ impl Shooting<'_> {
     }
 }
 
-fn load_take(path: &Path) -> Result<Image, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    wurld_io::exr::decode(&bytes)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .image("")
-        .ok_or_else(|| format!("{}: no colour channels", path.display()))
+/// A take read back from the cache: its linear picture, and the depth and motion images
+/// that steadying it against the frame before needs.
+struct Loaded {
+    beauty: Image,
+    depth: Vec<f32>,
+    motion: Vec<[f32; 2]>,
 }
+
+fn load_take(path: &Path) -> Result<Loaded, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let exr = wurld_io::exr::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let beauty = exr
+        .image("")
+        .ok_or_else(|| format!("{}: no colour channels", path.display()))?;
+    let depth = exr.channels.get("depth.Z").cloned().unwrap_or_default();
+    let motion = match (exr.channels.get("motion.X"), exr.channels.get("motion.Y")) {
+        (Some(x), Some(y)) => x.iter().zip(y).map(|(&x, &y)| [x, y]).collect(),
+        _ => Vec::new(),
+    };
+    Ok(Loaded { beauty, depth, motion })
+}
+
+/// How much of the steadied frame before goes into each frame of a shot.
+const TEMPORAL_BLEND: f32 = 0.6;
+/// How many takes of a shot the meter reads to set the shot's exposure.
+const METERED_TAKES: usize = 5;
 
 /// The frames of a story and what each needs.
 fn plan(story: &Story, shots: &[&Shot], options: &FilmOptions) -> Result<Vec<FramePlan>, String> {
@@ -534,15 +553,85 @@ pub fn film(
         .collect::<Result<_, _>>()?;
     let rendered = results.iter().filter(|r| r.1).count();
 
+    // One exposure for each shot, so it does not pump: the median of what the meter reads
+    // from a few takes spread over the shot. A grade without `auto_exposure` is left alone.
+    let mut by_shot: BTreeMap<usize, Vec<(u64, &Path)>> = BTreeMap::new();
+    {
+        let mut cursor = 0;
+        for frame in &frames {
+            let local = (frame.main.local * story.fps).round() as u64;
+            by_shot
+                .entry(frame.main.shot)
+                .or_default()
+                .push((local, &results[cursor].0));
+            cursor += 1;
+            if let Some((take, _)) = &frame.from {
+                let local = (take.local * story.fps).round() as u64;
+                by_shot.entry(take.shot).or_default().push((local, &results[cursor].0));
+                cursor += 1;
+            }
+        }
+    }
+    let mut exposures: BTreeMap<usize, f32> = BTreeMap::new();
+    for (&shot, takes) in &mut by_shot {
+        if !look.for_shot(&shots[shot].id).auto_exposure {
+            continue;
+        }
+        takes.sort();
+        let count = takes.len().min(METERED_TAKES);
+        let mut readings = Vec::with_capacity(count);
+        for k in 0..count {
+            let (_, path) = takes[(2 * k + 1) * takes.len() / (2 * count)];
+            readings.push(comp::meter(&load_take(path)?.beauty));
+        }
+        readings.sort_by(f32::total_cmp);
+        exposures.insert(shot, readings[readings.len() / 2]);
+    }
+    drop(by_shot);
+
     // Stage 2: finish frames in order.
     let mut luts: BTreeMap<String, Option<Lut>> = BTreeMap::new();
-    let mut graded = |take: &Take, path: &Path, frame: u64| -> Result<Image, String> {
+    // The steadied picture before this one, of the same shot one frame earlier.
+    let mut history: Option<(usize, u64, History)> = None;
+    let steady = shooting.denoise && shooting.shutter > 0.0;
+    let motion_scale = if shooting.shutter > 0.0 {
+        1.0 / shooting.shutter
+    } else {
+        1.0
+    };
+    let mut graded = |take: &Take, path: &Path, frame: u64, main: bool| -> Result<Image, String> {
         let grade = look.for_shot(&shots[take.shot].id);
         let key = grade.lut.clone().unwrap_or_default();
         if !luts.contains_key(&key) {
             luts.insert(key.clone(), crate::shoot::load_lut(grade, &luts_beside)?);
         }
-        Ok(grade.apply(&load_take(path)?, 0.0, luts[&key].as_ref(), frame as u32))
+        let mut loaded = load_take(path)?;
+        if main && steady {
+            let local = (take.local * story.fps).round() as u64;
+            if let Some((shot, at, before)) = &history
+                && *shot == take.shot
+                && at + 1 == local
+            {
+                wurld_render::reproject(
+                    &mut loaded.beauty,
+                    &loaded.depth,
+                    &loaded.motion,
+                    before,
+                    motion_scale,
+                    TEMPORAL_BLEND,
+                );
+            }
+            history = Some((
+                take.shot,
+                local,
+                History {
+                    beauty: loaded.beauty.clone(),
+                    depth: loaded.depth,
+                },
+            ));
+        }
+        let stops = exposures.get(&take.shot).copied().unwrap_or(0.0);
+        Ok(grade.apply(&loaded.beauty, stops, luts[&key].as_ref(), frame as u32))
     };
     let mut child = match &options.output {
         Some(output) => Some(encoder(output, width, height, story.fps, options.crf)?),
@@ -553,10 +642,10 @@ pub fn film(
     }
     let mut cursor = 0;
     for frame in &frames {
-        let mut picture = graded(&frame.main, &results[cursor].0, frame.index)?;
+        let mut picture = graded(&frame.main, &results[cursor].0, frame.index, true)?;
         cursor += 1;
         if let Some((take, progress)) = &frame.from {
-            let before = graded(take, &results[cursor].0, frame.index)?;
+            let before = graded(take, &results[cursor].0, frame.index, false)?;
             cursor += 1;
             picture = comp::dissolve(&before, &picture, *progress);
         }

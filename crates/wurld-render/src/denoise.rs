@@ -4,7 +4,7 @@
 //! shape, depth carries silhouettes.
 
 use crate::Frame;
-use wurld_core::math::{exp, pow};
+use wurld_core::math::exp;
 use wurld_core::{Image, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,17 +32,40 @@ fn luminance(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
-/// Denoises `frame.beauty` in place.
+/// Denoises `frame.beauty` in place, smoothing each pixel in proportion to `frame.variance`.
 pub fn denoise(frame: &mut Frame, settings: &DenoiseSettings) {
-    frame.beauty = denoise_image(&frame.beauty, &frame.albedo, &frame.normal, &frame.depth, settings);
+    frame.beauty = filter(
+        &frame.beauty,
+        &frame.albedo,
+        &frame.normal,
+        &frame.depth,
+        Some(&frame.variance),
+        settings,
+    );
+    // What is left is far less uncertain; a second call must not smooth as much again.
+    for v in &mut frame.variance {
+        *v *= 0.05;
+    }
 }
 
-/// Denoises `beauty` guided by the auxiliary images of the same size.
+/// Denoises `beauty` guided by the auxiliary images of the same size. Without the
+/// renderer's own measure of noise, it is judged from the spread of each neighbourhood.
 pub fn denoise_image(
     beauty: &Image,
     albedo: &Image,
     normal: &Image,
     depth: &[f32],
+    settings: &DenoiseSettings,
+) -> Image {
+    filter(beauty, albedo, normal, depth, None, settings)
+}
+
+fn filter(
+    beauty: &Image,
+    albedo: &Image,
+    normal: &Image,
+    depth: &[f32],
+    variance: Option<&[f32]>,
     settings: &DenoiseSettings,
 ) -> Image {
     let (w, h) = (beauty.width as usize, beauty.height as usize);
@@ -72,44 +95,78 @@ pub fn denoise_image(
         }
     }
 
-    // Noise level around each pixel, from the spread of its neighbourhood.
-    let lum: Vec<f32> = light.iter().map(|&c| luminance(c)).collect();
-    let mut spread = vec![0.0f32; n];
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            let (mut sum, mut sum2, mut count) = (0.0f32, 0.0f32, 0.0f32);
-            let centre = at(x, y);
-            for dy in -2..=2 {
-                for dx in -2..=2 {
-                    let i = at(x + dx, y + dy);
-                    // Only neighbours on the same surface say anything about its noise.
-                    if normals[i].dot(normals[centre]) < 0.9 && normals[centre] != Vec3::ZERO {
-                        continue;
+    // The noise in each pixel's light, as a variance.
+    let mut noise = vec![0.0f32; n];
+    match variance {
+        Some(variance) => {
+            // The renderer measured it from few samples, so the measure is itself noisy: a
+            // pixel whose samples happened to agree is not clean if its neighbours are not.
+            // Take each pixel's own figure together with those around it.
+            let demodulated: Vec<f32> = variance
+                .iter()
+                .zip(&albedos)
+                .map(|(&v, &a)| {
+                    let scale = luminance(a).max(0.03);
+                    if v.is_finite() { v / (scale * scale) } else { 0.0 }
+                })
+                .collect();
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    let mut sum = 0.0;
+                    for (dy, wy) in [(-1, 0.25), (0, 0.5), (1, 0.25)] {
+                        for (dx, wx) in [(-1, 0.25), (0, 0.5), (1, 0.25)] {
+                            sum += demodulated[at(x + dx, y + dy)] * wx * wy;
+                        }
                     }
-                    sum += lum[i];
-                    sum2 += lum[i] * lum[i];
-                    count += 1.0;
+                    noise[at(x, y)] = sum;
                 }
             }
-            let mean = sum / count;
-            spread[centre] = (sum2 / count - mean * mean).max(0.0).sqrt();
+        }
+        None => {
+            let lum: Vec<f32> = light.iter().map(|&c| luminance(c)).collect();
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    let (mut sum, mut sum2, mut count) = (0.0f32, 0.0f32, 0.0f32);
+                    let centre = at(x, y);
+                    for dy in -2..=2 {
+                        for dx in -2..=2 {
+                            let i = at(x + dx, y + dy);
+                            // Only neighbours on the same surface say anything about its noise.
+                            if normals[i].dot(normals[centre]) < 0.9 && normals[centre] != Vec3::ZERO {
+                                continue;
+                            }
+                            sum += lum[i];
+                            sum2 += lum[i] * lum[i];
+                            count += 1.0;
+                        }
+                    }
+                    let mean = sum / count;
+                    noise[centre] = (sum2 / count - mean * mean).max(0.0);
+                }
+            }
         }
     }
 
     const KERNEL: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
     let mut next = light.clone();
+    let mut next_noise = noise.clone();
     for pass in 0..settings.iterations {
         let step = 1i32 << pass;
-        // Later passes trust colour differences less, or large blurs would cross soft shadow edges.
-        let colour_scale = settings.strength * 2.2 * pow(0.6, pass as f32);
         for y in 0..h as i32 {
             for x in 0..w as i32 {
                 let centre = at(x, y);
                 let (c0, n0, d0, a0) = (light[centre], normals[centre], depth[centre], albedos[centre]);
                 let l0 = luminance(c0);
-                let sigma = colour_scale * spread[centre] + 1e-3 + 0.02 * l0;
+                // Differences up to a few times the noise are noise; anything more is picture.
+                let sigma = settings.strength * 3.0 * noise[centre].sqrt() + 1e-4 + 0.004 * l0;
+                // A clean pixel is left as it is, without paying for its neighbourhood.
+                if noise[centre].sqrt() < 0.004 * l0 + 1e-5 {
+                    next[centre] = c0;
+                    next_noise[centre] = noise[centre];
+                    continue;
+                }
                 let mut sum = Vec3::ZERO;
-                let mut total = 0.0f32;
+                let (mut total, mut spread) = (0.0f32, 0.0f32);
                 for (ky, wy) in KERNEL.iter().enumerate() {
                     for (kx, wx) in KERNEL.iter().enumerate() {
                         let (sx, sy) = (x + (kx as i32 - 2) * step, y + (ky as i32 - 2) * step);
@@ -137,13 +194,17 @@ pub fn denoise_image(
                             weight *= exp(-(l0 - luminance(light[i])).abs() / sigma);
                         }
                         sum += light[i] * weight;
+                        spread += noise[i] * weight * weight;
                         total += weight;
                     }
                 }
                 next[centre] = sum / total;
+                // An average of noisy pixels is less noisy, so later passes stop sooner at edges.
+                next_noise[centre] = spread / (total * total);
             }
         }
         std::mem::swap(&mut light, &mut next);
+        std::mem::swap(&mut noise, &mut next_noise);
     }
 
     let mut out = beauty.clone();
@@ -152,6 +213,103 @@ pub fn denoise_image(
         *p = [c.x, c.y, c.z, p[3]];
     }
     out
+}
+
+/// The finished picture of the frame before, for steadying the next one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct History {
+    pub beauty: Image,
+    pub depth: Vec<f32>,
+}
+
+impl History {
+    pub fn of(frame: &Frame) -> Self {
+        Self {
+            beauty: frame.beauty.clone(),
+            depth: frame.depth.clone(),
+        }
+    }
+}
+
+/// Steadies a (denoised) picture of a film with the picture before it, so what the denoiser
+/// leaves does not shimmer from frame to frame. Each pixel looks up where its surface was a
+/// frame ago, by `motion` times `motion_scale` (the frame interval over the time the
+/// motion image covers), and takes `blend` of what it finds there, unless the surface was
+/// hidden then or looks different now. `depth` and `motion` are the frame's own images.
+pub fn reproject(
+    beauty: &mut Image,
+    depth: &[f32],
+    motion: &[[f32; 2]],
+    history: &History,
+    motion_scale: f32,
+    blend: f32,
+) {
+    let (w, h) = (beauty.width as usize, beauty.height as usize);
+    if history.beauty.width as usize != w
+        || history.beauty.height as usize != h
+        || blend <= 0.0
+        || depth.len() != w * h
+        || motion.len() != w * h
+        || history.depth.len() != w * h
+    {
+        return;
+    }
+    let current = beauty.clone();
+    let at = |x: i32, y: i32| (y.clamp(0, h as i32 - 1) as usize) * w + x.clamp(0, w as i32 - 1) as usize;
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let near = depth[i];
+            // The sky has no motion of its own in the motion image, and little noise.
+            if !near.is_finite() {
+                continue;
+            }
+            let [mx, my] = motion[i];
+            let (px, py) = (x as f32 - mx * motion_scale, y as f32 - my * motion_scale);
+            if px < 0.0 || py < 0.0 || px > (w - 1) as f32 || py > (h - 1) as f32 {
+                continue;
+            }
+            let (x0, y0) = (px.floor() as i32, py.floor() as i32);
+            let (tx, ty) = (px - x0 as f32, py - y0 as f32);
+            // Each of the four pixels around the old place counts if it showed the same surface.
+            let mut sum = Vec3::ZERO;
+            let mut total = 0.0;
+            for (dx, dy, weight) in [
+                (0, 0, (1.0 - tx) * (1.0 - ty)),
+                (1, 0, tx * (1.0 - ty)),
+                (0, 1, (1.0 - tx) * ty),
+                (1, 1, tx * ty),
+            ] {
+                let j = at(x0 + dx, y0 + dy);
+                let then = history.depth[j];
+                if weight <= 0.0 || !then.is_finite() || (then - near).abs() > 0.08 * near.max(then) {
+                    continue;
+                }
+                sum += rgb(history.beauty.pixels[j]) * weight;
+                total += weight;
+            }
+            if total < 0.3 {
+                continue;
+            }
+            let mut old = sum / total;
+            // Keep the old colour within what this frame shows around the pixel, a little
+            // loosened: that lets noise average out and stops anything from trailing behind.
+            let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let c = rgb(current.pixels[at(x as i32 + dx, y as i32 + dy)]);
+                    low = low.min(c);
+                    high = high.max(c);
+                }
+            }
+            let slack = (high - low) * 0.25 + Vec3::splat(1e-4);
+            old = old.clamp(low - slack, high + slack);
+            let now = rgb(current.pixels[i]);
+            let c = now.lerp(old, blend.min(0.95) * total.min(1.0));
+            let p = &mut beauty.pixels[i];
+            *p = [c.x, c.y, c.z, p[3]];
+        }
+    }
 }
 
 #[cfg(test)]
@@ -223,5 +381,58 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(denoise_image(&beauty, &albedo, &normal, &depth, &off), beauty);
+    }
+
+    #[test]
+    fn the_frame_before_steadies_a_still_picture_and_follows_a_moving_one() {
+        let (w, h) = (32u32, 16u32);
+        let mut rng = Rng::new(3);
+        let picture = |shift: u32, rng: &mut Rng| Image {
+            width: w,
+            height: h,
+            pixels: (0..w * h)
+                .map(|i| {
+                    let x = (i % w + w - shift) % w;
+                    let v = if x < 16 { 0.2 } else { 0.8 } + rng.range(-0.05, 0.05);
+                    [v, v, v, 1.0]
+                })
+                .collect(),
+        };
+        let depth = vec![5.0f32; (w * h) as usize];
+        let spread = |image: &Image| {
+            let column: Vec<f32> = (0..h).map(|y| image.pixels[(y * w + 4) as usize][0]).collect();
+            let mean = column.iter().sum::<f32>() / h as f32;
+            column.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / h as f32
+        };
+        // Still: the noise of two frames averages.
+        let before = picture(0, &mut rng);
+        let mut now = picture(0, &mut rng);
+        let noisy = spread(&now);
+        let history = History {
+            beauty: before,
+            depth: depth.clone(),
+        };
+        reproject(&mut now, &depth, &vec![[0.0, 0.0]; depth.len()], &history, 1.0, 0.6);
+        assert!(spread(&now) < noisy * 0.75, "{} against {noisy}", spread(&now));
+        // Moving 3 pixels a frame: the edge is where this frame has it, not where it was.
+        let mut now = picture(3, &mut rng);
+        reproject(&mut now, &depth, &vec![[3.0, 0.0]; depth.len()], &history, 1.0, 0.6);
+        assert!(
+            now.pixels[17][0] < 0.3 && now.pixels[20][0] > 0.7,
+            "{:?}",
+            &now.pixels[16..21]
+        );
+        // Something that was hidden a frame ago takes nothing from then.
+        let mut now = picture(0, &mut rng);
+        let kept = now.clone();
+        reproject(
+            &mut now,
+            &vec![9.0; depth.len()],
+            &vec![[0.0, 0.0]; depth.len()],
+            &history,
+            1.0,
+            0.6,
+        );
+        assert_eq!(now, kept);
     }
 }

@@ -1,5 +1,7 @@
 //! `wurld`: cook, check and (soon) render WURLD graphs from the command line.
 
+mod commands;
+
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -135,6 +137,64 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Run a production: story, layout, assets, animation, fx, lighting, render, comp, edit, sound, deliver, QC.
+    Make {
+        /// A production folder, its production.json, or the id of one under library/productions.
+        production: PathBuf,
+        #[command(flatten)]
+        run: RunOptions,
+        /// Run this stage and what it needs, then stop.
+        #[arg(long)]
+        stage: Option<String>,
+        /// Work on one shot: render and comp it alone.
+        #[arg(long)]
+        shot: Option<String>,
+        /// Say what would run and for how long, from measured costs; make nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Run again even if nothing changed (with --stage, only that stage).
+        #[arg(long)]
+        force: bool,
+        /// Stages, and takes, that may run at the same time.
+        #[arg(long, default_value_t = 2)]
+        jobs: usize,
+    },
+    /// Show what a production's run has made, and what is stale or missing.
+    Status {
+        production: PathBuf,
+        #[command(flatten)]
+        run: RunOptions,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what the automated review found in a production's run, with fixes. Fails if there are errors.
+    Review {
+        production: PathBuf,
+        #[command(flatten)]
+        run: RunOptions,
+        /// Print the findings as JSON, for a program.
+        #[arg(long)]
+        json: bool,
+        /// Write the mechanical fixes into the production's override files.
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct RunOptions {
+    /// draft, preview or final.
+    #[arg(long, default_value = "draft")]
+    quality: String,
+    /// Where runs are kept. The default is renders/<production id> beside the library.
+    #[arg(short, long)]
+    out: Option<PathBuf>,
+}
+
+impl RunOptions {
+    fn quality(&self) -> Result<wurld_pipeline::QualityName, String> {
+        wurld_pipeline::QualityName::parse(&self.quality)
+    }
 }
 
 #[derive(clap::Args)]
@@ -463,6 +523,22 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 return Ok(ExitCode::FAILURE);
             }
         }
+        Command::Make {
+            production,
+            run,
+            stage,
+            shot,
+            dry_run,
+            force,
+            jobs,
+        } => return commands::make(&cli, production, run, stage, shot, *dry_run, *force, *jobs),
+        Command::Status { production, run, json } => return commands::status(&cli, production, run, *json),
+        Command::Review {
+            production,
+            run,
+            json,
+            apply,
+        } => return commands::review(&cli, production, run, *json, *apply),
     }
     Ok(ExitCode::SUCCESS)
 }
