@@ -2,7 +2,7 @@
 // SwiftShader, so it runs without a GPU) and checks that each quality gives a picture:
 // no error, not black, not blank.
 //
-//   node crates/wurld-web/test/viewport.mjs [--no-build] [place ...]
+//   node crates/wurld-web/test/viewport.mjs [--no-build] [--auto] [--verbose] [place ...]
 //
 // Screenshots land in test/out/viewport-<place>-<quality>.png.
 
@@ -63,8 +63,14 @@ const server = createServer((request, response) => {
   }
   response.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file))
 })
-await new Promise((done) => server.listen(0, '127.0.0.1', done))
+await new Promise((done) => server.listen(Number(process.env.PORT ?? 0), '127.0.0.1', done))
 const base = `http://127.0.0.1:${server.address().port}/`
+
+if (args.includes('--serve')) {
+  // Only serve, to open the page in a browser by hand.
+  console.log(`${base}viewport.html?place=pebble-flat`)
+  await new Promise(() => {})
+}
 
 let chromium
 try {
@@ -79,15 +85,23 @@ const browser = await chromium.launch({
 mkdirSync(out, { recursive: true })
 const failures = []
 for (const place of places.length ? places : ['pebble-flat']) {
-  for (const quality of ['smooth', 'auto', 'high']) {
+  for (const quality of args.includes('--auto') ? ['auto'] : ['smooth', 'auto', 'high']) {
     const page = await browser.newPage()
     const errors = []
     page.on('pageerror', (error) => errors.push(String(error)))
-    page.on('console', (message) => message.type() === 'error' && errors.push(message.text()))
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text())
+      else if (args.includes('--verbose')) console.log(`     ${message.text()}`)
+    })
     await page.goto(`${base}viewport.html?place=${place}&quality=${quality}&size=320x180&frames=4`)
     let result
     try {
-      await page.waitForFunction(() => window.result, null, { timeout: 280000 })
+      // A panic in the wasm leaves the page waiting: stop at the first error.
+      const failed = new Promise((_, reject) => {
+        page.on('pageerror', (error) => reject(error))
+        page.on('console', (message) => message.type() === 'error' && reject(new Error(message.text())))
+      })
+      await Promise.race([page.waitForFunction(() => window.result, null, { timeout: 280000 }), failed])
       result = await page.evaluate(() => window.result)
     } catch (error) {
       result = { error: String(error) }

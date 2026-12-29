@@ -95,12 +95,14 @@ fn layer_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, size: f32) -> vec3<f
     return sum;
 }
 
-// A thin clear shell, such as a cornea, shows only what it reflects.
+// How far the point moved on screen since the last frame, and the root of its depth for
+// where the depth buffer cannot be read (WebGL2).
 fn motion_of(in: VertexOut) -> vec4<f32> {
     let d = in.now.xy / in.now.z - in.before.xy / in.before.z;
-    return vec4<f32>(d * vec2<f32>(0.5, -0.5), 0.0, 1.0);
+    return vec4<f32>(d * vec2<f32>(0.5, -0.5), sqrt(max(in.clip.z, 0.0)), 1.0);
 }
 
+// A thin clear shell, such as a cornea, shows only what it reflects.
 fn shell(in: VertexOut, n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec4<f32> {
     let e = (material.params.w - 1.0) / (material.params.w + 1.0);
     let f0 = vec3<f32>(e * e);

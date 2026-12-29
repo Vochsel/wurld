@@ -23,11 +23,14 @@
       const [name, value] = pair.split(':')
       session.setOverride(name, value)
     }
+    console.log('loaded')
     const cooked = JSON.parse(session.cookOpen(0, 24, 0, ''))
     if (cooked.ok === false) throw new Error(JSON.stringify(cooked.error))
     const cameras = cooked.scene?.cameras ?? cooked.info?.cameras ?? []
     const named = cameras.find((c) => c.name === query.get('camera')) ?? cameras[0]
+    console.log('cooked')
     const viewport = await createViewport(canvas, width, height, query.get('webgl') !== '0')
+    console.log('viewport ' + viewport.backend())
     viewport.setQuality(query.get('quality') ?? 'auto')
     if (query.get('scale')) viewport.setRenderScale(Number(query.get('scale')))
     viewport.setWindFromPlace(session, 0)
@@ -35,7 +38,9 @@
     const started = performance.now()
     for (let i = 0; i < frames; i++) {
       viewport.render(session, JSON.stringify(named), 0)
-      await new Promise((next) => requestAnimationFrame(next))
+      console.log('frame ' + i)
+      // The drawing is read in the task that made it: a browser clears it once shown.
+      if (i + 1 < frames) await new Promise((next) => requestAnimationFrame(next))
     }
     const picture = document.createElement('canvas')
     picture.width = width

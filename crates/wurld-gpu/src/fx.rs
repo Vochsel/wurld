@@ -60,6 +60,8 @@ pub(crate) struct Layouts {
     pub one: wgpu::BindGroupLayout,
     /// Two colours.
     pub two: wgpu::BindGroupLayout,
+    /// Whether depth is read from the motion target (WebGL2).
+    pub packed: bool,
     /// The depth buffer.
     pub depth: wgpu::BindGroupLayout,
     /// A colour and the depth buffer.
@@ -69,14 +71,17 @@ pub(crate) struct Layouts {
 }
 
 impl Layouts {
-    pub fn new(device: &wgpu::Device) -> Self {
-        use Reads::{Colour, Depth};
+    /// `packed`: the scene's depth is read from the motion target, not the depth buffer.
+    pub fn new(device: &wgpu::Device, packed: bool) -> Self {
+        use Reads::Colour;
+        let depth = || if packed { Colour } else { Reads::Depth };
         Self {
+            packed,
             one: reads_layout(device, "one colour", &[Colour]),
             two: reads_layout(device, "two colours", &[Colour, Colour]),
-            depth: reads_layout(device, "depth", &[Depth]),
-            colour_depth: reads_layout(device, "colour and depth", &[Colour, Depth]),
-            three_depth: reads_layout(device, "three colours and depth", &[Colour, Colour, Colour, Depth]),
+            depth: reads_layout(device, "depth", &[depth()]),
+            colour_depth: reads_layout(device, "colour and depth", &[Colour, depth()]),
+            three_depth: reads_layout(device, "three colours and depth", &[Colour, Colour, Colour, depth()]),
         }
     }
 }
@@ -163,6 +168,7 @@ impl Targets {
         let fine = fine.then(|| {
             let half = (size.0.div_ceil(2), size.1.div_ceil(2));
             let motion = colour("motion", size, hdr_format);
+            let depth_read = if layouts.packed { &motion } else { &depth };
             let ao = colour("occlusion", size, wgpu::TextureFormat::R8Unorm);
             let cloud = colour("clouds", half, hdr_format);
             let shaft = colour("sunlit air", half, hdr_format);
@@ -187,15 +193,15 @@ impl Targets {
                 reads_group(
                     device,
                     &layouts.three_depth,
-                    &[&hdr_view, &history[from], &motion, &depth],
+                    &[&hdr_view, &history[from], &motion, depth_read],
                 )
             };
             let post = |source: &wgpu::TextureView| reads_group(device, &layouts.two, &[source, &glow[0].0]);
             Fine {
-                ao_group: reads_group(device, &layouts.depth, &[&depth]),
-                air_group: reads_group(device, &layouts.depth, &[&depth]),
-                composite_group: reads_group(device, &layouts.three_depth, &[&ao, &cloud, &shaft, &depth]),
-                water_group: reads_group(device, &layouts.colour_depth, &[&copy_view, &depth]),
+                ao_group: reads_group(device, &layouts.depth, &[depth_read]),
+                air_group: reads_group(device, &layouts.depth, &[depth_read]),
+                composite_group: reads_group(device, &layouts.three_depth, &[&ao, &cloud, &shaft, depth_read]),
+                water_group: reads_group(device, &layouts.colour_depth, &[&copy_view, depth_read]),
                 taa_groups: [taa(0), taa(1)],
                 history_read: [
                     reads_group(device, &layouts.one, &[&history[0]]),
@@ -206,8 +212,8 @@ impl Targets {
                     .map(|(view, _)| reads_group(device, &layouts.one, &[view]))
                     .collect(),
                 focus_groups: [
-                    reads_group(device, &layouts.colour_depth, &[&history[0], &depth]),
-                    reads_group(device, &layouts.colour_depth, &[&history[1], &depth]),
+                    reads_group(device, &layouts.colour_depth, &[&history[0], depth_read]),
+                    reads_group(device, &layouts.colour_depth, &[&history[1], depth_read]),
                 ],
                 post: [post(&history[0]), post(&history[1]), post(&focus)],
                 motion,

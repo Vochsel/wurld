@@ -257,6 +257,28 @@ fn is_srgb(format: wgpu::TextureFormat) -> bool {
     format.remove_srgb_suffix() != format
 }
 
+/// WebGL2 cannot load from a depth texture, so there the passes that read the scene's depth
+/// read it from the third channel of the motion target, where the meshes also write it (as
+/// a square root, which half floats hold evenly from near to far).
+fn packed_depth(source: &str) -> String {
+    let mut out = String::with_capacity(source.len() + 128);
+    let mut rest = source;
+    const LOAD: &str = "textureLoad(scene_depth, ";
+    while let Some(at) = rest.find(LOAD) {
+        let Some(end) = rest[at..].find(", 0)") else { break };
+        out.push_str(&rest[..at]);
+        out.push_str("packed_depth(");
+        out.push_str(&rest[at..at + end + 4]);
+        out.push(')');
+        rest = &rest[at + end + 4..];
+    }
+    out.push_str(rest);
+    out.replace(
+        "var scene_depth: texture_depth_2d;",
+        "var scene_depth: texture_2d<f32>;",
+    ) + "\nfn packed_depth(v: vec4<f32>) -> f32 {\n    return v.z * v.z;\n}\n"
+}
+
 fn shader(device: &wgpu::Device, label: &str, parts: &[&str]) -> wgpu::ShaderModule {
     let source = parts.concat();
     #[cfg(not(target_arch = "wasm32"))]
@@ -652,7 +674,7 @@ impl Inner {
                     settings.msaa >= 4 && can_multisample,
                 )],
             }),
-            fx: fx::Layouts::new(&device),
+            fx: fx::Layouts::new(&device, !depth_readable),
             clouds: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("cloud field"),
                 entries: &[0, 1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
@@ -1110,15 +1132,13 @@ impl Inner {
                 blend: spec.blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })];
-            if let (Some(writes), true) = (spec.motion, fine) {
+            if let (Some(_), true) = (spec.motion, fine) {
                 targets.push(Some(wgpu::ColorTargetState {
                     format: hdr_format,
                     blend: None,
-                    write_mask: if writes {
-                        wgpu::ColorWrites::ALL
-                    } else {
-                        wgpu::ColorWrites::empty()
-                    },
+                    // WebGL2 has one blend and one mask for all targets, so those that have
+                    // no motion of their own write nought there themselves.
+                    write_mask: wgpu::ColorWrites::ALL,
                 }));
             }
             let buffers: Vec<_> = spec.buffers.iter().cloned().map(Some).collect();
@@ -1230,6 +1250,9 @@ impl Inner {
         let reads_depth = depth_readable && !fine;
         if fine {
             water_source = water_source.replace("//FINE ", "");
+            if !depth_readable {
+                water_source = packed_depth(&water_source);
+            }
         } else if reads_depth {
             water_source = water_source
                 .replace("//DEPTH ", "")
@@ -1340,6 +1363,8 @@ impl Inner {
 
         // Passes that work on pictures: one triangle, the frame, and what they read.
         let screen = |label: &str, source: &str, entry: &str, reads: &wgpu::BindGroupLayout, format, blend| {
+            let packed = packed_depth(source);
+            let source = if depth_readable { source } else { packed.as_str() };
             let module = shader(device, label, &[NOISE, FRAME, SCREEN, source]);
             build(Spec {
                 label,
@@ -1401,11 +1426,11 @@ impl Inner {
         );
         // The air is drawn to two targets at once: clouds and sunlit mist.
         let air = {
-            let module = shader(
-                device,
-                "air",
-                &[NOISE, FRAME, SHADOW_LOOKUP, SCREEN, include_str!("shaders/air.wgsl")],
-            );
+            let mut source = include_str!("shaders/air.wgsl").to_owned();
+            if !depth_readable {
+                source = packed_depth(&source);
+            }
+            let module = shader(device, "air", &[NOISE, FRAME, SHADOW_LOOKUP, SCREEN, &source]);
             let target = Some(wgpu::ColorTargetState {
                 format: hdr_format,
                 blend: None,

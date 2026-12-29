@@ -18,8 +18,14 @@ fn cloud_noise(p: vec2<f32>, seed: u32) -> f32 {
     return noise_sample(q, 1u, seed, 1.0, 5u, 2.1, 0.52, false);
 }
 
+// The second target is the motion of what is drawn; nought in alpha is "the camera's only".
+struct SkyLit {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec4<f32>,
+}
+
 @fragment
-fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
+fn fs_main(in: SkyOut) -> SkyLit {
     let far = frame.inv_view_proj * vec4<f32>(in.ndc, 0.5, 1.0);
     let dir = normalize(far.xyz / far.w - frame.camera.xyz);
     var color = sky_radiance(dir);
@@ -56,5 +62,5 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
 
     // Fog between the camera and the far distance.
     color = mix(color, frame.fog_color.rgb, fog_amount(frame.camera.xyz + dir * 30000.0));
-    return vec4<f32>(color, 1.0);
+    return SkyLit(vec4<f32>(color, 1.0), vec4<f32>(0.0));
 }
