@@ -4,15 +4,14 @@ import * as THREE from 'three'
 import { vehicles } from './vehicles.js'
 import { cars } from '../life/cars.js'
 import { dice, groundOf } from '../geo.js'
+import { LAID } from '../town.js'
 
 export function paving(ctx, m, half) {
   const scale = ctx.canvas.width / (2 * half)
   ctx.save()
   ctx.setTransform(scale, 0, 0, -scale, ctx.canvas.width / 2, ctx.canvas.height / 2)
   ctx.lineCap = 'round'
-  const city = m.id.startsWith('7cced6bf') || m.id.startsWith('5fa9d5e8')
   const dry = m.id.startsWith('a28e3a49')
-  const random = dice(1848)
   const stroke = (a, b, d, w, col) => {
     ctx.beginPath()
     ctx.strokeStyle = col
@@ -34,7 +33,6 @@ export function paving(ctx, m, half) {
       // The arms of the Byron Bay roundabout overlap as they merge.
       // Their markings belong to the intersection, not to either arm.
       if (m.id.startsWith('55182e4b') && Math.max(Math.hypot(x - 6.46, y + 32.96), Math.hypot(a - 6.46, b + 32.96)) < 32) continue
-      const paint = random()
       if (Math.max(Math.abs(x), Math.abs(y)) > half + L + 10) continue
       ctx.save()
       ctx.translate(x, y)
@@ -42,26 +40,15 @@ export function paving(ctx, m, half) {
       for (const side of [-1, 1]) {
         const lane = side * (w < 5 ? 0.94 : w * 0.23),
           edge = side * (width * 0.5 - 0.31)
-        // Faded lines between the traffic and the kerb, drainage strip and tyre marks.
+        // The drainage strip, the edge of the kerb and tyre marks. Road paint comes from world/street.js.
         stroke(0.07, L - 0.07, edge, 0.46, '#2f26261e')
         stroke(0.07, L - 0.07, edge + side * 0.168, 0.125, '#dcd4bc61')
-        const d = Math.min(L * 0.36, 4.3)
-        if (w > 6 && L > 9.5) stroke(d, L - d, edge - side * 0.3, 0.112, '#efead6ae')
         for (const u of [-0.62, 0.62]) stroke(0.08, L - 0.08, lane + u, 0.43, '#362a2115')
-        if (w > 9 && L > 15) {
-          ctx.setLineDash([2.3, 2.37])
-          stroke(d, L - d, lane * 1.35, 0.115, '#eee7dca6')
-          ctx.setLineDash([])
-        }
-      }
-      if (city && L > 37 && w > 9 && paint > 0.38) {
-        const q = width / 2 - 0.81
-        ctx.fillStyle = '#f3eee6a4'
-        for (let j = -q; j < q; j += 0.83) ctx.fillRect(5.45, j, 3.2, 0.448)
-        stroke(9.85, 10.06, width * 0.236, 0.24, '#e2dbbf96')
       }
       if (L > 13)
         for (let j = 1; j < L; j += 2.08) {
+          // the footpaths by the venue have their own joints
+          if (Math.hypot(x + ((a - x) * j) / L - m.centre[0], y + ((b - y) * j) / L - m.centre[1]) < 62) continue
           ctx.fillStyle = dry ? '#76583e22' : '#7c6b582b'
           for (const sign of [-1, 1]) ctx.fillRect(j, sign * (width / 2 + 0.22), 0.049, sign * 2.12)
         }
@@ -156,15 +143,14 @@ export function streetLights({ group, wash, posts, night, focus, keep }) {
       return lamp*(.581+.395*r+.244*n);
     }`
   wash.vertexShader = /* glsl */ `
+    attribute vec2 spot,root;
     varying vec2 location;
     varying vec3 lamp;
     ${colour}
     void main() {
-      vec3 local=position;
-      local.xz=position.xz*vec2(1.53,1.156);
-      location=local.xz;
-      lamp=source(floor(instanceMatrix[3].xz/76.),instanceMatrix[3].xz);
-      gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(local,1.);
+      location=spot;
+      lamp=source(floor(root/76.),root);
+      ${LAID}
     }`
   wash.fragmentShader = /* glsl */ `
     varying vec2 location;
@@ -185,16 +171,16 @@ export function streetLights({ group, wash, posts, night, focus, keep }) {
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      uniforms: { night, focus },
+      uniforms: { night, focus, open: focus.open || { value: 0 } },
       vertexShader: /* glsl */ `
       varying vec2 local;
       varying vec3 lamp;
-      uniform float night,focus;
+      uniform float night,focus,open;
       ${colour}
       void main() {
         vec4 centre=modelViewMatrix*instanceMatrix*vec4(0.,6.079,1.54,1.);
         float z=max(.01,-centre.z);
-        float gone=(1.-smoothstep(.5,.62,z/focus))*(1.-smoothstep(.36,.46,abs(centre.x)/z));
+        float gone=(1.-smoothstep(.5+.38*open,.62+.42*open,z/focus))*(1.-smoothstep(.36+.2*open,.46+.2*open,abs(centre.x)/z));
         local=position.xy;
         lamp=source(floor(instanceMatrix[3].xz/76.),instanceMatrix[3].xz)*night*(1.-gone);
         centre.xy+=local*(1.3+min(z*.0021,1.1));
@@ -217,3 +203,5 @@ export function streetLights({ group, wash, posts, night, focus, keep }) {
   group.add(glow)
   return glow
 }
+// how far each pool of light reaches from its middle: along the kerb, and across the road
+streetLights.reach = [11.48, 8.67]

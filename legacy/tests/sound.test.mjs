@@ -3,11 +3,33 @@ import assert from 'node:assert/strict'
 import { PerspectiveCamera, Vector3 } from 'three'
 import { soundField, sheltered, streamSound, locate, listenAlong } from '../src/engine/listener.js'
 import { weatherAt } from '../src/engine/conditions.js'
-import { loop } from '../src/viewer/listen.js'
+import { driveSwish, loop } from '../src/viewer/listen.js'
+import drive from '../sound/drive.json' with { type: 'json' }
 import { landscape } from '../src/engine/survey.js'
 import { footstepPhase, leftMidstance } from '../src/kit/life/stride.js'
 
 const camera = (x, y, z) => ({ position: { x, y, z }, matrixWorld: { elements: [1, 0, 0] } })
+
+test('the driver swish peaks just before the crack at both browser sample rates', () => {
+  assert(drive.swish + drive.duration < drive.contact - drive.lead)
+  for (const hz of [44100, 48000]) {
+    const channels = [1, -1].map((sign) => {
+      const samples = new Float32Array(hz * 3)
+      samples[Math.round(1.61 * hz)] = 0.1 * sign
+      samples[Math.round(drive.contact * hz)] = 0.7 * sign
+      return samples
+    })
+    driveSwish({ sampleRate: hz, numberOfChannels: 2, getChannelData: (i) => channels[i] })
+    for (const [i, channel] of channels.entries()) {
+      const strike = Math.round(drive.contact * hz)
+      const peak = channel.findIndex((x) => Math.abs(x) > 0.2)
+      assert(Math.abs((strike - peak) / hz - 0.051) < 2 / hz)
+      assert.equal(Math.sign(channel[peak]), i ? -1 : 1)
+      assert.equal(channel[strike], Math.fround(i ? -0.7 : 0.7))
+    }
+  }
+})
+
 const creek = {
   l: [
     [-4, -4],

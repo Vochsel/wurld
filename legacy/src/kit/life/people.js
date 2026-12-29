@@ -743,9 +743,46 @@ const tray = film => tinted(film ? [
 ] : [[new THREE.CylinderGeometry(.19,.18,.018,24), '#2e2a27']])
 
 // Soft shadows under everything that moves, so the big shadow picture doesn't have to be redrawn every frame. long: stretched away from the sun.
-export function shades(scene, keep, max = 760) {
+// lit: a venue's street. The light from car lamps is laid on the ground the same way, and both multiply what's already there, so road paint, gravel and lamplight show through and a shadow never brightens a dark street.
+// Without it they're a plain dark colour laid over the ground, which the outdoor engine's tone and exposure are tuned to; that one has no lamps to draw.
+// shape: -1 box, 0 round, 2 to 2.3 the four lengths of a headlamp beam, 3 ripple, 4 tail lamps. rise: how much higher the far end is than the near one.
+export const BEAM = [0, 4, 9, 15, 24]
+export function shades(scene, keep, max = 1200, lit = false) {
   const g = keep(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), kind = new THREE.InstancedBufferAttribute(new Float32Array(max * 2), 2); kind.setUsage(THREE.DynamicDrawUsage); g.setAttribute('kind', kind)
-  const mt = keep(new THREE.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, vertexShader: 'attribute vec2 kind; varying vec2 vK; varying vec2 vU; void main(){ vK = kind; vU = uv * 2. - 1.; gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(position, 1.); }', fragmentShader: 'varying vec2 vK; varying vec2 vU; void main(){ float round = 1. - smoothstep(.25, 1., length(vU)); vec2 q = 1. - smoothstep(vec2(.62), vec2(1.), abs(vU)); if (vK.y > 2.5) { float r = length(vU), w = smoothstep(.7, .86, r) * (1. - smoothstep(.9, 1., r)) + .45 * smoothstep(.36, .5, r) * (1. - smoothstep(.54, .64, r)); gl_FragColor = vec4(vec3(.93, .99, 1.), vK.x * w); return; } vec3 c = vK.y > .5 ? vec3(1., .86, .6) : vec3(.005, .006, .008); float beam = (1. - smoothstep(-.9, 1., vU.y * -1.)) * (1. - smoothstep(.25 + .5 * (.5 - vU.y * .5), .5 + .5 * (.5 - vU.y * .5), abs(vU.x))); gl_FragColor = vec4(c, vK.x * (vK.y > 1.5 ? beam : vK.y < -.5 ? q.x * q.y : round)); }' }))
+  const mt = keep(new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+    // ground * (1 + rgb - a): a shadow has a, a light has only rgb
+    ...(lit && { blending: THREE.CustomBlending, blendSrc: THREE.DstColorFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor }),
+    vertexShader: 'attribute vec2 kind; varying vec2 vK; varying vec2 vU; void main(){ vK = kind; vU = uv * 2. - 1.; gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(position, 1.); }',
+    fragmentShader: /* glsl */ `varying vec2 vK; varying vec2 vU;
+      float bell(float x) { return exp(-x*x); }
+      void main() {
+        float r = length(vU), s = vK.y;
+        if (s > 3.5) { gl_FragColor = vec4(vec3(1.5,.07,.03)*vK.x*bell(vU.x*1.7)*smoothstep(1.,.2,-vU.y)*smoothstep(1.,.7,vU.y),0.); return; }
+        if (s > 2.5) { float w = smoothstep(.7,.86,r)*(1.-smoothstep(.9,1.,r))+.45*smoothstep(.36,.5,r)*(1.-smoothstep(.54,.64,r)); gl_FragColor = vec4(vec3(.93,.99,1.)*vK.x*w*3.2,0.); return; }
+        if (s > 1.5) {
+          // d metres ahead of the lamps, x to the side: two lobes that spread and run together, brightest a few metres out
+          float i = floor((s-2.)*10.+.5), n = i < .5 ? 0. : i < 1.5 ? ${BEAM[1]}. : i < 2.5 ? ${BEAM[2]}. : ${BEAM[3]}., f = i < .5 ? ${BEAM[1]}. : i < 1.5 ? ${BEAM[2]}. : i < 2.5 ? ${BEAM[3]}. : ${BEAM[4]}.;
+          float d = mix(n,f,.5-.5*vU.y), x = vU.x*5.5, w = .46+.19*d;
+          float light = (bell((x-.66)/w)+bell((x+.66)/w))*smoothstep(.35,3.7,d)*exp(-max(0.,d-3.7)/6.4)*(1.-smoothstep(16.,24.,d))*(1.-smoothstep(4.1,5.4,abs(x)));
+          gl_FragColor = vec4(vec3(1.,.91,.74)*vK.x*light,0.); return;
+        }
+        vec2 q = 1.-smoothstep(vec2(.62),vec2(1.),abs(vU)); float a = vK.x*(s < -.5 ? q.x*q.y : 1.-smoothstep(.25,1.,r));
+        gl_FragColor = vec4(${lit ? 'vec3(.27,.285,.32)*a' : 'vec3(.005,.006,.008)'},a);
+      }` }))
   const mesh = new THREE.InstancedMesh(g, mt, max); mesh.frustumCulled = false; mesh.count = 0; mesh.renderOrder = 1; mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(mesh); let n = 0, see = null
-  return { begin(view) { n = 0; see = view }, draw(x, y, z, w, l, a, dark, shape = 0) { if (n >= max || dark < 0.01 || (see && !see(x, y, z, (w + l) * 0.71))) return; M.compose(P.set(x, y, z), Q.setFromEuler(E.set(0, a, 0)), S.set(w, 1, l)); mesh.setMatrixAt(n, M); kind.setXY(n, dark, shape); n++ }, end() { mesh.count = n; mesh.visible = n > 0; send(n, mesh.instanceMatrix, kind) } }
+  return {
+    begin(view) { n = 0; see = view },
+    // angle: a turn about the upright, or a whole rotation for a shadow lying on a slope
+    draw(x, y, z, w, l, angle, dark, shape = 0, rise = 0) {
+      if (n >= max || dark < 0.01 || (see && !see(x, y, z, (w + l) * 0.71))) return
+      const rotation = angle?.isQuaternion ? angle : Q.setFromEuler(E.set(0, angle, 0))
+      M.compose(P.set(x, y, z), rotation, S.set(w, 1, l))
+      if (rise) M.elements[9] = rise
+      mesh.setMatrixAt(n, M)
+      kind.setXY(n, dark, shape)
+      n++
+    },
+    end() { mesh.count = n; mesh.visible = n > 0; send(n, mesh.instanceMatrix, kind) },
+  }
 }

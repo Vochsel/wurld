@@ -6,6 +6,9 @@ import { stabilise } from '../../src/engine/film.js'
 import { above, point } from '../../src/engine/track.js'
 import { clamp, lerp, soft } from '../../src/engine/shared.js'
 
+// Distance from the eighth pin to the featured player's ball, in metres.
+export const pitchDistance = 24
+
 const lens = (p) => p.aim.clone().sub(p.eye)
 const sample = (take, t) => take.frame(t, take.seconds * t)
 
@@ -53,24 +56,24 @@ function arrive(air, portrait, fraction, lift, ease = 0) {
   }
 }
 
-// Integrate a smooth rate change on either side of impact. The clock
-// passes through zero exactly, so the club, the ball, the camera and
-// the transient in the soundtrack all agree to a fraction of a frame.
-export function driveTime(seconds) {
-  const change = (t, duration) => {
-    const u = clamp(t / duration)
-    return duration * u * u * u * (1 - 0.5 * u) + Math.max(0, t - duration)
-  }
-  const contact = 0.222
-  const signed = seconds < 0 ? -1 : 1
-  const travel = seconds < 0 ? 1 : 0.541
-  return (
-    contact * seconds + signed * (travel - contact) * change(Math.abs(seconds), seconds < 0 ? 0.429 : 1.891)
-  )
+// Integral of a smoothstep from zero to full speed.
+function ramp(t, duration) {
+  const u = clamp(t / duration)
+  return duration * u * u * u * (1 - 0.5 * u) + Math.max(0, t - duration)
 }
 
-// Register both turf contacts on the same clock as the ball. The
-// edited drive plays at a variable speed through impact.
+// Start at the club's real-time clock. Ease into a slower tracking shot
+// once the ball has separated from the face. The camera stays on its
+// own rail through the burst of speed off the tee.
+function cruise(t) {
+  return 0.32 * t + 0.221 * ramp(t, 3.105)
+}
+
+export function driveTime(t) {
+  return t < 0 ? t : cruise(t) + 0.68 * (t - ramp(t, 0.122))
+}
+
+// Register both turf contacts on the same clock as the ball.
 function contacts(hole, chip, elapsed = (t) => t) {
   const { duration, interval } = ballFlight(0, shotDistance(hole, chip), !!chip)
   return [duration, duration + interval].map((time) => {
@@ -91,7 +94,8 @@ function followDrive(W, drive, flight) {
   const [dx, dz] = hole.dir
   const [bx, bz] = hole.markers ?? [tx + 1.2 * dx, tz + 1.2 * dz]
   const course = { ...hole, long: hole.long ?? Math.hypot(hole.pin[0] - tx, hole.pin[1] - tz) }
-  const ball = (t) => trajectory(driveTime(t), course, 0, false, bx, bz, dx, dz, W.floor)
+  const position = (time) => trajectory(time, course, 0, false, bx, bz, dx, dz, W.floor)
+  const ball = (t) => position(driveTime(t))
   const strike = IMPACT - drive.clock
   const split = drive.seconds - strike
   flight.turf = contacts(course, 0, driveTime).map((t) => t - split)
@@ -103,16 +107,20 @@ function followDrive(W, drive, flight) {
   // lag turns forward momentum past the tee into a tracking move. Keep
   // hopping and turf undulations out of the camera's own suspension.
   const raw = (t) => {
-    const b = ball(t)
+    const b = position(lerp(cruise(t), driveTime(t), soft(0.34, 1.9, t)))
     const air = soft(0.1, 4.8, t),
       approach = soft(6.7, 10.51, t),
       roll = soft(10.2, 15.74, t)
     const past = Math.max(0, t)
-    const gap = 3.82 + 2.87 * (1 - Math.exp(-1.78 * past)) + 1.21 * air - 2.16 * approach - 1.41 * roll
+    const gap = 4.66 + 2.79 * (1 - Math.exp(-3.36 * past)) + 0.45 * air - 2.16 * approach - 1.41 * roll
     const travel = b.run - gap + 4.5 * Math.min(0, t)
-    const lateral = -0.62 - 0.621 * soft(-0.9, 1.91, t) + 3.03 * air - 3.89 * approach + 0.83 * roll
-    const high = t < 0 ? tee.y - 0.304 * t : b.y
-    const y = high + 1.09 - 0.73 * soft(-0.16, 0.91, t) + 3.86 * air - 0.96 * approach - 1.88 * roll
+    const lateral = -0.51 - 0.731 * soft(-0.74, 1.91, t) + 3.03 * air - 3.89 * approach + 0.83 * roll
+    // Clear the terrace rail before lowering the lens to the swing.
+    const high =
+      t < 0
+        ? tee.y - 0.51 * t + 0.36 * (1 - soft(-0.48, 0, t))
+        : b.y - 0.366 * (1 - Math.exp(-8.4 * past)) * (1 - soft(0.12, 1.1, t))
+    const y = high + 0.76 - 0.4 * soft(0.17, 0.97, t) + 3.86 * air - 0.96 * approach - 1.88 * roll
     const eye = point(bx + dx * travel + dz * lateral, y, bz + dz * travel - dx * lateral)
     const player = 1 - soft(-0.39, 0.62, t)
     const pin = soft(9.72, 14.4, t)
@@ -178,7 +186,7 @@ export function driveReplay(W) {
   return {
     duration,
     label: 'Follow ball',
-    action: { take: 'drive', clock: drive.clock, elapsed: driveTime },
+    action: { take: 'drive', clock: drive.clock, flight: driveTime },
     frame(u) {
       if (!drive.frame) followDrive(W, drive, flight)
       const seconds = clamp(u) * duration
@@ -345,16 +353,16 @@ export function direct(W, edit) {
     )
       continue
     followDrive(W, drive, flight)
-    drive.action = { take: 'drive', zero: drive.simTime - drive.clock, elapsed: driveTime }
+    drive.action = { take: 'drive', zero: drive.simTime - drive.clock, flight: driveTime }
   }
   for (const [i, take] of edit.entries()) {
     const next = edit[i + 1]
     if (!next || take.hour !== next.hour || take.weather !== next.weather) continue
     if (take.key === 'descent' && next.key === 'drive') {
       take.simTime = 21 + next.clock - take.seconds
-      arrive(take, next, 0.52, 0.65, next.action?.elapsed ? 0.07 : 0.55)
+      arrive(take, next, 0.52, 0.65, next.action?.flight ? 0.07 : 0.55)
       join(take, next)
-      take.action = { take: 'drive', zero: next.simTime - next.clock, elapsed: next.action?.elapsed }
+      take.action = { take: 'drive', zero: next.simTime - next.clock, flight: next.action?.flight }
     }
     if (take.key === 'drive' && next.key === 'first') {
       join(take, next)

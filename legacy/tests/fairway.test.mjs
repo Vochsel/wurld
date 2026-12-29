@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { Scene, Vector3, Quaternion } from 'three'
+import { Scene, Vector3, Quaternion, PerspectiveCamera, Vector4 } from 'three'
+import { golfers } from '../src/engine/golf.js'
 import { people, ACT, outfit } from '../src/kit/life/people.js'
 import { dice } from '../src/engine/shared.js'
 import { fairwayWalk, walkingCart } from '../src/engine/players/company.js'
@@ -50,6 +51,64 @@ test('the putt rolls around the lip, clears the liner and reaches the base on th
   assert.ok(Math.abs(at(puttDuration).y - (radius - 0.118)) < 1e-8)
   assert.ok(at(puttDuration + 0.05).y > at(puttDuration).y)
   assert.equal(at(puttDuration + 0.15).y, at(puttDuration).y)
+})
+
+test('a group practising on the ninth tee sends no ball or impact sound into the occupied green', () => {
+  // Keep the people behind the camera. The simulation still updates all
+  // shots, sound cues and ball instances without loading skin textures.
+  const hole = (n, x) => ({
+    n,
+    par: 3,
+    tee: [x, 60],
+    markers: [x, 60],
+    dir: [0, 1],
+    pin: [x, 180],
+    long: 120,
+  })
+  const events = []
+  const W = {
+    scene: new Scene(),
+    cam: new PerspectiveCamera(),
+    settings: {},
+    tick: [],
+    plan: { holes: [hole(1, 0), hole(9, 50)] },
+    sound: {
+      stroke(kind, t, dt, x) {
+        if (t >= 0 && t < dt) events.push([kind, x])
+      },
+    },
+    ground: {
+      height: () => 0,
+      dist: { green: () => -1 },
+      uniforms: {
+        uBallContact: { value: new Vector4() },
+        uTeeContact: { value: new Vector4() },
+        uTeeAxis: { value: new Vector3() },
+      },
+    },
+  }
+  golfers(W, [
+    { hole: 1, do: 'swing', n: 1, take: 'drive' },
+    { hole: 9, do: 'swing', n: 1 },
+    { hole: 9, do: 'putt', n: 1, take: 'putt', bearing: 1.539 },
+  ])
+  const balls = W.scene.children.find((o) => o.geometry?.attributes.clearance)
+  for (let i = 0; i <= 320; i++) {
+    W.time = i / 30
+    W.tick.forEach((update) => update(1 / 30))
+    assert(balls.count <= 2)
+    if (W.time < 5.3) assert.equal(balls.count, 2)
+    if (W.time > 6) {
+      assert.equal(balls.count, 1)
+      assert.equal(balls.instanceMatrix.array[12], 0, 'only the ball on one remains')
+    }
+  }
+  assert.deepEqual(
+    events.map(([kind]) => kind),
+    ['drive', 'putt', 'cup'],
+  )
+  assert.equal(events[0][1], 0)
+  assert.equal(events[2][1], 50)
 })
 
 test('walking golfers keep their grip and stay planted on uphill, downhill and level ground', async (t) => {

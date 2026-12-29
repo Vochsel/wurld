@@ -6,6 +6,7 @@ import { curved } from '../../kit/film/handling.js'
 import { clamp, lerp, soft } from '../shared.js'
 import { strideAt, stepBy } from '../../kit/life/people.js'
 import { followStride } from './round.js'
+import { restClub } from './clubs.js'
 
 const vec = (...a) => new Vector3(...a)
 const rotation = (x, y) =>
@@ -72,7 +73,7 @@ export function watching(p, t, azimuth, elevation, putt, floor) {
       // Ground the club on its sole. Transfer weight between the feet
       // while the head of the club stays on one patch of grass.
       const end = vec(hip ? -0.413 : -0.31, 0, hip ? 0.296 : 0.366)
-      end.y = floor(end.x, end.z) + (putt ? 0.023 : 0.054)
+      const lie = restClub(end, floor, putt)
       const dir = vec(-0.097 - 0.069 * balance, -1, 0.138 + 0.026 * breathe).normalize()
       const reach = vec(-0.065, -0.641, 0.765).normalize()
       const length = putt ? 0.91 : 0.977
@@ -90,7 +91,7 @@ export function watching(p, t, azimuth, elevation, putt, floor) {
       }
       hand(25, wrist.x, wrist.y, wrist.z, 1, fingers, [-0.24, -0.16, -0.78])
       pose.handles = [null, frame]
-      pose.club = { hands, dir, length }
+      pose.club = { hands, dir, length, lie }
     },
   }
   return pose

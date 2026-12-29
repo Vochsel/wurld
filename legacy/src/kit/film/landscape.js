@@ -10,9 +10,9 @@ import { mountains } from './relief.js'
 import { thinGroves } from '../world/planting.js'
 
 const palette = {
-  dry: { land: '#a98262', yard: '#bd9a75', wash: '#b19676', path: '#b9946f', road: '#7e7976', kerb: '#b7a38c', lake: '#586f67' },
-  garden: { land: '#728152', yard: '#aaa486', road: '#706f6a', kerb: '#bcb5a6' },
-  city: { land: '#817f75', yard: '#a29b90', road: '#66645f', kerb: '#bcb4a6' },
+  dry: { land: '#a98262', yard: '#bd9a75', wash: '#b19676', path: '#b9946f', road: '#6c6a66', kerb: '#b7a38c', lake: '#586f67' },
+  garden: { land: '#728152', yard: '#aaa486', road: '#585856', kerb: '#b1ada3' },
+  city: { land: '#817f75', yard: '#a29b90', road: '#535352', kerb: '#b0aca3' },
 }
 
 function path(c, ring) {
@@ -50,6 +50,8 @@ function survey(m, fit, suit, parking) {
   for (const b of m.buildings) poly([pairs(b.slice(3))], 0.54)
   if (fit) poly([fit.ring], 0.4)
   for (const p of suit?.parts || []) poly([p.ring, ...p.holes], 0.48)
+  // a venue's own grounds are laid out by hand
+  for (const q of suit?.clear || []) poly([q], 0.3)
   parking?.(c, true)
   const occupied = read()
   for (const q of [...m.area.pitch, ...m.area.plaza, ...m.area.sand]) poly(q.map(pairs), 1.1)
@@ -166,7 +168,7 @@ function populate(m, site, fit, suit, scene, keep, green, parking, batches) {
     : tropical
       ? ['fig', 'palm', 'coconut', 'paperbark', 'broad', 'bangalow', 'fig']
       : ['gum', 'fig', 'plane', 'broad']
-  const plants = green.filter((p) => !occupied(p.x, -p.z))
+  const plants = green.filter((p) => p.own || !occupied(p.x, -p.z))
   const byron = m.id.startsWith('55182e4b')
   const florida = m.id.startsWith('574f3d08')
   const put = (k, x, y, r, h = 1) => {
@@ -178,7 +180,7 @@ function populate(m, site, fit, suit, scene, keep, green, parking, batches) {
     const k = choose(species),
       a = Math.hypot(x - ox, y - oy)
     const r = dry ? (k === 'mesquite' ? 1.78 : 0.55) : city ? 1.89 : byron ? 2.41 : 2.78
-    put(k, x, y, r * (0.74 + random() * 0.76) * tall, 0.76 + random() * 0.47)
+    put(k, x, y, r * (0.74 + random() * 0.76) * tall * (suit?.grow || 1), 0.76 + random() * 0.47)
     if (a > 223 || city) return
     const n = 1 + Math.floor(random() * (dry ? 6 : 3))
     for (let j = 0; j < n; j++) {
@@ -290,7 +292,7 @@ function populate(m, site, fit, suit, scene, keep, green, parking, batches) {
   if (!batches) return plants
   const angles = Array.from({length:12}, (_,i) => [Math.sin(i*Math.PI/6), Math.cos(i*Math.PI/6)])
   const clear=plants.filter(t => {
-    if (t.r < .84) return true
+    if (t.r < .84 || t.own) return true  // own: placed from a photo
     const palm = /^(palm|coconut|bangalow|date)$/.test(t.k)
     const overlap = s => angles.some(([dx,dy]) => occupied(t.x+dx*s,-t.z+dy*s))
     const reach = t.r*(palm ? .67 : .74)

@@ -3,6 +3,7 @@ import { grain } from './world/grain.js'
 // Three parts: changes to how all surfaces are shaded (paint and flock, soft shadows), the light they reflect, and the finish laid over the picture.
 import * as THREE from 'three'
 import { display } from './world/display.js'
+import { OPEN, OPENLY, OPENNESS } from './world/openness.js'
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js'
 
 const K = THREE.ShaderChunk, C = (h) => new THREE.Color(h)
@@ -51,6 +52,12 @@ K.lights_physical_fragment = `
 #endif
 ` + K.lights_physical_fragment
 K.common += grain
+
+// Light from all round is held back wherever something hides the sky (world/openness.js). Every lit material shares one set of numbers for it, whatever else it adds to its shader.
+K.lights_physical_pars_fragment += OPENNESS
+K.lights_fragment_end = OPENLY + K.lights_fragment_end
+{ const kind = THREE.MeshStandardMaterial.prototype, set = new WeakMap(), whole = (f) => Object.assign(function (sh, rd) { f.call(this, sh, rd); Object.assign(sh.uniforms, OPEN) }, { toString: () => String(f) }), plain = whole(function () {})
+  Object.defineProperty(kind, 'onBeforeCompile', { configurable: true, get() { return set.get(this) || plain }, set(f) { set.set(this, whole(f)) } }) }
 
 // What everything reflects and is filled by: the sky as it is now, a warm glow round the sun, the ground's own colour from below and, as over a real model, one big soft light overhead.
 export function studio(rd, scene, cinema = false) {

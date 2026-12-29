@@ -3,6 +3,7 @@
 // how high the hills' shadow reaches, which also cuts the light shafts in mist.
 import * as THREE from 'three'
 import { grain } from '../kit/world/grain.js'
+import { clamp, lerp, soft } from './curves.js'
 
 const blank = new THREE.DataTexture(new Float32Array([-1e4]), 1, 1, THREE.RedFormat, THREE.FloatType)
 blank.needsUpdate = true
@@ -288,12 +289,7 @@ export const dice = (s) => () => {
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296
 }
-export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)),
-  lerp = (a, b, k) => a + (b - a) * k,
-  soft = (a, b, x) => {
-    const t = clamp((x - a) / (b - a))
-    return t * t * (3 - 2 * t)
-  }
+export { clamp, lerp, soft }
 const hash = (x, y) => {
   let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0
   h = Math.imul(h ^ (h >>> 13), 1274126177)

@@ -4,7 +4,7 @@ import * as THREE from 'three'
 import { KIND, cars } from './cars.js'
 import { along, beside, curve, network, rounded } from './roads.js'
 import { busy } from './hours.js'
-import { pickFrom } from './people.js'
+import { BEAM, pickFrom } from './people.js'
 
 const REACH = 420, EASY = 2.2, LOCK = 0.62, unit = (x, y) => { const l = Math.hypot(x, y) || 1; return [x / l, y / l] }, turnTo = (a, b) => Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1])
 // the way a line is heading, without the little jumps between its points
@@ -74,6 +74,12 @@ export function traffic(scene, keep, night, { roads, oneway, place, rnd, clear, 
     const p = along(b.leg, end), t = heading(b.leg, end), back = b.own && !b.out; b.car = null; on.push(c); c.blink = back ? 0 : -side
     move(c, [p[0], p[1]], back ? [-t[0], -t[1]] : t, back, () => { c.hold = back ? 0.7 : 0; c.blink = 0; join(c, b.leg, end + c.base) })
   }
+  // what a car's lamps throw on the road: a beam ahead in four lengths, each laid along the slope under it, and a red patch behind
+  const lamps = (shade, x, y, hx, hy, q, a, k, lit) => {
+    const at = (d) => [x + hx * d, y + hy * d], h = (d) => ground(...at(d)); let from = h(q.L / 2)
+    for (let i = 0; i < 4 && lit < 3; i++) { const b = q.L / 2 + BEAM[i + 1], [u, v] = at(q.L / 2 + (BEAM[i] + BEAM[i + 1]) / 2), to = h(b); shade.draw(u, (from + to) / 2 + 0.06 + i * 0.02, -v, 11, BEAM[i + 1] - BEAM[i], a, 3.1 * k, 2 + i / 10, to - from); from = to }
+    const r = -q.L / 2 - 1.1, [u, v] = at(r); shade.draw(u, h(r) + 0.06, -v, 3.4, 2.4, a + Math.PI, (lit === 2 ? 1.5 : 0.55) * k, 4, h(r - 1.2) - h(r + 1.2))
+  }
   return {
     bays, net, cap, legs, get list() { return on },
     clock(t, sky) { const jump = t0 == null || Math.abs(t - t0) > 25; want = Math.round(cap * Math.max(0.03, busy('traffic', t, sky))); room = busy('parked', t, sky) * 0.85; t0 = t; if (jump) fill() },
@@ -124,12 +130,12 @@ export function traffic(scene, keep, night, { roads, oneway, place, rnd, clear, 
     },
     draw(shade, sunny, dark, now = 0, hole = null, see = null) {
       draw.begin(); const tick = now % 0.8 < 0.42, put = (c, lit) => {
-        const q = KIND[c.kind], [x, y] = mid(c), [hx, hy] = c.h; if (hole?.(x, y)) return; const distance = see?.(x, ground(x, y), -y, dark > 0.4 ? 16 : 5)
+        const q = KIND[c.kind], [x, y] = mid(c), [hx, hy] = c.h; if (hole?.(x, y)) return; const distance = see?.(x, ground(x, y), -y, dark > 0.3 ? 28 : 5)
         if (see && !distance) return
         const pixels = see?.height ? q.L * see.height / (.574 * distance) : Infinity
         if (pixels < 1.2) return
         const g0 = ground(c.R[0], c.R[1]), g1 = ground(c.R[0] + hx * c.base, c.R[1] + hy * c.base), z = (g0 + g1) / 2 + 0.03, a = Math.atan2(hx, -hy), up = Math.atan2(g1 - g0, c.base)
-        draw.draw(c, x, z, -y, a, { pixels, k: c.k, on: lit, pitch: -up, steer: c.steer, roll: c.roll, lean: c.lean, dip: c.dip, blink: tick ? c.blink || 0 : 0 }); shade.draw(x + sunny[0] * 0.4, z + 0.03, -y + sunny[1] * 0.4, q.W + 0.9, q.L + 0.9, a, 0.34 * c.k, -1); if (dark > 0.4 && lit) shade.draw(x + hx * (q.L / 2 + 4), z + 0.05, -y - hy * (q.L / 2 + 4), 5.5, 9, a, 0.28 * dark * c.k, 2)
+        draw.draw(c, x, z, -y, a, { pixels, k: c.k, on: lit, pitch: -up, steer: c.steer, roll: c.roll, lean: c.lean, dip: c.dip, blink: tick ? c.blink || 0 : 0 }); shade.draw(x + sunny[0] * 0.4, z + 0.03, -y + sunny[1] * 0.4, q.W + 0.9, q.L + 0.9, a, 0.34 * c.k, -1); if (dark > 0.3 && lit) lamps(shade, x, y, hx, hy, q, a, dark * c.k, lit)
       }
       for (const b of bays) if (b.car) put(b.car, 0); for (const c of on) put(c, c.rev && c.mode === 'park' ? 3 : c.brake ? 2 : 1); draw.end()
     },

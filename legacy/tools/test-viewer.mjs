@@ -1,7 +1,7 @@
 // npm run test:browser. Exercise the built site using a temporary local server.
 import assert from 'node:assert/strict'
 import { preview } from 'vite'
-import { browserTest } from './browser.mjs'
+import { browserTest, drawn, fits } from './browser.mjs'
 import { IMPACT, puttDuration, puttLength, radius } from '../src/engine/ball.js'
 import groundCameras from '../worlds/teven/ground-views.json' with { type: 'json' }
 
@@ -132,57 +132,12 @@ try {
           throw new Error('Expected ' + name + ', found ' + JSON.stringify(state), { cause: error })
         }
       }
-      const checkGL = async () => {
-        const result = await page.evaluate(() => {
-          const gl = W.rd.getContext()
-          const image = new Uint8Array(4 * 20)
-          gl.readPixels(
-            gl.drawingBufferWidth / 2,
-            gl.drawingBufferHeight / 2,
-            20,
-            1,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            image,
-          )
-          return {
-            err: window.loadError ?? null,
-            gl: gl.getError(),
-            lost: gl.isContextLost(),
-            bad: W.crowd?.failed || [],
-            black: image.every((x, i) => i % 4 === 3 || !x),
-          }
-        })
-        assert.deepEqual(result, { err: null, gl: 0, lost: false, bad: [], black: false })
-      }
+      const checkGL = () => drawn(page)
       const clear = async () => ready(() => !W.crowd?.waiting)
       const key = (k) => page.keyboard.press(k)
       const click = (s) => page.click(s)
       const camera = () => page.evaluate(() => [...W.cam.position.toArray(), W.cam.fov])
-      const checkFit = async () => {
-        const issues = await page.evaluate(() => {
-          const rect = (el) => el.getBoundingClientRect()
-          const problem = []
-          for (const el of document.querySelectorAll(
-            '#bar button,#actions button,#map,#transport button,#credits',
-          )) {
-            const { width, left, top, right, bottom } = rect(el)
-            if (
-              width &&
-              (left < -0.5 || top < -0.5 || right > innerWidth + 0.5 || bottom > innerHeight + 0.5)
-            )
-              problem.push(el.id + ' outside viewport')
-          }
-          const pins = [...document.querySelectorAll('#map-pins button')].map(rect).filter((r) => r.width > 0)
-          for (const [i, a] of pins.entries())
-            for (const b of pins.slice(i + 1)) {
-              if (Math.hypot(a.x - b.x, a.y - b.y) < a.width - 1) problem.push('overlapping pins')
-            }
-          if (document.documentElement.scrollWidth > innerWidth) problem.push('page overflow')
-          return problem
-        })
-        assert.deepEqual(issues, [])
-      }
+      const checkFit = () => fits(page)
       await open('?quality=auto&ratio=1')
       await phase('ground')
       const stats = await page.evaluate(() => {
@@ -255,6 +210,7 @@ try {
       assert(paths.trunk > 2 && paths.terrain > 0 && paths.gap > 0)
       const home = await camera()
       assert(!requested.some((p) => p.startsWith('/earth/')))
+      assert(!requested.some((p) => /\/venue-[^/]+\.js$/.test(p)))
       assert(motionAssets().length > 0, 'Expected motion data with the Fairway cast')
       await click('#choose')
       await click('[data-tees=white]')
@@ -392,6 +348,13 @@ try {
           }
         })
       }
+      // This replay lasts 16 s. Bracket the 1.55 s strike while
+      // paused and make sure the ball leaves at full launch speed.
+      const readyToHit = await seekDrive(96)
+      const launch = await seekDrive(99)
+      const travel = Math.hypot(...launch.ball.map((x, i) => x - readyToHit.ball[i]))
+      assert(travel > 1.25 && travel < 1.59, 'ball moved ' + travel + ' m at launch')
+      assert(launch.error < 0.001)
       const high = await seekDrive(403)
       assert.equal(high.step, 0)
       assert(high.error < 0.001 && Math.abs(high.radius - radius) < 1e-5, JSON.stringify(high))

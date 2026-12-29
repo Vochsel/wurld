@@ -99,20 +99,143 @@ const hotel = /* glsl */ `
     accentLight+=night*vec3(.443,.192,.083)*lit*(1.-.49*slot+.3*edge);
   }`
 
+// Houses and shops, in metres. m is how many of them one dot covers; at is measured from the middle of a bay and up from its floor.
+// Bays differ: some are blank, some have one narrow sash, some a pair. The front has a door, and a shop has its window on the street.
+const dwelling = /* glsl */ `
+    vec2 m=fwidth(vWall)+.0001;
+    float px=max(m.x,m.y), fine=1.-smoothstep(.05,.3,px), far=smoothstep(.32,1.1,px);
+    float face=floor(dot(n.xz,vec2(32.,11.))+.5), build=seed2(vec2(code,73.)), plan=seed2(vec2(code,61.)), finish=seed2(vec2(code,18.));
+    float eave=vSort.y*(vSort.x<.5 ? .68 : 1.), shopH=family==9 ? 3.35 : 0., low=family==9 ? step(vWall.y,shopH) : 0., up=vWall.y-shopH*(1.-low);
+    vec2 pitch=vProfile.zw;
+    if (low>.5) pitch.y=shopH; else if (family==9) pitch.x*=.5;
+    vec2 q=vec2(vWall.x,up)/max(pitch,vec2(.1)), id=floor(q), f=fract(q), w=m/pitch, at=vec2((f.x-.5)*pitch.x,f.y*pitch.y);
+    float a=seed2(vec2(id.x+face*7.,code)), c=seed2(vec2(id.x+face*3.+40.,code+id.y)), rows=floor((eave-shopH)/pitch.y+.2);
+    if (family==0) rows=max(1.,rows);
+    float ok=(low>.5 ? 1. : step(id.y+.5,rows))*step(0.,up), k=min(1.,pitch.y/2.75), sill=.92*k, head=2.17*k, wide, door=0., bay=floor((vProfile.x-.2)/.02+.5);
+    if (low>.5) {
+      wide=pitch.x-.42; sill=.46; head=2.74;
+      if (abs(at.x-(a<.5 ? -1. : 1.)*(.5*wide-.56))<.5) { sill=.05; door=1.; }
+    } else {
+      wide=a<.17 ? 0. : a<.55 ? .94 : a<.84 ? 1.72 : 2.25;
+      if (family==9) { wide=.98; sill=.72*k; head=2.36*k; }
+      else if (c>.9 && id.y>.5) { wide=.6; sill=1.45*k; }
+      wide=max(0.,min(wide,pitch.x-.62));
+      if (family==0 && vProfile.x>.1 && id.y<.5 && abs(id.x-bay)<.5) { door=1.; wide=.86; sill=2.13; head=2.42; }
+    }
+    vec2 r=vec2(.5*wide-abs(at.x),min(at.y-sill,head-at.y));
+    float has=ok*step(.05,wide), open=mix(rampAt(r.x,m.x)*rampAt(r.y,m.y)*has,(low>.5 ? .6 : .135)*ok,far);
+    vec3 wall=diffuseColor.rgb, world=cameraPosition+(vec4(-vViewPosition,0.)*viewMatrix).xyz;
+    vec3 trim=mix(vec3(.63,.61,.55),vec3(.045,.05,.055),step(.76,plan));
+    vec3 glass=mix(vec3(.049,.096,.117),vec3(.111,.168,.19),finish);
+    // brick, weatherboard or render
+    bool red=wall.r>1.55*wall.b, brick=red || build<.3, boards=!brick && family==0 && build<.6;
+    float close=1.-smoothstep(.006,.022,px), weather=grain(world*vec3(.43,.21,.43)+code);
+    if (brick) {
+      if (!red) wall=mix(vec3(.22,.088,.058),vec3(.40,.262,.165),finish);
+      vec2 bq=vWall/vec2(.24,.086); bq.x+=.5*mod(floor(bq.y),2.);
+      vec2 j=(.5-abs(fract(bq)-.5))*vec2(.24,.086);
+      float mortar=1.-min(rampAt(j.x-.005,m.x),rampAt(j.y-.005,m.y));
+      wall*=1.+(seed2(floor(bq)+code)-.5)*.42*(1.-smoothstep(.03,.12,px));
+      wall=mix(wall,vec3(.38,.355,.32),mix(.13,mortar*.8,close));
+    } else if (boards) {
+      float course=fract(vWall.y/.17);
+      wall*=1.-mix(.045,.36*smoothstep(.8,1.,course),1.-smoothstep(.03,.1,m.y));
+    } else wall*=.93+.14*weather;
+    wall*=.94+.12*weather;
+    // a base course, damp above it, and the shade under the eaves
+    if (!brick) wall=mix(wall,mix(vec3(.13,.115,.1),vec3(.23,.12,.085),step(.5,finish)),rampAt(.38-vWall.y,m.y)*(1.-low));
+    wall*=1.-.24*(1.-smoothstep(.0,.9,vWall.y));
+    wall*=1.-(vSort.x<.5 ? .46 : .12)*(1.-smoothstep(.0,.8,eave-vWall.y));
+    // a downpipe at the corner
+    float pipe=lineAt(vWall.x-.3,.04,m.x)*step(vWall.y,eave-.32)*(1.-low)*(1.-far);
+    wall=mix(wall*(1.-.35*lineAt(vWall.x-.375,.03,m.x)*(1.-low)*(1.-far)),trim*.9,pipe);
+    // joinery: a surround on timber and render, a flat arch on brick, a ledge with its shadow
+    float o=max(abs(at.x)-.5*wide,max(sill-at.y,at.y-head)), span=rampAt(.5*wide+.09-abs(at.x),m.x)*has*(1.-low)*(1.-door)*(1.-far);
+    if (!brick) wall=mix(wall,trim,rampAt(o,px)*rampAt(.095-o,px)*has*(1.-low)*(1.-door)*(1.-far)*.85);
+    else wall*=1.-.24*rampAt(at.y-head,m.y)*rampAt(head+.23-at.y,m.y)*span;
+    wall*=1.-.5*lineAt(at.y-sill+.14,.045,m.y)*span;
+    wall=mix(wall,trim*1.06,lineAt(at.y-sill+.05,.045,m.y)*span);
+    float bars=0.;
+    if (low<.5) {
+      bars=1.-rampAt(min(r.x,r.y)-.05,px);
+      if (door<.5) bars=max(bars,wide<1.2 ? lineAt(at.y-mix(sill,head,.5),.026,m.y) : lineAt(abs(at.x)-(wide>2. ? .56 : 0.),.035,m.x));
+      bars*=fine;
+    }
+    if (door>.5 && low<.5) {
+      float hue=seed2(vec2(code,91.));
+      vec3 paintC=hue<.2 ? vec3(.018,.045,.035) : hue<.4 ? vec3(.15,.02,.018) : hue<.6 ? vec3(.02,.035,.075) : hue<.8 ? vec3(.13,.066,.032) : vec3(.03,.03,.032);
+      vec2 pn=vec2(abs(abs(at.x)-.2)-.13,abs(mod(at.y,1.02)-.53)-.36);
+      wall=mix(wall,trim,rampAt(.52-abs(at.x),m.x)*rampAt(2.5-at.y,m.y)*(1.-far));
+      wall=mix(wall,paintC*(1.-.55*lineAt(max(pn.x,pn.y),.013,px)*fine),rampAt(.42-abs(at.x),m.x)*rampAt(2.07-at.y,m.y)*(1.-far));
+    }
+    pane=open*(1.-bars);
+    wall=mix(wall,trim,open*bars);
+    if (pane>.0001) {
+      vec4 b=vec4(.5-.5*wide/pitch.x,.5+.5*wide/pitch.x,sill/pitch.y,head/pitch.y);
+      plain=1.-low;
+      View room=interior(id,f,pitch,b,w,glass,night,low,n,v,code,vWall.y,0.,low>.5 ? .61 : .2);
+      diffuseColor.rgb=mix(wall,room.wall,pane);
+      roomLight=room.light*pane;
+    } else diffuseColor.rgb=wall;
+    // light under an awning, and the lamp by a front door
+    if (low>.5) roomLight+=night*wall*vec3(1.,.8,.56)*.34*smoothstep(.2,3.2,vWall.y)*(1.-pane);
+    else if (family==0 && vProfile.x>.1 && seed2(vec2(code,33.))>.35) roomLight+=night*wall*vec3(1.,.66,.34)*1.5*exp(-1.7*length(vec2(vWall.x-(bay+.5)*pitch.x-.72,vWall.y-2.05)))*(1.-pane);
+`
+
+// What a sloping roof is laid with. at: metres along from its corner and up from the eaves; age: nought to nine.
+const roofing = /* glsl */ `
+      vec3 world=cameraPosition+(vec4(-vViewPosition,0.)*viewMatrix).xyz, c=diffuseColor.rgb;
+      vec2 m=fwidth(at)+.0001;
+      float px=max(m.x,m.y), weather=grain(world*vec3(.37,.6,.37)+age*3.1), speck=grain(world*3.1);
+      if (kind<1.5) {
+        // Clay tiles. Each laps the one below it: a bright lower edge, and the shadow it throws.
+        vec2 t=at/vec2(.3,.34), g=fract(t);
+        float courses=1.-smoothstep(.1,.25,m.y), rolls=1.-smoothstep(.09,.22,m.x);
+        c*=mix(.93,1.-.5*smoothstep(.76-m.y*2.,1.,g.y)+.12*(1.-smoothstep(0.,.14,g.y)),courses);
+        c*=1.+rolls*(.12*cos(6.2832*(g.x-.2))-.22*lineAt(g.x-.62,.05,m.x/.3));
+        c*=1.+(seed2(floor(t)+age)-.5)*.34*min(courses,rolls);
+        c=mix(c,vec3(.15,.145,.12),(.08+.34*fract(age*.37))*smoothstep(.45,.85,weather));
+        c*=.88+.24*speck;
+      } else if (kind<2.5) {
+        // Corrugated iron, in sheets, with stains running down it and rust on the oldest.
+        float s=at.x/.762, run=grain(vec3(at.x*2.6,at.y*.16,age*5.));
+        c*=1.+(seed2(vec2(floor(s),age+floor(at.y/4.6)))-.5)*.17*(1.-smoothstep(.3,1.2,m.x));
+        c*=1.+.18*cos(at.x*82.67)*(1.-smoothstep(.018,.05,m.x));
+        c*=1.-.3*lineAt(fract(s+.5)-.5,.013,m.x/.762)*(1.-smoothstep(.12,.5,m.x));
+        c*=1.-.3*lineAt(fract(at.y/4.6)-.02,.006,m.y/4.6)*(1.-smoothstep(.1,.4,m.y));
+        c*=.88+.24*run;
+        c=mix(c,vec3(.17,.07,.032)*(.6+.9*speck),.72*step(6.5,age)*smoothstep(.5,.8,grain(vec3(at.x*.9,at.y*.3,age))+.14*run));
+        tin=1.;
+      } else if (kind<3.5) {
+        // Slates or shingles, no two rows lined up.
+        vec2 t=at/vec2(.31,.17); t.x+=seed2(vec2(floor(t.y),age))*3.;
+        float courses=1.-smoothstep(.05,.13,m.y);
+        c*=1.+courses*((seed2(floor(t))-.5)*.3-.34*smoothstep(.78,1.,fract(t.y))-.16*lineAt(fract(t.x)-.5,.03,m.x/.31))-.045*(1.-courses);
+        c*=.82+.2*weather+.16*speck;
+      } else {
+        // Solar panels in their frames.
+        vec2 g=fract(at/vec2(1.06,1.74)), d=min(g,1.-g)*vec2(1.06,1.74), cell=abs(fract(g*vec2(6.,10.))-.5);
+        c=mix(vec3(.010,.014,.028)+.03*step(.47,max(cell.x,cell.y))*(1.-smoothstep(.01,.05,px)),vec3(.36,.37,.38),1.-rampAt(min(d.x,d.y)-.03,px));
+        tin=2.;
+      }
+      diffuseColor.rgb=c;
+`
+
 // Local coordinates across one wall prevent windows from turning the corner.
 // The ground storey follows a separate, larger retail module.
 const city = /* glsl */ `
   #include <color_fragment>
   vec3 roomLight=vec3(0.);
-  float pane=0.;
+  float pane=0., tin=0.;
   if(vWall.x>=0.) {
     vec3 n=inverseTransformDirection(normalize(vNormal),viewMatrix);
     vec3 v=inverseTransformDirection(normalize(vViewPosition),viewMatrix);
     int family=int(floor(vProfile.x+.5));
     float code=floor(vProfile.y+.5);
+    if (family==0 || family==9) { ${dwelling} } else {
     float finish=seed2(vec2(code,18.));
     float plan=seed2(vec2(code,61.));
-    float level=family==0 || vSort.y<8.6 ? 0. : family==8 ? 5.04 : 3.94;
+    float level=vSort.y<8.6 ? 0. : family==8 ? 5.04 : 3.94;
     float shop=step(.01,level)*step(vWall.y,level);
     vec2 pitch=vProfile.zw;
     if(shop>.5) pitch=vec2(max(pitch.x,pitch.x*floor(4.82/max(1.,pitch.x)+.5)),level);
@@ -128,15 +251,7 @@ const city = /* glsl */ `
     vec3 wall=diffuseColor.rgb;
     vec3 glass=mix(vec3(.049,.096,.117),vec3(.111,.168,.19),finish);
     vec3 metal=mix(vec3(.037,.041,.045),vec3(.221,.211,.176),plan);
-    if(family==0) {
-      // Weatherboard, shutters and a deeper roof shadow.
-      b=vec4(.187,.813,.266,.837);
-      if(plan<.42) b=vec4(.13,.87,.38,.74);
-      float course=fract(vWall.y/.176);
-      wall*=1.-.216*lineAt(course-.107,.081,w.y*pitch.y/.176)*fine;
-      wall*=1.-.35*smoothstep(.813,1.,f.y);
-      if(finish<.37) wall=mix(wall,metal,.68*lineAt(abs(f.x-.5)-.38,.055,w.x)*lineAt(f.y-.55,.305,w.y));
-    } else if(family==1) {
+    if(family==1) {
       b=vec4(.242,.758,.259,.83);
       vec3 brick=mix(vec3(.261,.1,.066),vec3(.477,.307,.178),finish);
       vec2 brickUV=vWall/vec2(.312,.108);
@@ -217,7 +332,7 @@ const city = /* glsl */ `
       diffuseColor.rgb=mix(wall,room.wall,pane);
       roomLight=room.light*pane;
     } else diffuseColor.rgb=wall;
-    if(vSort.y>18. && family!=0) {
+    if(vSort.y>18.) {
       vec3 trim=mix(vec3(.911,.463,.206),vec3(.247,.574,.813),step(.57,finish));
       // A minority of crowns are edge lit. Low level shop light reflects
       // onto the underside of the projecting canopy above it.
@@ -227,17 +342,22 @@ const city = /* glsl */ `
       float accent=plan>.823 ? crown*.583 : plan<.095 ? pilaster*.081*fine : .0;
       roomLight+=trim*night*top*(accent+.104*wash*smoothstep(.48,.96,finish));
     }
-  } else {
-    float sl=1.-abs(normalize(vNormal*mat3(viewMatrix)).y);
-    if(sl>.02 && sl<.8 && vSort.x<.5) {
-      float r=vUpY/.3, wr=fwidth(r);
-      diffuseColor.rgb*=1.-.22*smoothstep(.55,1.,fract(r))*(1.-smoothstep(.25,.8,wr));
     }
-    if (sl<.39) { ${membrane} }
+  } else {
+    float made=-vWall.x;
+    if (made>900.) {
+      float kind=floor(made*.001), age=floor(vWall.y*.01);
+      vec2 at=vec2(made-kind*1000.-100.,vWall.y-age*100.);
+      ${roofing}
+    } else if (vSort.x>.5 && abs(normalize(vNormal*mat3(viewMatrix)).y)>.61) { ${membrane} }
   }
 `
 
-export const facades = { frontage, pars: glazing, hotel, city }
+const rough = /* glsl */ `#include <roughnessmap_fragment>
+  roughnessFactor=mix(roughnessFactor,.13,pane);
+  if (tin>0.) roughnessFactor=tin>1.5 ? .14 : .47;`
+
+export const facades = { frontage, pars: glazing, hotel, city, rough }
 
 export function roof(sh) {
   sh.fragmentShader = sh.fragmentShader.replace(

@@ -3,7 +3,7 @@
 import * as THREE from 'three'
 import { microtexture } from './world/microtexture.js'
 
-const NAMES = ['paint', 'wood', 'marble', 'cloth', 'leather', 'steel', 'brass', 'glaze', 'tile', 'brick', 'carpet', 'concrete', 'food', 'bottle', 'art', 'velvet', 'cane', 'slab', 'lattice', 'glow', 'chalk', 'paver', 'shingle', 'label', 'pastry', 'icing', 'turf', 'photovoltaic', 'sandstone', 'terrazzo', 'parquet']
+const NAMES = ['paint', 'wood', 'marble', 'cloth', 'leather', 'steel', 'brass', 'glaze', 'tile', 'brick', 'carpet', 'concrete', 'food', 'bottle', 'art', 'velvet', 'cane', 'slab', 'lattice', 'glow', 'chalk', 'paver', 'shingle', 'label', 'pastry', 'icing', 'turf', 'photovoltaic', 'sandstone', 'terrazzo', 'parquet', 'rooftile', 'encaustic', 'persian', 'chevron', 'oldbrick', 'lino', 'herring', 'bark', 'walltile']
 export const MAT = Object.fromEntries(NAMES.map((n, i) => [n, i])), ART = 14
 const seen = new Map()
 // '#hex|material' -> colour and material number
@@ -178,6 +178,131 @@ export const PATTERN = /* glsl */`
       c*=.79+t*.19+n*.24+near*(grain(q*125.)-.5)*.29;
       c*=1.-grout*.47;
       sRough=.48+.24*n+.18*micro.a; reliefMM=1.23*micro.a+.68*micro.r-3.4*grout;
+    }
+    else if (id == 31) {
+      // Marseilles roof tiles: f runs along the eave and up the slope. Each has two rolls and a pan, and its foot laps the course below.
+      vec2 t = f/vec2(.208,.342), cell = floor(t), u = fract(t);
+      float tone = hash31(vec3(cell,3.)), dirt = hash31(vec3(cell,11.));
+      float soot = grain(vWo*.83)*.6+grain(vWo*3.1)*.4, moss = smoothstep(.55,.8,grain(vWo*vec3(1.7,1.7,1.7)+9.));
+      float close = 1.-smoothstep(.03,.12,px), middle = 1.-smoothstep(.09,.34,px);
+      float roll = .5+.5*cos(12.566*u.x), joint = 1.-smoothstep(.02,.05+px*2.,min(u.x,1.-u.x));
+      float lap = 1.-smoothstep(.0,.13+px,u.y), foot = smoothstep(.86-px,.985,u.y);
+      c *= mix(vec3(1.),vec3(.8,.72,.7)+vec3(.34,.42,.44)*tone,.85);
+      c = mix(c,c*vec3(.62,.5,.47),step(.9,dirt)*.7);
+      c *= mix(1.,.62+.62*soot,.8);
+      c = mix(c,vec3(.17,.165,.13),moss*.34);
+      c *= 1.-middle*(.46*foot+.1*lap)-close*(.17*(1.-roll)+.26*joint);
+      reliefMM = close*(15.*roll-9.*joint)+12.*(1.-u.y);
+      sRough = .84;
+    }
+    else if (id == 32) {
+      // Encaustic floor tiles, 20 cm square: a green panel in a cream frame, turned a quarter turn from each tile to the next, ochre squares where the dark bands cross.
+      vec2 t = q.xz/.2, cell = floor(t), k = abs(fract(t)-.5);
+      if (mod(cell.x+cell.y,2.) > .5) k = k.yx;
+      float aa = px*3.4, worn = hash31(vec3(cell,8.))-.5;
+      vec2 frame = k-vec2(.452,.315), panel = k-vec2(.35,.195), stud = .5-k-vec2(.115,.12);
+      vec3 o = mix(c*vec3(.14,.145,.15), c, 1.-smoothstep(-aa,aa,max(frame.x,frame.y)));
+      o = mix(o, c*vec3(.2,.37,.33), 1.-smoothstep(-aa,aa,max(panel.x,panel.y)));
+      o = mix(o, c*vec3(.86,.56,.16), 1.-smoothstep(-aa,aa,max(stud.x,stud.y)));
+      float seam = 1.-smoothstep(.002,.006+px*3.,.5-max(k.x,k.y));
+      float far = smoothstep(.028,.1,px);
+      o *= 1.-.4*seam*(1.-far);
+      c = mix(o, c*vec3(.49,.53,.47), far)*(1.+worn*.17*(1.-far)+micro.a*.2);
+      sRough = .37+.2*micro.a; reliefMM = .3*micro.a-.9*seam;
+    }
+    else if (id == 33) {
+      // A worn Persian rug. The pattern is mirrored about both its middles and framed by borders that follow its edges.
+      vec2 h = abs(vEdge.zw), a = abs(f), in2 = h-a;
+      float e = min(in2.x,in2.y), along = in2.x < in2.y ? f.y : f.x, soft = .012+px;
+      vec3 rust = vec3(.30,.075,.035), cream = vec3(.5,.41,.29), navy = vec3(.035,.05,.085);
+      vec3 field = mix(c,cream,.42);
+      vec3 o = field*(.84+.32*grain(q*1.9));
+      // small flowers scattered on a trellis of thin stems
+      vec2 id = floor(a/.155+.5), cell = a/.155-id; cell.x += .16*sin(id.y*2.1); float r = length(cell), th = atan(cell.y,cell.x), pick = fract(sin(dot(id,vec2(12.99,78.2)))*4375.5);
+      float vine = abs(sin(a.x*20.+1.7*sin(a.y*15.))*cos(a.y*19.+1.7*sin(a.x*13.)));
+      o = mix(o, mix(navy,c*.5,.5), .5*(1.-smoothstep(.05,.1+px*7.,vine)));
+      o = mix(o, pick < .45 ? rust*1.35 : pick < .8 ? navy*1.6 : cream*1.12, .86*(1.-smoothstep(-.03,.03+px*7.,r-.2-.07*cos(th*(pick < .5 ? 4. : 6.)))));
+      o = mix(o, pick < .45 ? cream : rust*1.2, .9*(1.-smoothstep(-.03,.03+px*7.,r-.075)));
+      // the medallion, its rings scalloped, and a quarter of another in each corner
+      for (int i = 0; i < 2; i++) {
+        vec2 m = i == 0 ? a : in2-.34; float R = i == 0 ? min(h.x,h.y)*.62 : min(h.x,h.y)*.5, w = atan(m.y*.82,m.x), l = length(m*vec2(1.,.82)*(i == 0 ? vec2(h.y/max(h.x,h.y),h.x/max(h.x,h.y))*1.2 : vec2(1.)))/R-.055*abs(cos(w*8.));
+        if (l < 1.) {
+          vec3 g = l < .3 ? cream : l < .58 ? mix(navy,c,.35) : rust; float ring = min(abs(l-.3),min(abs(l-.58),abs(l-.97)));
+          float leaf = sin(w*16.)*sin(l*26.); g = mix(g, l < .58 ? rust*1.25 : cream*.9, .75*smoothstep(.35-px*9.,.6+px*9.,leaf));
+          o = mix(g, l < .5 ? navy : cream, 1.-smoothstep(.012,.03+px*2.,ring));
+        }
+      }
+      if (e < .34) {
+        vec2 b = vec2(fract(along/.27)-.5,(e-.18)/.27); float l = length(b), bt = atan(b.y,b.x);
+        vec3 band = rust;
+        band = mix(band, navy, 1.-smoothstep(-.02,.02+px*2.,l-.29-.07*cos(bt*4.)));
+        band = mix(band, cream, 1.-smoothstep(-.02,.02+px*2.,l-.13-.05*cos(bt*8.)));
+        float guard = min(abs(e-.055),abs(e-.315));
+        band = mix(band, cream*.92, 1.-smoothstep(.012,.012+soft,guard));
+        o = mix(band, navy, 1.-smoothstep(.03,.03+soft,e));
+      }
+      float worn = smoothstep(.36,.72,.55*grain(q*1.7+3.)+.27*grain(q*9.)+.18*grain(q*37.));
+      o = mix(mix(o,vec3(dot(o,vec3(.3,.59,.11))),.2), vec3(.36,.315,.25), .1+worn*.58);
+      c = mix(o, mix(c,rust,.42)*.9+cream*.1, smoothstep(.05,.18,px)*.8);
+      c *= 1.+micro.r*.4+micro.a*.24;
+      reliefMM = micro.r*2.; sRough = .93;
+    }
+    else if (id == 34) {
+      // Chevron table tops: strips of light and dark timber meeting in points, inside a plain edge.
+      vec2 in2 = abs(vEdge.zw)-abs(f); float e = min(in2.x,in2.y);
+      float v = f.y/.25, half_ = fract(v)-.5, z = f.x+abs(half_)*.25*1.05;
+      float strip = floor(z/.052), side = floor(v)*2.+step(0.,half_), n = hash31(vec3(strip,side,3.+floor(sd)));
+      float tone = mod(strip,2.) < .5 ? .52 : 1.18;
+      float seam = 1.-smoothstep(.0,.0016+px,min(min(fract(z/.052),1.-fract(z/.052))*.052*.69,min(abs(half_),.5-abs(half_))*.25));
+      float g = grain(vec3((f.x-half_*.25)*2.6,(f.x+half_*.25)*44.,n*17.))-.5;
+      vec3 o = c*mix(1.,tone*(.8+.42*n),1.-smoothstep(.02,.07,px))*(1.+.36*g*mid)*(1.-.4*seam*mid);
+      c = e < .035 && vEdge.z != 0. ? c*(.62+.3*g*mid) : o;
+      reliefMM = .3*g-.7*seam; sRough = .27+.1*g+.08*micro.a;
+    }
+    else if (id == 36) {
+      // sheet flooring, scuffed by years of feet: a dull sheen, never a mirror
+      float a = grain(vWo*.8), b = grain(vWo*vec3(5.,5.,17.));
+      c *= 1.+(a-.5)*.16+(b-.5)*.1+micro.a*.16; sRough = .4+.2*a+.1*b+.1*micro.a; reliefMM = .22*micro.r;
+    }
+    else if (id == 37) {
+      // brick paving laid herringbone: every brick twice as long as it's wide, worn and mossy between
+      vec2 p = vec2(q.x+q.z,q.z-q.x)*.7071/.115, cell = floor(p), u = p-cell; float k = mod(cell.x-cell.y,4.); bool across = k < 1.5;
+      if (k > .5 && k < 1.5) { cell.x -= 1.; u.x += 1.; } else if (k > 1.5 && k < 2.5) { cell.y -= 1.; u.y += 1.; }
+      vec2 e = min(u,(across ? vec2(2.,1.) : vec2(1.,2.))-u); float s = hash31(vec3(cell,5.)), s2 = hash31(vec3(cell,9.)), far = smoothstep(.02,.075,px);
+      float joint = 1.-smoothstep(.003,.009+px,min(e.x,e.y)*.115+(grain(q*47.)-.5)*.006);
+      vec3 tone = s < .3 ? vec3(1.18,.98,.86) : s < .72 ? vec3(1.) : s < .88 ? vec3(.74,.7,.72) : vec3(1.3,1.2,1.05);
+      c *= mix(tone*(.86+.3*s2),vec3(1.03,.95,.89),far)*(1.+(grain(q*31.)-.5)*.34*mid);
+      c = mix(c,vec3(.115,.112,.082)*(.7+.7*grain(q*6.)),mix(joint*.86,.2,far));
+      c *= .74+.44*grain(vWo*1.3)*(.6+.8*grain(vWo*.37));
+      sRough = .83+.1*micro.a; reliefMM = micro.a*1.8+micro.r*.7-4.*joint*(1.-far)+1.5*(s2-.5)*(1.-far);
+    }
+    else if (id == 38) {
+      // old bark: deep cracks running up the wood, grey along the ridges between them
+      vec3 b = q*vec3(13.,2.7,13.)+grain(q*vec3(2.3,1.4,2.3))*3.4; float ridge = grain(b)*.64+grain(b*2.4)*.36, crack = 1.-smoothstep(.29,.47,ridge);
+      c *= .7+.66*ridge; c = mix(c,c*vec3(.33,.29,.27),crack*mid); c *= .82+.36*grain(q*1.6); c = mix(c,vec3(.2,.215,.14),.22*smoothstep(.56,.8,grain(q*2.7+4.)));
+      sRough = .95; reliefMM = 11.*ridge;
+    }
+    else if (id == 39) {
+      // Old glazed wall tiles, four and a quarter inches square, straight joints. Rows are counted from the ground, so they carry on level past a window.
+      float up = fwidth(q.y); bool side = min(fwidth(f.x-q.y),fwidth(f.x+q.y)) < up*.5; vec2 t = vec2(side ? f.y : f.x,q.y-.24)/.1091, cell = floor(t), u = abs(fract(t)-.5);
+      float s = hash31(vec3(cell,floor(sd*7.))), s2 = hash31(vec3(cell,17.)), e = (.5-max(u.x,u.y))*.1091, far = smoothstep(.012,.045,px), joint = (1.-smoothstep(.0007,.0016+px,e))*(1.-far);
+      c *= 1.+((s-.5)*.44+(s2 > .9 ? -.17 : 0.))*(1.-far*.6)+micro.a*.12+((grain(q*31.)-.5)*.2+(grain(q*83.)-.5)*.34)*mid; c = mix(c,c*.46+.012,joint*.8); c += c*rim*.35;
+      sRough = .2+.16*s2+.5*joint+.1*micro.a; reliefMM = 1.1*smoothstep(.0,.006,e)*(1.-far)-1.4*joint;
+    }
+    else if (id == 35) {
+      // Bricks that were once plastered over: no two the same colour, ragged at their edges, some lime still on them.
+      vec3 base = c; float pale = smoothstep(.22,.46,dot(base,vec3(.3,.59,.11))); vec2 t = f/vec2(.238,.085); float row = floor(t.y);
+      t.x += .5*mod(row,2.)+.13*(hash31(vec3(row,2.,sd))-.5);
+      vec2 h = vec2(.119,.0425)-abs(fract(t)-.5)*vec2(.238,.085);
+      float s = hash31(vec3(floor(t),5.)), s2 = hash31(vec3(floor(t),9.));
+      float e = min(h.x,h.y)+(grain(q*41.)-.5)*.009, g = 1.-smoothstep(.0026,.0066+px,e), far = smoothstep(.02,.07,px);
+      vec3 tone = s < .17 ? vec3(.45,.4,.42) : s < .47 ? vec3(1.2,.9,.72) : s < .78 ? vec3(1.42,1.36,1.24) : vec3(.92,.76,.66);
+      tone *= 1.-.45*smoothstep(.5,.78,grain(q*vec3(7.,19.,7.)+s*31.));
+      tone = mix(tone*(.82+.36*s2),vec3(1.06,.96,.86),far); c *= mix(tone,vec3(1.,.985,.96)*(.9+.2*s2),pale*.72)*(1.+(grain(q*24.)-.5)*.46*mid);
+      vec3 lime = mix(vec3(.41,.345,.255), base*1.16, pale);
+      c = mix(c, lime*(.8+.4*grain(q*15.)), mix(g,.2,far));
+      c = mix(c, lime*1.05, .34*smoothstep(.52,.82,.6*grain(q*2.3+5.)+.4*grain(q*8.7)));
+      sRough = .93; reliefMM = micro.a*4.4+micro.r-5.2*g*(1.-far)+2.6*(s2-.5)*(1.-far);
     }
     if (id == 1 || id == 3 || id == 4 || id == 10 || id == 15) c = mix(vec3(dot(c, vec3(.3, .59, .11))), c, .74);  // cloth, leather and wood are never as strong as paint
     if (vSt.y > 0.) {

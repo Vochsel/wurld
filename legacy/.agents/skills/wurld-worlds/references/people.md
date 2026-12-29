@@ -61,17 +61,23 @@ The second command rebakes four 120 Hz optical captures by the [Carnegie Mellon 
 
 ## Check arm, club and ground contact
 
-[Teven dressing](../../../../worlds/teven/dress.js) assigns the takes. [mocap.js](../../../../src/engine/players/mocap.js) reads 53 packed channels per sample and supplies interpolated motion. In the FBXs, the shaft direction is inferred from the two hand frames. [swing.js](../../../../src/engine/swing.js) adapts the stance, elbow planes, reach and grip to the actor and lie. [golf.js](../../../../src/engine/golf.js) positions the club, player and ball. The [ball simulation](../../../../src/engine/ball.js) computes carry, bounces and roll. [The film camera](../../../../worlds/teven/film.js) shares this action clock.
+[Teven dressing](../../../../worlds/teven/dress.js) assigns the takes. [mocap.js](../../../../src/engine/players/mocap.js) reads 53 packed channels per sample and supplies interpolated motion. In the FBXs, the shaft direction is inferred from the two hand frames. [swing.js](../../../../src/engine/swing.js) adapts the stance, elbow planes, reach and grip to the actor and lie. [golf.js](../../../../src/engine/golf.js) positions the club, player and ball. The [ball simulation](../../../../src/engine/ball.js) computes carry, bounces and roll. [The film camera](../../../../worlds/teven/film.js) tracks the flight with a separate clock once the ball leaves the club.
+
+On the first tee the fitted club starts moving back near sample 135, turns at 177 and makes contact at 195 in the joined 60 Hz capture. The solver borrows 12 frames from setup to give 54 frames back and 18 down. This follows the three-to-one timing reference in [Garmin’s swing tempo guide](https://www8.garmin.com/manuals/webhelp/truswing/EN-GB/GUID-CC3A61DE-E455-4192-9DA6-C8B0B4EC4A07.html). Keep the native downswing and release together. The FBX has no club markers, so the lower arc is a fit through the ball. Measure the club after fitting the grip, at a higher rate than the display. The [motion tests](../../../../tests/mocap.test.mjs) check tempo, head speed, contact and finish at 240 Hz.
 
 [grip.py](../../../../figures/grip.py) fits the fingers before simplifying the hand skeleton. The two grip frames have opposite handedness. Preserve the negative determinant on the left and positive one on the right. Check the centre at local `(0.082, 0.025, 0)` metres. Each hand sits 42 mm from the centre along the shaft.
 
 ```sh
-DEBUG_GOLF=1 node --test tests/mocap.test.mjs tests/fairway.test.mjs tests/film.test.mjs
+DEBUG_GOLF=1 node --test tests/mocap.test.mjs tests/fairway.test.mjs tests/equipment.test.mjs tests/film.test.mjs
 npm run test:browser
 SIZE=1920x1080 FRAMES=24 Q='&quality=high' npm run shot -- shots/review tee golfers putt view:chip
 ```
 
 Run the last command with the dev server open. [The stroke checks](../../../../tests/mocap.test.mjs) sample both arms, knee separation, soles and grips through the movements and the ninth-hole celebration. Inspect the backswing, crossover, impact and finish from behind and face on. Check the actual skin and both sleeves as well as joint distances. The browser run builds the production bundle, so schedule it outside a recording.
+
+On the ninth green, inspect the player in the sage polo on the bank behind the flag. The turf rises about 65 mm across one shoe. [Foot placement](../../../../src/kit/life/footing.js) samples the intended ankle position, compares the corners with the local slope and preserves a real stair edge. Check the skinned soles against the ground throughout the idle motion. The target clearance is 2.8 mm. [Resting club heads](../../../../src/engine/players/clubs.js) and contact shadows follow the slope at their own positions. The [equipment tests](../../../../tests/equipment.test.mjs) check the underside of the actual putter and wedge meshes after rotation and scaling.
+
+Groups waiting at a par-three tee take practice swings while a putting group occupies that green. During the ninth-hole celebration check the far lip of the green. A second ball or a second strike sound would mean the two groups are playing through each other.
 
 ## Follow a walking group
 

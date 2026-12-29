@@ -17,13 +17,16 @@ import { weatherfx } from './weatherfx.js'
 import { clouds } from './clouds.js'
 import { life } from './life/index.js'
 import { swims } from './life/people.js'
-import { even, network } from './life/roads.js'
+import { even } from './life/roads.js'
+import { carriage, corner, corners, draw as strokes, street } from './world/street.js'
+import { overhead, poleLines } from './world/wires.js'
 import { QUALITY, qualityName, resolution, configure, samples } from './world/quality.js'
 import { buildingFrame, cutaway, walkIn } from './world/framing.js'
 import { dome } from './film/photography.js'
 import { lighting } from './world/lighting.js'
 import { earthView } from './world/earth.js'
 import { liveWorld } from './world/detail.js'
+import { OPEN, openness } from './world/openness.js'
 import * as shots from './shots.js'
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0)
@@ -43,17 +46,18 @@ const RISE = Math.sin(-0.267 * Math.PI / 180)  // the top edge of the sun on the
 
 // From outside, a building standing between you and the venue ducks to just under your line of sight, and rises again as you move round it.
 // Neighbours in the way of an open room are lowered to the height of the cut, whole, so they read as solid blocks and never as empty shells.
-const LOWER = 'attribute vec4 mid; uniform vec4 slice; uniform vec4 look; uniform vec3 lookAt; uniform float lookW; float lowTo(){ if (slice.w > 0.) return distance(mid.xy, slice.xz) - mid.z < slice.w ? max(slice.y, mid.w + 1.4) : 1e5; vec2 d = mid.xy - lookAt.xz; float on = dot(d, look.xy), off = abs(d.x * look.y - d.y * look.x) - mid.z * .8, k = look.w * smoothstep(0., 14., on) * (1. - smoothstep(lookW, lookW + 22., off)); return k <= 0. ? 1e5 : max(mid.w + 1.4, lookAt.y + max(0., on - mid.z) * look.z) + (1. - k) * 160.; } bool lowered(vec3 p){ return p.y > lowTo(); }\n'
+// Shadows are still cast at full height, so a lowered roof looks up its own where it really stands: that keeps each shadow at the foot of what throws it.
+const LOWER = 'attribute vec4 mid; uniform vec4 slice; uniform vec4 look; uniform vec3 lookAt; uniform float lookW, lookL; float lowTo(){ if (slice.w > 0.) return distance(mid.xy, slice.xz) - mid.z < slice.w ? max(slice.y, mid.w + 1.4) : 1e5; vec2 d = mid.xy - lookAt.xz; float on = dot(d, look.xy), off = abs(d.x * look.y - d.y * look.x) - mid.z * .8, k = look.w * smoothstep(0., 14., on) * (1. - smoothstep(lookW, lookW + 22., off)) * (1. - smoothstep(lookL - 4., lookL + 6., on - mid.z)); return k <= 0. ? 1e5 : max(mid.w + 1.4, lookAt.y + max(0., on - mid.z) * look.z) + (1. - k) * 160.; } bool lowered(vec3 p){ return p.y > lowTo(); }\n'
 const windows = (night, slice, sight, facades) => (sh) => {
   sh.uniforms.night = night; sh.uniforms.slice = slice; Object.assign(sh.uniforms, sight)
-  sh.vertexShader = LOWER + FRONT.vertex + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvWall = wall; vSort = sort; vUpY = position.y; if (lowered(position)) { float y = lowTo(); y += (position.y - y) * .002; if (wall.x >= 0.) { vWall.y -= position.y - y; vSort.y = 1e4; } transformed.y = y; }').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nif (wall.x < 0. && lowered(position)) objectNormal = vec3(0., 1., 0.);')
+  sh.vertexShader = LOWER + FRONT.vertex + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvWall = wall; vSort = sort; vUpY = position.y; if (lowered(position)) { float y = lowTo(); y += (position.y - y) * .002; if (wall.x >= 0.) { vWall.y -= position.y - y; vSort.y = 1e4; } transformed.y = y; }').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nif (wall.x < 0. && lowered(position)) objectNormal = vec3(0., 1., 0.);').replace('#include <shadowmap_vertex>', '#ifdef USE_SHADOWMAP\nif (wall.x < 0. && lowered(position)) worldPosition = modelMatrix * vec4(position, 1.);\n#endif\n#include <shadowmap_vertex>')
   if (facades) {
     sh.vertexShader = 'attribute vec4 profile; varying vec4 vProfile;\n' + sh.vertexShader.replace('vWall = wall;', 'vProfile = profile; vWall = wall;')
     sh.fragmentShader = 'varying vec4 vProfile;\n' + sh.fragmentShader.replace('#include <common>', '#include <common>\n' + facades.pars)
   }
   const colour = facades?.city || FRONT.colour()
   const glow = facades ? '#include <emissivemap_fragment>\ntotalEmissiveRadiance += roomLight;' : FRONT.glow
-  sh.fragmentShader = FRONT.pars + sh.fragmentShader.replace('#include <color_fragment>', colour).replace('#include <roughnessmap_fragment>', FRONT.rough).replace('#include <emissivemap_fragment>', glow)
+  sh.fragmentShader = FRONT.pars + sh.fragmentShader.replace('#include <color_fragment>', colour).replace('#include <roughnessmap_fragment>', facades?.rough || FRONT.rough).replace('#include <emissivemap_fragment>', glow)
 }
 const CLOSE = 125, contours = (sh, detail) => {
   sh.vertexShader = 'varying float vUp; varying float vOut; varying vec2 vXZ;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvUp = position.y; vOut = length(position.xz); vXZ = position.xz;')
@@ -66,20 +70,17 @@ const CLOSE = 125, contours = (sh, detail) => {
 }
 
 // Streets, parks and water, drawn flat and laid over the ground: once in detail near the venue, once wider. The second picture says where it's water, which shines.
-function paint(m, half, detail, soil, garden) {
+function paint(m, half, detail, soil, garden, marks = []) {
   const ROAD = soil.road || '#8f8d8a', FOOT = soil.kerb || '#d9d3c5'
   const S = detail ? 4096 : 2048, make = () => { const c = document.createElement('canvas'); c.width = c.height = S; return c.getContext('2d') }, x = make(), w = make(), k = S / (2 * half), X = (v) => S / 2 + v * k, Y = (v) => S / 2 - v * k
   x.fillStyle = soil.land; x.fillRect(0, 0, S, S); w.fillStyle = '#fff'; w.fillRect(0, 0, S, S)
   const trace = (c, rings) => { c.beginPath(); for (const r of rings) { for (let i = 0; i < r.length; i += 2) (i ? c.lineTo(X(r[i]), Y(r[i + 1])) : c.moveTo(X(r[i]), Y(r[i + 1]))); c.closePath() } }
   const fill = (list, color, edge, c = x) => { for (const rings of list) { trace(c, rings); c.fillStyle = color; c.fill('evenodd'); if (edge) { c.strokeStyle = edge[0]; c.lineWidth = edge[1] * k; c.lineJoin = 'round'; c.stroke() } } }
   const line = (l, color, wide) => { x.strokeStyle = color; x.lineCap = x.lineJoin = 'round'; for (const r of l) { x.lineWidth = Math.max(0.8, wide(r[0]) * k); x.beginPath(); for (let i = 1; i < r.length; i += 2) (i > 1 ? x.lineTo(X(r[i]), Y(r[i + 1])) : x.moveTo(X(r[i]), Y(r[i + 1]))); x.stroke() } }
-  const A = m.area, D = m.wide, blue = soil.lake || '#7fb1bf', shore = [soil.wash || '#c9dcd9', 9], kerb = (v) => (v >= 6 && v < 14 ? v + 2.4 : v), roads = (l, edge, near) => {
-    const q = [...l].sort((a, b) => a[0] - b[0]), W = near ? kerb : (v) => v, C = near ? corners(q, W) : []; const f = near ? 2.5 : 1.1; line(q, near ? '#a9a498' : edge, (v) => W(v) + f * 2 + (near ? 0.24 : 0)); for (const c of C) round(c, f + 0.12, '#a9a498'); if (near) { line(q, FOOT, (v) => W(v) + f * 2); for (const c of C) round(c, f, FOOT); line(q, '#c9c5ba', (v) => W(v) + 0.34); for (const c of C) round(c, 0.17, '#c9c5ba') } line(q, near ? ROAD : '#aaa69d', W); for (const c of C) round(c, 0, ROAD)
-    if (near) { x.save(); x.lineCap = 'butt'; x.setLineDash([3 * k, 3.4 * k]); x.strokeStyle = '#f3f0e6'; x.lineWidth = Math.max(0.8, 0.16 * k); m.road.forEach((r, i) => { if (r[0] < 7 || m.oneway?.[i]) return; x.beginPath(); for (let j = 1; j < r.length; j += 2) (j > 1 ? x.lineTo(X(r[j]), Y(r[j + 1])) : x.moveTo(X(r[j]), Y(r[j + 1]))); x.stroke() }); x.restore() }
+  const A = m.area, D = m.wide, blue = soil.lake || '#7fb1bf', shore = [soil.wash || '#c9dcd9', 9], round = (q, more, color) => { x.fillStyle = color; corner(x, q, more, X, Y) }, roads = (l, edge, near) => {
+    const q = [...l].sort((a, b) => a[0] - b[0]), W = near ? carriage : (v) => v, C = near ? corners(q, W, half) : []; const f = near ? 2.5 : 1.1; line(q, near ? '#a9a498' : edge, (v) => W(v) + f * 2 + (near ? 0.24 : 0)); for (const c of C) round(c, f + 0.12, '#a9a498'); if (near) { line(q, FOOT, (v) => W(v) + f * 2); for (const c of C) round(c, f, FOOT); line(q, '#c9c5ba', (v) => W(v) + 0.34); for (const c of C) round(c, 0.17, '#c9c5ba') } line(q, near ? ROAD : '#aaa69d', W); for (const c of C) round(c, 0, ROAD)
+    if (near) strokes(x, marks, X, Y, k, (tint) => (tint === 'yellow' ? '#d8a93a' : '#dddcd8'))
   }
-  // a kerb curves round where two streets meet
-  const round = ({ p, u, v, a, b, r }, more, color) => { const A = a + more, B = b + more, sin = u[0] * v[1] - u[1] * v[0], o = [p[0] + (u[0] * B + v[0] * A) / sin, p[1] + (u[1] * B + v[1] * A) / sin], q = r - more * 0.4; x.fillStyle = color; x.beginPath(); x.moveTo(X(p[0]), Y(p[1])); x.lineTo(X(o[0] + u[0] * q), Y(o[1] + u[1] * q)); x.quadraticCurveTo(X(o[0]), Y(o[1]), X(o[0] + v[0] * q), Y(o[1] + v[1] * q)); x.closePath(); x.fill() }
-  const corners = (l, W) => { const out = [], net = network(l.filter((r) => r[0] >= 5), ([a, b]) => Math.hypot(a, b) < half); for (const n of net.nodes.values()) { if (n.out.length < 3) continue; const E = n.out.map(([e, d]) => { const q = net.line(e, d).pts, t = [q[1][0] - q[0][0], q[1][1] - q[0][1]], L = Math.hypot(...t) || 1; return { u: [t[0] / L, t[1] / L], w: W(e.w) / 2, len: e.len, a: Math.atan2(t[1], t[0]) } }).sort((s, t) => s.a - t.a); E.forEach((e, i) => { const f = E[(i + 1) % E.length], t = (f.a - e.a + 2 * Math.PI) % (2 * Math.PI); if (t > 0.5 && t < 2.5) out.push({ p: n.p, u: e.u, v: f.u, a: e.w, b: f.w, r: Math.min(5.5, e.len * 0.3, f.len * 0.3) }) }) } return out }
   fill(D.green, '#94a574'); line(D.stream, soil.wash || blue, (v) => v); fill(D.water, blue, shore); fill(D.water, blue)
   const core = () => { if (soil.yard) { const q = m.buildings.filter((b) => Math.hypot(b[3], b[4]) < half * 1.5).map((b) => [b.slice(3)]); fill(q, soil.yard, [soil.yard, 2.6]); fill(m.hero.map((h) => [h.ring]), soil.yard, [soil.yard, 7]) } fill(A.green, '#90a76d'); fill(A.wood, '#7f9862'); fill(A.sand, '#e8d3a2'); fill(A.pitch, '#86ae62', ['#e4ecd6', 0.5]); fill(A.plaza, '#ddd6c6'); fill(A.water, blue); line(m.road.filter((r) => r[0] < 3), soil.path || '#dcd4c1', (v) => v) }
   if (detail) core()
@@ -97,18 +98,20 @@ const TREES = { '55182e4b': { broad: 4, gum: 3, fig: 2, palm: 1.5, bangalow: 1.5
 let settled = 9
 
 // hand: { ratio } for film: nothing moves on its own, whoever's filming asks for each frame
-export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still, country, ruled, start, quality, hand }) {
+// canvas: one of the page's own to draw on, already named for screen readers. ratio: dots per CSS pixel, instead of what this computer manages.
+export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still, country, ruled, start, quality, hand, canvas, ratio }) {
   m = { ...m, road: even(m.road) }
-  const focal = { value: 1 }  // how far off the thing being looked at is
-  const rd = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' })
+  const focal = { value: 1, open: { value: 0 } }  // how far off the thing being looked at is, and whether it's an opened room: then nothing on the street stands in front of it
+  const rd = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
   rd.debug.checkShaderErrors = /[?&]check/.test(location.search)
   let mode = qualityName(quality), clean = !!hand, best = 1, heldFov = 0
   const chooseRatio = (w, h) => {
+    if (ratio) return best = ratio
     best = hand?.ratio || resolution(mode, w, h, devicePixelRatio, rd.capabilities.maxTextureSize)
     return hand?.resolveFilm ? 1 : !hand && mode === 'auto' ? Math.min(best, settled) : best
   }
   rd.setPixelRatio(chooseRatio(box.clientWidth || 1, box.clientHeight || 1))
-  rd.shadowMap.enabled = true; rd.shadowMap.type = THREE.PCFSoftShadowMap; rd.shadowMap.autoUpdate = false; rd.toneMapping = THREE.NeutralToneMapping; box.prepend(rd.domElement); rd.domElement.setAttribute('aria-hidden', 'true')
+  rd.shadowMap.enabled = true; rd.shadowMap.type = THREE.PCFSoftShadowMap; rd.shadowMap.autoUpdate = false; rd.toneMapping = THREE.NeutralToneMapping; box.prepend(rd.domElement); if (!canvas) rd.domElement.setAttribute('aria-hidden', 'true')
   const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(32, 1, 1, 30000), night = { value: 0 }, bin = [], keep = (o) => { bin.push(o); return o }, G = m.ground; rd.localClippingEnabled = true
   // Only the N8AO beauty target draws geometry. Multisampling the
   // full-screen post passes would waste memory without covering any edges.
@@ -116,13 +119,20 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
   if (!hand) { world.quality = mode; world.msaa = samples(rd, mode) }
   if (world.immersion) world.water = world.immersion(rd, cam, scene, keep, night)
   if (hand?.resolveFilm) hand.msaa = Math.min(hand.msaa, rd.capabilities.maxSamples)
-  const air = { ...breeze(), drift: { value: new THREE.Vector2() }, rain: { value: 0 }, film: world, mirror: world.reflectionUniforms() }, slice = { value: new THREE.Vector4(0, 0, 0, 0) }, fit = ruled ? null : fitout(m.id, G, scene, keep, night, AMBER, air, world), suit = fit ? null : dress(m, G, scene, keep, night, air, ruled, world); if (suit) m = { ...m, trees: m.trees.filter(([x, y]) => !suit.hits(x, y, 1)), zones: m.zones.map((z) => { const q = suit.rooms[z.zone]; return q ? { ...z, x: q.r.at[0], y: q.r.at[1], inside: !q.r.out, note: q.r.note || z.note, sure: q.r.note ? false : z.sure } : z }), heights: m.heights.map((r, i) => r.map((h, j) => { const t = (j / r.length) * 2 * Math.PI, x = m.rings[i] * Math.cos(t), y = m.rings[i] * Math.sin(t); if (m.rings[i] > 420) return h; const k = Math.min(...suit.level.map(([a, b, q]) => THREE.MathUtils.smoothstep(Math.hypot(x - a, y - b), q, q + 34))); return h * k + (G - 0.05) * (1 - k) })) }; if (fit) { m = { ...m, trees: m.trees.filter(([x, y]) => !fit.inside(x, y)), heights: m.heights.map((r, i) => r.map((h, j) => { const t = (j / r.length) * 2 * Math.PI, q = Math.hypot(m.rings[i] * Math.cos(t) - fit.mid.x, m.rings[i] * Math.sin(t) + fit.mid.z), k = THREE.MathUtils.smoothstep(q, 52, 85); return h * k + (G - 0.05) * (1 - k) })) } }
+  const air = { ...breeze(), drift: { value: new THREE.Vector2() }, rain: { value: 0 }, film: world, mirror: world.reflectionUniforms() }, slice = { value: new THREE.Vector4(0, 0, 0, 0) }, fit = ruled ? null : fitout(m.id, G, scene, keep, night, AMBER, air, world), suit = fit ? null : dress(m, G, scene, keep, night, air, ruled, world)
+  // streets we know better than the map does: a point on each, and how wide it is there
+  if (suit?.roads) { const near = (r, x, y) => Math.min(...r.slice(1).flatMap((_, i, p) => { if (i % 2 || i + 3 >= p.length) return []; const [a, b, c, d] = p.slice(i), ex = c - a, ey = d - b, t = Math.max(0, Math.min(1, ((x - a) * ex + (y - b) * ey) / (ex * ex + ey * ey || 1))); return [Math.hypot(a + ex * t - x, b + ey * t - y)] })); m = { ...m, road: m.road.map((r) => { const q = r[0] >= 5 && suit.roads.find(([x, y]) => near(r, x, y) < 2.5); return q ? [q[2], ...r.slice(1)] : r }) } }
+  // a venue on a slope keeps it: the ground close by is drawn more finely and laid to the heights it was measured at
+  if (suit?.lie) { const was = groundOf(m), n = m.heights[0].length, rings = [...Array.from({ length: 16 }, (_, i) => i * 4), ...m.rings.filter((r) => r > 62)]; m = { ...m, rings, heights: rings.map((r) => Array.from({ length: n }, (_, j) => { const t = (j / n) * 2 * Math.PI; return was(r * Math.cos(t), r * Math.sin(t)) })) } }
+  if (suit) m = { ...m, trees: m.trees.filter(([x, y]) => !suit.hits(x, y, 1)), zones: m.zones.map((z) => { const q = suit.rooms[z.zone]; return q ? { ...z, x: q.r.at[0], y: q.r.at[1], inside: !q.r.out, note: q.r.note || z.note, sure: q.r.note ? false : z.sure } : z }), heights: m.heights.map((r, i) => r.map((h, j) => { const t = (j / r.length) * 2 * Math.PI, x = m.rings[i] * Math.cos(t), y = m.rings[i] * Math.sin(t); if (m.rings[i] > 420) return h; const k = Math.min(...suit.level.map(([a, b, q]) => THREE.MathUtils.smoothstep(Math.hypot(x - a, y - b), q, q + 34))); return h * k + (G - 0.05 + (suit.lie?.(x, y) || 0)) * (1 - k) })) }; if (fit) { m = { ...m, trees: m.trees.filter(([x, y]) => !fit.inside(x, y)), heights: m.heights.map((r, i) => r.map((h, j) => { const t = (j / r.length) * 2 * Math.PI, q = Math.hypot(m.rings[i] * Math.cos(t) - fit.mid.x, m.rings[i] * Math.sin(t) + fit.mid.z), k = THREE.MathUtils.smoothstep(q, 52, 85); return h * k + (G - 0.05) * (1 - k) })) } }
   const add = (g, mat, { cast = true, take = true, to = scene } = {}) => { const o = new THREE.Mesh(keep(g), keep(mat)); o.castShadow = cast; o.receiveShadow = take; if (mat && !mat.transparent) o.renderOrder = 3; to.add(o); return o }
 
   const site = setting(m, TREES[m.id.slice(0, 8)] || suit?.trees)
 
   const garden = world.landscape(m, site, fit, suit, scene, keep, night)
   const soil = garden?.soil || SOIL[site]
+  // from here on the road lies a kerb's height below the footpath, for everything that asks how high the ground is
+  const kerbs = street(m, { country, keep, coarse: mode === 'smooth', bays: fit?.bays, extra: suit?.marks, own: suit?.kerbside, tar: soil.road })
 
   // ground, in rings
   const n = m.heights[0].length, pos = [], uv = [], uw = [], col = [], idx = [], hi = C('#fff6df'), top = Math.max(...m.heights.flat()), low = Math.min(...m.heights.flat()), one = C('#fff'), tint = new THREE.Color(), R = m.rings.at(-1), rise = Math.max(80, top - G)
@@ -130,11 +140,14 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
   const inner = m.rings.findIndex((r) => r >= m.r - 1), near = [], far = []
   for (let i = 0; i < m.rings.length - 1; i++) for (let j = 0; j < n; j++) { const a = i * (n + 1) + j, b = a + n + 1; (i < inner ? near : far).push(a, b, a + 1, a + 1, b, b + 1) }
   const relief = { stepM: { value: top - low > 250 ? 25 : 5 }, inner: { value: m.r }, pit: air.pit, pitT: air.pitT, shade: { value: 0 }, blow: air.drift, rain: air.rain, tide: air.time, night, skyC: air.sky }
-  const land = (ix, u, half, detail) => { const g = new THREE.BufferGeometry(), a = (k, v, q) => g.setAttribute(k, new THREE.Float32BufferAttribute(v, q)); a('position', pos, 3); a('uv', u, 2); a('color', col, 3); g.setIndex(ix); g.computeVertexNormals(); const [map, wet] = paint(m, half, detail, soil, garden).map(keep), mat = new THREE.MeshStandardMaterial({ map, roughnessMap: wet, vertexColors: true, flatShading: false }); mat.onBeforeCompile = (sh) => { Object.assign(sh.uniforms, relief, detail && { fine: { value: fine } }); contours(sh, detail); garden?.surface(sh, detail) }; mat.defines.FLOCK = ''; mat.customProgramCacheKey = () => `land${detail}`; return add(g, mat, { cast: !detail && top - low > 60 }) }
+  const land = (ix, u, half, detail) => { const g = new THREE.BufferGeometry(), a = (k, v, q) => g.setAttribute(k, new THREE.Float32BufferAttribute(v, q)); a('position', pos, 3); a('uv', u, 2); a('color', col, 3); g.setIndex(ix); g.computeVertexNormals(); const maps = paint(m, half, detail, soil, garden, kerbs.paint.out).map(keep); add(g, groundSkin(maps, detail), { cast: !detail && top - low > 60 }); return maps }
+  // the ground's look, and the same with a road laid on it
+  const groundSkin = ([map, wet], detail, road) => { const mat = new THREE.MeshStandardMaterial({ map, roughnessMap: wet, vertexColors: true }); mat.onBeforeCompile = (sh) => { Object.assign(sh.uniforms, relief, detail && { fine: { value: fine } }); contours(sh, detail); garden?.surface(sh, detail); if (detail) kerbs.pave?.(sh, road) }; mat.defines.FLOCK = ''; mat.customProgramCacheKey = () => `land${detail}${road ? 'road' : ''}`; return mat }
   let fine
   function groundMaps() {
-    fine = keep(paint(m, CLOSE, true, soil, garden)[0])
-    land(near, uv, m.r, true); land(far, uw, R, false)
+    fine = keep(paint(m, CLOSE, true, soil, garden, kerbs.paint.out)[0])
+    const maps = land(near, uv, m.r, true); land(far, uw, R, false)
+    if (kerbs.road) { add(kerbs.road((x, y) => [x / (2 * m.r) + 0.5, y / (2 * m.r) + 0.5]), groundSkin(maps, true, true), { cast: false }); const o = kerbs.kerb(relief); if (o) scene.add(o) }
   }
   if (!garden) groundMaps()
   const base = low - Math.max(45, R * 0.05), sp = [], sc = [], si = [], bands = [[0, '#8f8a66'], [0.035, '#8f8a66'], [0.035, '#a98c66'], [0.3, '#a98c66'], [0.3, '#93765a'], [1, '#93765a']]
@@ -144,32 +157,36 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
 
   // the neighbourhood. Where a neighbour's mapped outline overlaps the venue's own, its corners are pushed back to the shared wall
   const own = suit ? suit.parts.filter((p) => !(p.y0 > 0)).map((p) => p.ring) : [], apart = (q) => q.map(([x, y]) => { for (const R of own) if (inside(x, y, R)) { let best = [1e9, x, y]; R.forEach((p, i) => { const n = R[(i + 1) % R.length], ex = n[0] - p[0], ey = n[1] - p[1], L = Math.hypot(ex, ey) || 1, t = Math.max(0, Math.min(1, ((x - p[0]) * ex + (y - p[1]) * ey) / L / L)), a = p[0] + ex * t, b = p[1] + ey * t, d = Math.hypot(x - a, y - b); if (d < best[0]) best = [d, a + (ey / L) * 0.15, b - (ex / L) * 0.15] }); return [best[1], best[2]] } return [x, y] })
-  const sight = { look: { value: new THREE.Vector4(0, 1, 0, 0) }, lookAt: { value: new THREE.Vector3() }, lookW: { value: 20 } }  // level direction to the eye, how steeply it looks down, how much to duck
+  const sight = { look: { value: new THREE.Vector4(0, 1, 0, 0) }, lookAt: { value: new THREE.Vector3() }, lookW: { value: 20 }, lookL: { value: 1e5 } }  // level direction to the eye, how steeply it looks down, how much to duck; how wide a gap to leave; how far off the eye is, as nothing behind it is in the way
   const wallMat = () => { const w = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 }); w.onBeforeCompile = windows(night, slice, sight, world.facades); return w }
-  const town = m.buildings.length ? add(neighbours(m, site, apart, world.equipment, world.facades?.frontage), wallMat()) : null
+  const town = m.buildings.length ? add(neighbours(m, site, apart, world.equipment, world.facades?.frontage, country), wallMat()) : null
   // trees: kinds that grow there, in full near the venue and simpler further out
   const kinds = Object.entries(TREES[m.id.slice(0, 8)] || suit?.trees || { broad: 1 }), total = kinds.reduce((a, [, w]) => a + w, 0), pick = (i) => { let q = (((i * 7919) % 997) / 997) * total; for (const [k, w] of kinds) { if (q < w) return k; q -= w } return kinds[0][0] }
   const ground = groundOf(m), wayIn = m.road.filter((r) => r[0] >= 5).flatMap((r) => { const p = pairs(r.slice(1)), o = []; for (let i = 1; i < p.length; i++) o.push([p[i - 1], p[i], r[0] / 2 + 0.5]); return o }), clearOf = ([x, y]) => !wayIn.some(([a, b, w]) => { const ex = b[0] - a[0], ey = b[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * ex + (y - a[1]) * ey) / (ex * ex + ey * ey || 1))); return Math.hypot(x - a[0] - ex * t, y - a[1] - ey * t) < w })
   const busyAt = [...m.buildings.map((q) => pairs(q.slice(3))), ...m.hero.map((h) => pairs(h.ring))], ours = (x, y, pad) => (fit ? fit.inside(x, y) || Math.hypot(x - fit.mid.x, y + fit.mid.z) < 26 : !!suit?.hits(x, y, pad + 1.5)), yard = gardens(m, site, ours, TREES[m.id.slice(0, 8)] || suit?.trees || { broad: 1 }).map((p) => ({ ...p, y: ground(p.x, p.y), z: -p.y }))
-  let green = [...yard, ...m.trees.filter(clearOf).map(([x, y, , r], i) => { const k = pick(i), small = k === 'sage' || k === 'saguaro' || k === 'prickly'; return { k, x, y: ground(x, y), z: -y, r: small ? Math.min(1.1, r * 0.5) : Math.max(1.5, r * (k === 'palm' || k === 'date' || k === 'coconut' ? 0.85 : 1.05)), near: Math.hypot(x - m.centre[0], y - m.centre[1]) < 150 } }), ...(suit?.plants || []).map(([k, x, y, r]) => ({ k, x, y: ground(x, y), z: -y, r }))]
+  let green = [...yard, ...m.trees.filter(clearOf).map(([x, y, , r], i) => { const k = pick(i), small = k === 'sage' || k === 'saguaro' || k === 'prickly'; return { k, x, y: ground(x, y), z: -y, r: small ? Math.min(1.1, r * 0.5) : Math.max(1.5, r * (k === 'palm' || k === 'date' || k === 'coconut' ? 0.85 : 1.05)), near: Math.hypot(x - m.centre[0], y - m.centre[1]) < 150 } }), ...(suit?.plants || []).map(([k, x, y, r, h, own]) => ({ k, x, y: ground(x, y), z: -y, r, h, own }))]
   if (garden) { green = garden.plant(green); groundMaps() }
   scene.add(grove(green, keep, air, world.batches))
   const leafy = crowns([...green, ...(fit ? fit.kit.plants.map((p) => { const q = fit.spot(p.u, p.v, p.y); return { ...p, x: q.x, y: q.y, z: q.z } }) : [])]).filter((c) => c[4] - c[3] > 1)
 
   // street lamps, kept off crossings, buildings and drives
-  const posts = lamps(m, (x, y) => !garden?.covered(x,y) && clearOf([x, y]) && !(fit ? fit.inside(x, y) : suit?.hits(x, y, 1)) && !busyAt.some((q) => inside(x, y, q)), keep, night, focal, world.streetLights); scene.add(posts.group)
+  const vacant = (x, y) => !garden?.covered(x, y) && !(fit ? fit.inside(x, y) : suit?.hits(x, y, 1)) && !busyAt.some((q) => inside(x, y, q))
+  const posts = lamps(m, (x, y) => clearOf([x, y]) && vacant(x, y), keep, night, focal, world.streetLights, overhead(country, site) && poleLines(m, vacant, 250, suit?.poles)); scene.add(posts.group)
 
   // people and traffic: guests and staff from the furniture, everyone else from the street map
   const hero = m.hero.map((h) => ccw(pairs(h.ring))), doors = fit ? fit.doors : suit ? Object.values(suit.rooms).filter((q) => !q.r.out && q.z.floor === 0 && suit.ahead(q) < 3).map((q) => { const t = q.r.turn * Math.PI / 180, o = q.r.d / 2 + 1.6, u = q.r.door || 0; return [q.r.at[0] + Math.sin(t) * o + Math.cos(t) * u, q.r.at[1] - Math.cos(t) * o + Math.sin(t) * u] }) : [], wet = [...m.area.water, ...m.area.pool].map((r) => pairs(r[0]))
-  const alive = life(scene, keep, night, m, { G, density: world.density, vehicles: world.vehicles, own: suit ? own : hero, film: world, doors, bays: fit?.bays, country, smart: /hotel|hilton|resort|pullman|loews|melia/i.test(m.name), blocked: (x, y) => (fit ? inside(x, y, fit.ring) : false) || wet.some((r) => inside(x, y, r)) }), crowds = []
+  const still_ = scene.children.length, alive = life(scene, keep, night, m, { G, density: world.density, vehicles: world.vehicles, own: suit ? own : hero, film: world, doors, bays: fit?.bays, dodge: [...(suit?.kerbside?.beds || []), ...posts.at.map((p) => [p.x, p.y, 0.24])], country, smart: /hotel|hilton|resort|pullman|loews|melia/i.test(m.name), blocked: (x, y) => (fit ? inside(x, y, fit.ring) : false) || wet.some((r) => inside(x, y, r)) }), crowds = []
   if (fit) alive.add({ kit: fit.kit, at: fit.at, y: G, turn: fit.rot, kind: fit.kind, box: fit.box, door: fit.door, staff: fit.staff, always: true, id: m.zones[0]?.zone })
   if (suit) {
     if (suit.kit.seats.length) alive.add({ kit: suit.kit, at: [0, 0], y: G, turn: 0, kind: 'pub', walk: false, always: true })
+    for (const q of suit.yards) if (q.kit.seats.length) alive.add({ ...q, y: G, kind: 'pub', walk: false, always: true })
     // each pool goes with the terrace it's nearest to; one on its own still has swimmers
     const home = new Map(), decks = Object.values(suit.rooms).filter((q) => q.r.out); for (const w of suit.pools) { const u = w[0].reduce((a, p) => a + p[0], 0) / w[0].length, v = w[0].reduce((a, p) => a + p[1], 0) / w[0].length, near = decks.map((q) => [Math.hypot(q.r.at[0] - u, q.r.at[1] - v) - Math.max(q.r.w, q.r.d) / 2, q]).sort((a, b) => a[0] - b[0])[0]; if (near && near[0] < 4) home.set(near[1], [...(home.get(near[1]) || []), w]); else alive.add({ kit: new Kit([]), at: [0, 0], y: G, turn: 0, kind: 'pool', walk: false, always: true, wet: [[w[0], G + w[1]]] }) }
-    for (const q of Object.values(suit.rooms)) crowds.push([q, alive.add({ kit: q.kit, wet: (home.get(q) || []).map(([r, h]) => [r, G + h]), at: q.r.at, y: G + q.y, turn: q.r.turn * Math.PI / 180, kind: q.r.type, box: [-q.r.w / 2, -q.r.d / 2, q.r.w / 2, q.r.d / 2], door: [q.r.door || 0, -q.r.d / 2 + 0.7], always: !!q.r.out, id: q.z.zone })])
+    for (const q of Object.values(suit.rooms)) crowds.push([q, alive.add({ kit: q.kit, wet: (home.get(q) || []).map(([r, h]) => [r, G + h]), at: q.r.at, y: G + q.y, turn: q.r.turn * Math.PI / 180, kind: q.r.type, box: [-q.r.w / 2, -q.r.d / 2, q.r.w / 2, q.r.d / 2], door: q.r.entry || [q.r.door || 0, -q.r.d / 2 + 0.7], always: !!q.r.out, id: q.z.zone })])
     suit.watch = (q, lots) => lots.forEach((l) => crowds.push([q, alive.add({ ...l, y: G + q.y }), true]))
   }
+
+  const moving = scene.children.slice(still_)
 
   // the venue: every floor as a plate inside clear walls
   const plates = [], skin = new Blocks(), lines = [], tall = Math.max(...m.hero.map((h) => h.h)), parts = m.hero.map((h) => ({ ...h, ring: ccw(pairs(h.ring)), holes: h.holes.map(pairs) }))
@@ -226,14 +243,22 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
   }
   Object.assign(ctl, { enableDamping: true, dampingFactor: 0.06, maxPolarAngle: 1.52, minDistance: fit ? 7 : suit ? 7 : 40, maxDistance: R * 5, autoRotate: !still, autoRotateSpeed: 0.35, zoomToCursor: true })
   // the plain view of wherever we are: straight there, no flight
-  const settleOn = () => { const [to, d, up, a] = frameOf(); cam.position.copy(eye([to, d, up], a)); ctl.target.copy(to); ctl.autoRotate = !still; if (W && H) { cam.fov = W < 600 ? 46 : 32 } ctl.update(0) }
+  const rest = () => { ctl.enableDamping = false; ctl.update(0); ctl.enableDamping = true }  // the spin left over from a drag, which would otherwise carry on from the next spot
+  const LOWEST = ctl.maxPolarAngle; let posed = null  // the lens of a camera put at a chosen spot, from the picture's shape
+  const settleOn = () => { rest(); posed = null; ctl.maxPolarAngle = LOWEST; const [to, d, up, a] = frameOf(); cam.position.copy(eye([to, d, up], a)); ctl.target.copy(to); ctl.autoRotate = !still; if (W && H) { cam.fov = W < 600 ? 46 : 32 } ctl.update(0) }
 
   const comp = new EffectComposer(rd, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType })), ao = new N8AOPass(scene, cam, 1, 1); Object.assign(ao.configuration, { aoRadius: 9, distanceFalloff: 1, intensity: 3.2, color: C('#4a3a2a'), gammaCorrection: false, halfRes: devicePixelRatio > 1 }); if (hand) ao.setQualityMode('High'); ao.autoDetectTransparency = false; ao.configuration.transparencyAware = false;  // what's see-through here is shadows, glows and glass: shading them separately meant drawing the scene three times
   if (!hand) configure(rd, scene, ao, world, mode)
   else if (world.msaa > 1) ao.beautyRenderTarget.samples = world.msaa
   comp.addPass(ao); const lens = focus(cam, ao, !!hand); lens.uniforms.at = focal; comp.addPass(lens); const vapour = clouds(cam, ao, keep, { G, R, tall, aim, dist, girth: fit ? 19 : wide * 0.95 }); comp.addPass(vapour); const film_ = finish(cam, ao, lens, vapour, !!hand); comp.addPass(film_); const antialias = hand?.resolveFilm ? hand.resolveFilm(hand.ratio) : new SMAAPass(); comp.addPass(antialias); const glint = studio(rd, scene, true)
   const photo = (hand ? hand.photography : lighting)({ rd, scene, cam, keep, air, night, fit, suit, G, glint, venue:m.id })
-  let W = 1, H = 1, plinth = null; const grain = () => { const r = hand?.ratio || rd.getPixelRatio(); rd.setSize(W, H); comp.setPixelRatio(r); comp.setSize(W, H); plinth?.size(H * r); lens.uniforms.px.value.set(1 / (W * r), 1 / (H * r)) }, size = () => { W = box.clientWidth || 1; H = box.clientHeight || 1; rd.setPixelRatio(chooseRatio(W, H)); grain(); cam.aspect = W / H; cam.fov = W < 600 ? 46 : 32; cam.updateProjectionMatrix() }, ro = new ResizeObserver(size); size(); ro.observe(box)
+  // how much sky each spot near the venue can see: worked out once, before the first picture that shows the building closed
+  const shade = hand ? null : (() => {
+    const span = Math.min(240, Math.max(96, wide * 2 + 56)), x = aim.x, y = -aim.z, by = span / 12, spots = Array.from({ length: 169 }, (_, i) => ground(x + (i % 13 - 6) * by, y + (Math.floor(i / 13) - 6) * by)), floor = Math.min(...spots) - 0.6
+    const tops = m.buildings.filter((b) => Math.hypot(b[3] - x, b[4] - y) < span * 0.6).map((b) => b[2] + b[0]), high = Math.min(150, Math.max(22, G + tall + 3 - floor, ...tops.map((h) => h + 3 - floor))), small = mode === 'smooth'
+    return openness({ rd, scene, keep, at: [x, -y], floor, span, high, moving, ...(small && { ways: 48, fine: 128, tall: 48 }) })
+  })(), shut = () => (fit ? !inn : !room() || !!room().r.out), shaded = () => { if (shade && !shade.done && shut()) shade.work() }
+  let W = 1, H = 1, plinth = null; const grain = () => { const r = hand?.ratio || rd.getPixelRatio(); rd.setSize(W, H); comp.setPixelRatio(r); comp.setSize(W, H); plinth?.size(H * r); lens.uniforms.px.value.set(1 / (W * r), 1 / (H * r)) }, size = () => { W = box.clientWidth || 1; H = box.clientHeight || 1; rd.setPixelRatio(chooseRatio(W, H)); grain(); cam.aspect = W / H; cam.fov = posed ? posed(W / H) : W < 600 ? 46 : 32; cam.updateProjectionMatrix() }, ro = new ResizeObserver(size); size(); ro.observe(box)
 
   const SKY = [[-0.32, '#1a2236'], [-0.1, '#4d5479'], [-0.01, '#c4959a'], [0.07, '#efc9a4'], [0.18, '#ece3d0'], [0.32, '#e0e8e7']].map(([a, c]) => [a, C(c)]), bg = new THREE.Color(); plinth = hand ? hand.dome(scene, keep, air) : stand(scene, keep, { R, low, base, angle, name: m.name })
   const skyDome = hand ? plinth : dome(scene, keep, air)
@@ -401,7 +426,7 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
   inView.lens = cam.position
   // when frames come slowly the picture is drawn a little less finely, down to one dot per pixel, so it always moves smoothly
   const beat = { ms: 16, n: 0, back: 0 }
-  const steady = (gap) => { if (mode !== 'auto' || gap > 250 || frames < 20) return; beat.ms += (gap - beat.ms) * 0.05; if (++beat.n < 50) return; const r = rd.getPixelRatio(), to = beat.ms > 23 ? Math.max(Math.min(1, best), r * 0.8) : beat.ms < 17.5 && beat.n > 400 && r < best && beat.back < 2 ? (beat.back++, Math.min(best, r * 1.25)) : r; if (Math.abs(to - r) > 0.01) { settled = to >= best - 0.01 ? 9 : to; rd.setPixelRatio(to); grain(); beat.n = 0; beat.ms = 18 } }
+  const steady = (gap) => { if (mode !== 'auto' || ratio || gap > 250 || frames < 20) return; beat.ms += (gap - beat.ms) * 0.05; if (++beat.n < 50) return; const r = rd.getPixelRatio(), to = beat.ms > 23 ? Math.max(Math.min(1, best), r * 0.8) : beat.ms < 17.5 && beat.n > 400 && r < best && beat.back < 2 ? (beat.back++, Math.min(best, r * 1.25)) : r; if (Math.abs(to - r) > 0.01) { settled = to >= best - 0.01 ? 9 : to; rd.setPixelRatio(to); grain(); beat.n = 0; beat.ms = 18 } }
   const loop = (now) => {
     frame = requestAnimationFrame(loop); steady(now - last); const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)); last = now; tick(dt, now)  // the first frame can be stamped earlier than the build ended: time must never run backwards
   }
@@ -427,14 +452,21 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
       // away. Everything below, including lighting and life, still ticks.
       if (heldFov) cam.fov=heldFov
       else direct(dt)
-    } else ctl.update(dt)
+    } else {
+      ctl.update(dt)
+      // From a spot on the street, turning can bring the camera round to where the ground is higher.
+      const e = cam.position, low = posed ? ground(e.x, -e.z) + 1.2 : -1e6
+      if (e.y < low) { e.y = low; cam.lookAt(ctl.target) }
+    }
     const roving = film && shot && !shot.plain ? '1' : ''; if (box.dataset.roving !== roving) { box.dataset.roving = roving; paintZones() }  // names are only in the way once the camera wanders
     // how near and far the camera can see is kept as tight as possible, so surfaces close together never flicker
     { const d = cam.position.distanceTo(ctl.target), up = Math.max(1, cam.position.y - G); cam.near = Math.min(120, Math.max(.09, Math.min(d, up * 1.6) * .035)); cam.far = d + R * 2.4 + 600; cam.updateProjectionMatrix() }
-    { const e = cam.position, x = e.x - aim.x, z = e.z - aim.z, L = Math.hypot(x, z) || 1, k = shown || fit || (film && shot && turnNo) ? 0 : 1 - THREE.MathUtils.smoothstep(Math.hypot(L, e.y - aim.y), dist * 1.3, dist * 1.9); sight.look.value.set(x / L, z / L, Math.max(0.05, (e.y - G - 2) / L) * 0.92, k); sight.lookAt.value.set(aim.x, G + 2, aim.z); sight.lookW.value = Math.min(45, wide * 0.8) }
+    { const e = cam.position, x = e.x - aim.x, z = e.z - aim.z, L = Math.hypot(x, z) || 1, k = shown || fit || (film && shot && turnNo) ? 0 : 1 - THREE.MathUtils.smoothstep(Math.hypot(L, e.y - aim.y), dist * 1.3, dist * 1.9); sight.look.value.set(x / L, z / L, Math.max(0.05, (e.y - G - 2) / L) * 0.92, k); sight.lookAt.value.set(aim.x, G + 2, aim.z); sight.lookW.value = Math.min(45, wide * 0.8); sight.lookL.value = L }
     ao.configuration.intensity = hand ? (whole ? 3.5 : 4.15) : whole ? 3.14 : 3.67
+    if (shade) { OPEN.openLight.value.set(shade.done ? 1 : 0, 0.16, 0.42); OPEN.openRoom.value.set(aim.x, aim.z, wide + 2, shut() ? 0 : wide + 9) }
+    focal.open.value += ((shown && !whole && !(film && shot) ? 1 : 0) - focal.open.value) * (lensNow ? 1 : Math.min(1, dt * 5))
     // the open room's walls on the camera's side come down
-    if (suit) { const q = room(), w = lipT; if (q && !q.r.out && !whole) { const t = q.r.turn * Math.PI / 180, c = Math.cos(t), n = Math.sin(t), x = cam.position.x - q.aim.x, y = q.aim.z - cam.position.z, u = (x * c + y * n) / (q.r.w / 2), v = (y * c - x * n) / (q.r.d / 2), S = THREE.MathUtils.smoothstep; air.lipA.value.set(q.r.at[0], q.r.at[1], c, n); air.lipB.value.set(q.r.w / 2, q.r.d / 2, G + q.y, q.gap); w.set(S(-v, 0.55, 0.9), S(u, 0.55, 0.9), S(v, 0.55, 0.9), S(-u, 0.55, 0.9)); air.lipS.value.lerp(w, lensNow ? 1 : Math.min(1, dt * 7)) } else air.lipB.value.set(0, 0, 0, 0) }
+    if (suit) { const q = room(), w = lipT; if (q && !q.r.out && !whole) { const t = q.r.turn * Math.PI / 180, c = Math.cos(t), n = Math.sin(t), x = cam.position.x - q.aim.x, y = q.aim.z - cam.position.z, u = (x * c + y * n) / (q.r.w / 2), v = (y * c - x * n) / (q.r.d / 2), S = THREE.MathUtils.smoothstep; air.lipA.value.set(q.r.at[0], q.r.at[1], c, n); air.lipB.value.set(q.r.w / 2, q.r.d / 2, G + q.y, q.gap); w.set(S(-v, 0.55, 0.9), S(u, 0.55, 0.9), S(v, 0.55, 0.9), S(-u, 0.55, 0.9)); const ease = lensNow ? 1 : Math.min(1, dt * 7); air.lipS.value.lerp(w, ease); air.lipN.value = q.edges?.length || 0; q.edges?.forEach((e, i) => { const o = (cam.position.x - e.a[0]) * e.n[0] - (cam.position.z + e.a[1]) * e.n[1], K = air.lipK.value[i]; air.lipE.value[i].set(...e.a, ...e.b); K.set(K.x + (S(o / e.h + 1, 0.55, 0.9) - K.x) * ease, e.reach, e.deep) }) } else air.lipB.value.set(0, 0, 0, 0) }
     const near = cam.position.distanceTo(ctl.target); if (suit && suit.step(dt)) rd.shadowMap.needsUpdate = true; bolt = sky.step(dt, cam.position, ctl.target, night.value, !!(fit ? inn : shown && !room().r.out)); hemi.groundColor.copy(whole ? INDOORS : below); const haze = sky.now?.fog ? 1 : sky.now?.rain > 0.5 || sky.now?.snow ? 0.4 : 0; scene.fog.near = haze ? near * (sky.now.fog ? 0.55 : 0.9) : 1e6; scene.fog.far = haze ? near * 1.35 + (sky.now.fog ? 60 : 700) : 2e6; if (fit?.step(dt)) rd.shadowMap.needsUpdate = true; { const t = fit ? near < 190 : !!shown, q = t ? 42 : Math.round(Math.min(280, Math.max(110, dist * 0.62))); cast(q, t ? (fit ? fit.aim : suit.rooms[shown].aim) : aim) }
     if (hand) {
       const dark = night.value
@@ -453,11 +485,12 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
       scene.environmentIntensity = whole ? .57 : .34 + .08 * dark
       film_.exposure.value = whole ? 1.03 + dark * .09 : .87 + dark * .46
       if (!haze) {
-        // Distance haze remains in world units as the camera moves.
+        // Distance haze remains in world units as the camera moves. On a clear day you can see right across the suburb; cloud and dusk thicken the air.
         scene.fog.color.copy(bg).lerp(grey.set('#313a60'), dark*.68)
         const map = THREE.MathUtils.smoothstep(near, 135, 1650)
+        const thick = Math.min(1, (sky.now?.cloud || 0) * .7)
         scene.fog.near = Math.max(12, near * (.74 + .23 * map))
-        scene.fog.far = near * (1.68 + map * 1.53) + (site === 'dry' ? 1660 : 760 + 530 * dark)
+        scene.fog.far = near * (1.68 + map * 1.53) + (site === 'dry' ? 2300 - 640 * thick : 1900 - 900 * thick - 320 * dark)
       }
       // Ground-level sky gives way to the map backdrop at altitude.
       skyDome.sky.visible = near < 730 && cam.position.y - G < 485
@@ -472,7 +505,7 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
     const t0 = performance.now(); if (near < 1900) { alive.step(dt, still); if (!render) return; cam.updateMatrixWorld(); frustum.setFromProjectionMatrix(PV.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); alive.draw(fit ? fit.cut : 99, night.value, inView) }
     if (!render) return; const t1 = performance.now(); if (world.batches) {
       cam.updateMatrixWorld()
-      world.batches.update(cam, inView.height, rd.shadowMap.needsUpdate)
+      world.batches.update(cam, inView.height, rd.shadowMap.needsUpdate, !hand && !fit && !room())
       if (garden.horizon) garden.horizon.visible = near < 760 && cam.position.y - G < 420
     }
     photo.render(room(), whole, near, level_)
@@ -496,7 +529,7 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
   // shows one zone's room, or with none the whole building. Everything jumps to its end state: the crossfade covers it
   const reach = (n, zone) => {
     air.roomPose.value.set(1,0,0,0)
-    whole = false; level_ = n; if (fit) { shelter(); inn = n > 0; view = n > 1 && fit.upper || fit.near; Z.forEach((k) => { k.mat.opacity = inn ? 0.12 : 0.38 }); fit.open(n, true); settle(); rd.shadowMap.needsUpdate = true; return } if (!suit) return
+    whole = false; level_ = n; if (fit) { shelter(); inn = n > 0; view = n > 1 && fit.upper || fit.near; Z.forEach((k) => { k.mat.opacity = inn ? 0.12 : 0.38 }); fit.open(n, true); settle(); rd.shadowMap.needsUpdate = true; if (frames) shaded(); return } if (!suit) return
     const q = n ? suit.rooms[zone] : null, o = q?.hole?.userData; side = zone; inn = !!q; shown = q ? zone : null; shelter(q); tight = null; suit.open(shown, true); settle()
     slice.value.set(q ? q.aim.x : 0, q ? G + (q.cut ?? q.y + 2) : 0, q ? q.aim.z : 0, q ? Math.max(70, q.dist * 1.5) : 0); level.to = slice.value.y
     seenIn()
@@ -508,7 +541,7 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
     }
     air.pitT.value = q ? q.r.turn * Math.PI / 180 : 0; air.pit.value.set(o ? o.at[0] : 0, o ? -o.at[1] : 0, o ? o.w / 2 : 0, o ? o.d / 2 : 0); air.pitY.value = o ? G - 0.6 : 1e6
     if (o) { const c = Math.cos(air.pitT.value), n = Math.sin(air.pitT.value); alive.hole = (x, y) => { const a = x - o.at[0], b = y - o.at[1]; return Math.abs(a * c + b * n) < o.w / 2 && Math.abs(-a * n + b * c) < o.d / 2 } } else alive.hole = null
-    if (town) town.castShadow = !q; rd.shadowMap.needsUpdate = true; paintZones()
+    if (town) town.castShadow = !q; rd.shadowMap.needsUpdate = true; paintZones(); if (frames) shaded()
   }
   function leaveEarth() {
     earth?.dispose()
@@ -524,6 +557,26 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
     where = at
     reach(n,zone)
     open()
+  }
+  // the camera at a chosen spot, looking at the closed building or its street. eye and aim are metres east, north and up from the venue's floor
+  function pose({ eye: e, aim: to, fov }) {
+    cut(() => {
+      onEarth?.('')
+      leaveEarth()
+      where = 'close'
+      reach(0, null)
+      shot = null
+      if (film) onMode?.(false)
+      film = likes = false
+      rest()
+      cam.position.set(e[0], G + e[2], -e[1])
+      ctl.target.set(to[0], G + to[2], -to[1])
+      ctl.maxPolarAngle = Math.max(LOWEST, cam.position.clone().sub(ctl.target).angleTo(UP_AXIS))  // it can look up from the footpath, and no lower than it starts
+      posed = (shape) => fov * (1 + THREE.MathUtils.clamp((1.17 - shape) * .64, 0, .38))  // a tall, narrow screen sees a little more to either side
+      cam.fov = posed(W / H)
+      ctl.autoRotate = false
+      ctl.update(0)
+    })
   }
   function finishLanding() {
     const { n,zone,at } = destination
@@ -585,7 +638,7 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
   open()
   // Shaders are prepared off to the side before the first frame, so opening a venue doesn't freeze the page. See-through surfaces are drawn in one go rather than back then front, which would prepare them again every frame.
   let gone = false; scene.traverse((o) => [o.material].flat().forEach((q) => { if (q?.transparent) q.forceSinglePass = true })); rd.setRenderTarget(ao.beautyRenderTarget); rd.compile(scene, cam); rd.setRenderTarget(null); const asked = performance.now()
-  const begin = () => { if (gone || hand) return; if (performance.now() - asked < 4000 && !rd.info.programs.every((q) => q.isReady())) { setTimeout(begin, 40); return } last = performance.now(); frame = requestAnimationFrame(loop) }; begin()
+  const begin = () => { if (gone || hand) return; if (performance.now() - asked < 4000 && !rd.info.programs.every((q) => q.isReady())) { setTimeout(begin, 40); return } shaded(); last = performance.now(); frame = requestAnimationFrame(loop) }; begin()
   // Uploaded model bitmaps have been released, so restoring this context
   // in place would leave black textures. The host can rebuild the selected
   // room in a new canvas with smaller render targets.
@@ -600,8 +653,9 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
   if (start?.at === 'earth') go(0,start.side,'earth')
   return {
     fit: fit ? { levels: fit.levels, note: fit.note } : suit && { levels: suit.levels, note: suit.note },
-    go,
-    film(on) { if (still) return; likes = on; if (on === film) return; if (earth?.phase) { film=on; onMode?.(on); return } cut(() => { film = on; onMode?.(on); if (on) { plan(); roll(); if (!shot) { film = false; onMode?.(false) } else wallsUp() } else { shot = null; wallsUp(); settleOn() } }, 700) },
+    go, pose,
+    // later: from the next place on, leaving this one as it is
+    film(on, later) { if (still) return; likes = on; if (later || on === film) return; if (earth?.phase) { film=on; onMode?.(on); return } cut(() => { film = on; onMode?.(on); if (on) { plan(); roll(); if (!shot) { film = false; onMode?.(false) } else wallsUp() } else { shot = null; wallsUp(); settleOn() } }, 700) },
     weather(w) { sky.set(w); settle(); want = null; if (kept) light(...kept); if (hour) alive.clock(hour[0], sky.now, hour[1]) },
     // the venue's own day and time, in minutes from Monday; quiet: zones with nothing scheduled
     clock(t, quiet) { hour = [t, quiet]; alive.clock(t, sky.now, quiet) },
@@ -629,7 +683,7 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
     holdCamera(on) {
       heldFov=on && clean && film ? cam.fov : 0
     },
-    perf: { rd, comp, scene, ao, lens, vapour, key },  // for measuring
+    shade, perf: { rd, comp, scene, ao, lens, vapour, key },  // for measuring
     // ---- for film. Whether everything needed for a true first frame has arrived; one frame, dt seconds on; and a chosen kind of shot: n, zone and at as in go()
     ready: () => (!earth || !!earth.phase) && rd.info.programs.every((q) => q.isReady()) && !alive.folk.waiting,
     frame(dt, offset) {
@@ -678,6 +732,7 @@ export function build(box, m, { onPick, onHover, onMode, onEarth, onLost, still,
       ctl.dispose()
       bin.forEach(o => o.dispose())
       glint.end()
+      shade?.end()
       film_.dispose()
       antialias.dispose()
       lens.dispose()

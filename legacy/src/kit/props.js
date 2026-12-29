@@ -6,6 +6,7 @@ import { MAT, read } from './surface.js'
 import { laptop, till, monitor } from './world/devices.js'
 import { consoleCase } from './world/cardio.js'
 import { axle } from './life/exercise.js'
+import { wood } from './world/oldtree.js'
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z), M4 = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler(), NM = new THREE.Matrix3(), T1 = V(), PI = Math.PI
 // A: takes the first colour given, B the second. A number after it darkens or lightens: 'A.8'
@@ -99,7 +100,40 @@ export const LIB = {
   stool_ring: [(m) => { for (let i = 0; i < 4; i++) { const a = 0.785 + i * 1.571; m.leg(Math.sin(a) * 0.2, 0, Math.cos(a) * 0.2, Math.sin(a) * 0.12, 0.67, Math.cos(a) * 0.12, 0.009, 0.01, 'B') } m.ring(0, 0.24, 0, 0.172, 0.008, 'B'); m.turn(0, 0.665, 0, [[0.14, 0], [0.18, 0.012], [0.182, 0.034], [0.165, 0.045], [0, 0.036]], 'A', { n: 22 }) }, 0.36, 0.36, 0.71],
   stool_back: [(m) => { four((s, t) => m.leg(s * 0.21, 0, t * 0.2, s * 0.16, 0.65, t * 0.15, 0.011, 0.014, 'B')); for (const s of [-1, 1]) m.leg(s * 0.19, 0.24, -0.185, s * 0.19, 0.24, 0.185, 0.008, 0.008, 'B', 5); m.leg(-0.19, 0.28, 0.185, 0.19, 0.28, 0.185, 0.008, 0.008, 'B', 5); m.pad(0, 0.63, 0, 0.42, 0.1, 0.41, 'A'); m.arc(0.21, -1.45, 1.45, 0.74, 0.24, 0.04, 'A', { lean: 0.08, drop: 0.35 }) }, 0.42, 0.42, 0.98],
   stool_drum: [(m) => { m.turn(0, 0, 0, [[0.16, 0], [0.18, 0.02], [0.165, 0.3], [0.18, 0.66], [0.175, 0.7], [0, 0.705]], 'A', { n: 20 }) }, 0.36, 0.36, 0.7],
+  // a pub's bar stool: turned legs, a square studded pad
+  stool_turned: [(m) => {
+    const at = (s, t, y) => [s * (0.185 - y * 0.115), y, t * (0.185 - y * 0.115)]
+    four((s, t) => { for (const [a, b, p, q] of [[0, 0.17, 0.011, 0.016], [0.17, 0.2, 0.021, 0.021], [0.2, 0.4, 0.015, 0.019], [0.4, 0.43, 0.024, 0.024], [0.43, 0.64, 0.018, 0.014]]) m.leg(...at(s, t, a), ...at(s, t, b), p, q, 'B', 9) })
+    for (const [y, a, b] of [[0.15, [-1, 1], [1, 1]], [0.15, [-1, -1], [1, -1]], [0.23, [-1, -1], [-1, 1]], [0.23, [1, -1], [1, 1]]]) m.leg(...at(...a, y), ...at(...b, y), 0.009, 0.009, 'B', 7)
+    m.box(0, 0.625, 0, 0.3, 0.03, 0.3, 'B'); m.pad(0, 0.645, 0, 0.36, 0.075, 0.36, 'A', { e: 0.36 })
+  }, 0.38, 0.38, 0.72],
+  // Teddy's: a plank on black steel, for the window ledge
+  stool_board: [(m) => {
+    four((s, t) => m.leg(s * 0.19, 0, t * 0.14, s * 0.155, 0.665, t * 0.105, 0.011, 0.011, 'B', 6)); for (const t of [-1, 1]) m.leg(-0.178, 0.23, t * 0.128, 0.178, 0.23, t * 0.128, 0.008, 0.008, 'B', 6)
+    m.box(0, 0.665, 0, 0.44, 0.038, 0.31, 'A', { r: 0.01 })
+  }, 0.44, 0.32, 0.71],
+  // Teddy's: a round leather seat, an oval timber back on a brass strap
+  stool_oval: [(m) => {
+    four((s, t) => m.leg(s * 0.205, 0, t * 0.205, s * 0.125, 0.645, t * 0.125, 0.011, 0.016, 'B', 8)); m.ring(0, 0.25, 0, 0.236, 0.006, '#1b1b1c|steel', { n: 26 })
+    m.turn(0, 0.64, 0, [[0.17, 0], [0.2, 0.012], [0.208, 0.04], [0.19, 0.068], [0.1, 0.076], [0, 0.074]], 'A', { n: 24 })
+    m.box(0, 0.6, -0.2, 0.05, 0.34, 0.012, '#b98546|brass', { r: 0.004, rx: -0.12 }); m.arc(0.25, -0.86, 0.86, 0.8, 0.17, 0.02, 'B', { lean: 0.1, drop: 0.3, n: 14 })
+  }, 0.45, 0.45, 0.98],
+  // Teddy's: the bar's own, with no back
+  stool_disc: [(m) => {
+    four((s, t) => m.leg(s * 0.2, 0, t * 0.2, s * 0.12, 0.645, t * 0.12, 0.011, 0.016, 'B', 8)); m.ring(0, 0.25, 0, 0.232, 0.006, '#1b1b1c|steel', { n: 26 })
+    m.turn(0, 0.64, 0, [[0.17, 0], [0.2, 0.012], [0.208, 0.04], [0.19, 0.068], [0.1, 0.076], [0, 0.074]], 'A', { n: 24 })
+  }, 0.42, 0.42, 0.72],
+  // Teddy's dining: a velvet shell held in a thin brass hoop. Seat at 0.48
+  chair_hoop: [(m) => {
+    for (const s of [-1, 1]) { m.rod([[s * 0.255, 0, 0.215], [s * 0.262, 0.42, 0.2], [s * 0.268, 0.69, 0.13], [s * 0.21, 0.755, -0.12], [0, 0.785, -0.262]], 0.009, 'B', { n: 18 }); m.leg(s * 0.21, 0, -0.23, s * 0.17, 0.5, -0.19, 0.008, 0.01, 'B', 7) }
+    m.pad(0, 0.38, 0.015, 0.49, 0.11, 0.47, 'A', { e: 0.55 }); m.arc(0.238, -1.72, 1.72, 0.46, 0.3, 0.045, 'A', { lean: 0.05, drop: 0.3, n: 18 })
+  }, 0.56, 0.52, 0.8],
   // ---- lounge seating. Seat at 0.44
+  // Teddy's lounge: a fat curl of a back carried on two arms, over a drum of a seat
+  arm_curl: [(m) => {
+    m.turn(0, 0, 0.02, [[0.2, 0], [0.23, 0.02], [0.225, 0.2], [0.2, 0.24]], 'A.8', { n: 24 }); m.pad(0, 0.22, 0.03, 0.62, 0.22, 0.6, 'A', { e: 0.62 })
+    for (const s of [-1, 1]) { m.leg(s * 0.29, 0, 0.02, s * 0.3, 0.55, 0, 0.055, 0.07, 'A.92', 14) } m.arc(0.31, -1.95, 1.95, 0.46, 0.27, 0.13, 'A', { lean: 0.02, drop: 0.06, n: 22, squash: 0.94 })
+  }, 0.76, 0.66, 0.73],
   arm_tub: [(m) => { four((s, t) => m.leg(s * 0.24, 0, t * 0.23, s * 0.21, 0.17, t * 0.2, 0.012, 0.018, 'B')); m.pad(0, 0.15, 0, 0.68, 0.18, 0.64, 'A.9', { e: 0.6 }); m.pad(0, 0.28, 0.05, 0.54, 0.17, 0.54, 'A'); m.arc(0.31, -2, 2, 0.24, 0.5, 0.105, 'A', { lean: 0.06, drop: 0.3, n: 18 }) }, 0.72, 0.68, 0.74],
   // timber frame with loose cushions
   arm_open: [(m) => { for (const s of [-1, 1]) { m.leg(s * 0.33, 0, 0.3, s * 0.32, 0.56, 0.27, 0.014, 0.018, 'B'); m.leg(s * 0.33, 0, -0.34, s * 0.32, 0.52, -0.22, 0.014, 0.018, 'B'); m.box(s * 0.325, 0.54, 0.02, 0.055, 0.025, 0.6, 'B', { r: 0.01 }); m.box(s * 0.31, 0.24, 0, 0.03, 0.05, 0.56, 'B') } m.pad(0, 0.28, 0.02, 0.58, 0.16, 0.6, 'A'); m.pad(0, 0.4, -0.25, 0.58, 0.46, 0.15, 'A', { rx: -0.22 }) }, 0.7, 0.72, 0.8],
@@ -107,6 +141,18 @@ export const LIB = {
   // parts sofas and benches are made up from, each filling one metre each way before it's sized
   pad: [(m) => m.pad(0, 0, 0, 1, 1, 1, 'A')], block: [(m) => m.box(0, 0, 0, 1, 1, 1, 'A', { r: 0.09, n: 2 })],
   scatter: [(m) => m.pad(0, 0, 0, 0.42, 0.42, 0.15, 'A', { e: 0.6 })],
+  // the back of a chesterfield, a metre wide: deep buttons, the leather folded into diamonds between them, a roll along the top
+  chester: [(m) => {
+    const X = 48, Y = 16, R = 7, P = [], I = []
+    for (let j = 0; j <= Y + R; j++) for (let i = 0; i <= X; i++) {
+      const seam = Math.min(1, 0.25 + Math.min(i, X - i) / 2.5), a = (i + j) / 8, b = (i - j) / 8, puff = Math.sqrt(Math.abs(Math.sin(PI * a) * Math.sin(PI * b))), t = -0.9 + ((j - Y) / R) * 4
+      if (j <= Y) P.push(i / X - 0.5, 0.015 + (j / Y) * 0.385, 0.026 + 0.062 * puff * seam); else P.push(i / X - 0.5, 0.437 + 0.047 * Math.sin(t), 0.034 + 0.06 * Math.cos(t) * seam)
+    }
+    // folds run corner to corner, so each square is split along whichever fold crosses it
+    for (let j = 0; j < Y + R; j++) for (let i = 0; i < X; i++) { const a = j * (X + 1) + i, b = a + 1, c = a + X + 1, d = c + 1; I.push(...((i - j) % 8 ? [a, b, c, b, d, c] : [a, b, d, a, d, c])) }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setIndex(I); g.computeVertexNormals(); m.add(g, 'A')
+    for (const j of [4, 8, 12]) for (let i = j % 8; i <= X; i += 8) if (i && i < X) m.ball(i / X - 0.5, 0.015 + (j / Y) * 0.385, 0.034, 0.011, 0.011, 0.008, 'A.6', { n: 7, m: 5 })
+  }],
   tuft: [(m) => { m.pad(0, 0, 0, 0.6, 0.55, 0.18, 'A', { e: 0.36 }); for (const [x, y] of [[-0.15, 0.17], [0.15, 0.17], [0, 0.29], [-0.15, 0.41], [0.15, 0.41]]) m.ball(x, y, 0.083, 0.014, 0.014, 0.008, 'A.55', { n: 7, m: 5 }) }],
   pouf: [(m) => m.turn(0, 0, 0, [[0.2, 0], [0.23, 0.03], [0.235, 0.36], [0.2, 0.42], [0, 0.43]], 'A', { n: 24 }), 0.44, 0.44, 0.43],
   // ---- table parts
@@ -184,6 +230,8 @@ export const LIB = {
   globe: [(m) => { m.ball(0, 1, 0, 1, 1, 1, '#ffedc9|glow', { n: 20, m: 14 }); m.turn(0, 1.86, 0, [[0.4, 0], [0.4, 0.22], [0, 0.24]], 'A', { n: 14 }) }],
   drop: [(m) => m.turn(0, 0, 0, [[0, 0], [0.55, 0.12], [0.95, 0.5], [1, 0.8], [0.72, 1.3], [0.24, 2], [0.1, 2.5], [0, 2.52]], '#fff6e4|glow', { n: 26 })],
   wicker: [(m) => { m.turn(0, 0, 0, [[0.7, 0], [0.98, 0.35], [1, 0.7], [0.7, 1.15], [0.2, 1.4]], 'A|cane', { n: 26 }); for (const y of [0, 0.7, 1.15]) m.ring(0, y, 0, y === 0.7 ? 1.01 : 0.71, 0.03, 'A.7', { n: 28 }); m.ball(0, 0.6, 0, 0.3, 0.3, 0.3, '#ffe6b4|glow') }],
+  // a wide shallow shade that flares out like a trumpet, white inside
+  flare: [(m) => { m.turn(0, 0, 0, [[1, 0], [1, 0.045], [0.7, 0.11], [0.42, 0.24], [0.2, 0.5], [0.11, 0.86], [0, 0.88]], 'A', { n: 36 }); m.turn(0, 0.03, 0, [[0.97, 0], [0, 0.02]], '#ffe8bd|glow', { n: 30 }); m.ball(0, 0.03, 0, 0.13, 0.08, 0.13, '#b98a42|brass') }],
   cone: [(m) => { m.turn(0, 0, 0, [[1, 0], [0.96, 0.05], [0.3, 1.9], [0.16, 2.3], [0, 2.32]], 'A', { n: 24 }); m.turn(0, 0.04, 0, [[0.95, 0], [0.3, 1.7], [0, 1.72]], '#d9a24a|brass', { n: 24 }); m.ball(0, 0.35, 0, 0.36, 0.36, 0.36, '#ffe6b4|glow') }],
   // rows of hung gold leaves, like Glass and the lobby at West Palm Beach
   chandelier: [(m) => { m.box(0, 1.1, 0, 2.6, 0.03, 0.5, GOLD); for (let i = 0; i < 90; i++) { const x = m.rnd(-1.25, 1.25), z = m.rnd(-0.22, 0.22), y = m.rnd(0, 0.85) * (0.55 + 0.45 * Math.cos(x * 1.1)); m.leg(x, y + 0.12, z, x, 1.1, z, 0.0016, 0.0016, '#8a7040', 3); m.box(x, y, z, 0.075, 0.13, 0.006, i % 3 ? '#f1cf86|glow' : GOLD, { r: 0, ry: m.rnd(0, 3) }) } }],
@@ -319,6 +367,10 @@ export const LIB = {
   jug: [(m) => { m.turn(0, 0, 0, [[0.038, 0], [0.044, 0.01], [0.036, 0.075], [0.041, 0.1], [0.038, 0.1], [0.034, 0.08], [0, 0.078]], CHROME, { n: 16 }); m.rod([[0.042, 0.09, 0], [0.072, 0.075, 0], [0.066, 0.03, 0], [0.044, 0.022, 0]], 0.005, CHROME) }],
   // ---- parts of rooms, a metre each way before they're sized
   rod: [(m) => m.leg(0, -0.5, 0, 0, 0.5, 0, 1, 1, 'A', 10)],
+  rod_cut: [(m) => m.leg(0, -0.5, 0, 0, 0.5, 0, 1, 1, 'A', 10)],
+  // clear roofing, a metre square
+  sheet_clear: [(m) => m.see(() => m.box(0, 0, 0, 1, 0.012, 1, 'A', { r: 0 }))],
+  old_tree: [(m) => wood(m, 'A')],
   column: [(m) => { m.box(0, 0, 0, 0.62, 0.035, 0.62, 'B', { r: 0 }); m.turn(0, 0.035, 0, [[0.29, 0], [0.3, 0.012], [0.25, 0.03], [0.22, 0.045]], 'B', { n: 26 }); m.turn(0, 0.075, 0, [[0.215, 0], [0.218, 0.3], [0.185, 0.8]], 'A', { n: 26 }); m.turn(0, 0.87, 0, [[0.2, 0], [0.21, 0.012], [0.19, 0.02], [0.22, 0.05], [0.29, 0.085], [0.27, 0.09]], 'B', { n: 26 }); m.box(0, 0.955, 0, 0.62, 0.045, 0.62, 'B', { r: 0 }); for (let i = 0; i < 12; i++) m.ball(Math.sin(i * 0.524) * 0.23, 0.915, Math.cos(i * 0.524) * 0.23, 0.045, 0.028, 0.03, 'B', { ry: i * 0.524, n: 7, m: 5 }) }],
   curtain: [(m) => { const n = 60, P = [], I = []; for (let j = 0; j < 2; j++) for (let i = 0; i <= n; i++) P.push(i / n - 0.5, j, Math.sin(i * 0.95) * 0.5 * (0.85 + 0.15 * Math.sin(i * 0.31))); for (let i = 0; i < n; i++) I.push(i, i + 1, i + n + 1, i + 1, i + n + 2, i + n + 1); const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setIndex(I); g.computeVertexNormals(); m.add(g, 'A') }],
   // hinged at x = 0, reaching to x = 1
@@ -327,6 +379,14 @@ export const LIB = {
   sculpture: [(m) => { for (const [w, q] of [[0, 1], [2.1, 0.85], [4.2, 0.92]]) m.rod(Array.from({ length: 15 }, (_, i) => { const t = i / 14, a = w + t * 7.5; return [Math.cos(a) * 0.42 * Math.sin(t * 2.7 + 0.35), t * q, Math.sin(a) * 0.42 * Math.sin(t * 2.7 + 0.35)] }), 0.045, CHROME, { n: 90, k: 9 }) }],
   barbell: [(m) => { m.leg(-1.05, 0, 0, 1.05, 0, 0, 0.014, 0.014, CHROME, 10); for (const s of [-1, 1]) { m.leg(s * 0.72, 0, 0, s * 0.78, 0, 0, 0.225, 0.225, 'A', 24); m.leg(s * 0.79, 0, 0, s * 0.83, 0, 0, 0.16, 0.16, '#1f2022', 20) } }],
   sink: [(m) => { m.turn(0, 0, 0, [[0.12, 0], [0.2, 0.05], [0.225, 0.13], [0.21, 0.13], [0.17, 0.05], [0, 0.03]], CHINA, { n: 26 }); m.rod([[0, 0, -0.24], [0, 0.26, -0.24], [0, 0.29, -0.16], [0, 0.24, -0.1]], 0.011, CHROME) }],
+  // a gas log fire, a metre across: a few logs on embers. The flames are painted by whichever room has one.
+  flames: [(m) => {
+    for (const [x, z, r] of [[-0.25, 0.05, 0.16], [0.2, 0.06, -0.14], [-0.02, -0.04, 0.05], [0.02, 0.12, 0.3]]) m.leg(x - 0.2, 0.05 - r * 0.2, z - r * 0.2, x + 0.2, 0.05 + r * 0.2, z + r * 0.2, 0.034, 0.028, '#2c1d14|wood', 9)
+    for (let i = 0; i < 22; i++) { const x = -0.42 + i * 0.04, z = 0.02 + 0.07 * Math.sin(i * 2.3); m.ball(x, 0.03, z, 0.018, 0.012, 0.016, ['#ff6a1c|glow', '#c9380c|glow', '#3a1a10|wood'][i % 3], { n: 6, m: 4 }) }
+  }],
+  // a gaming machine: a tall cabinet, two lit screens, a shelf of buttons
+  machine: [(m) => { m.box(0, 0, -0.06, 0.62, 1.2, 0.5, '#17181b|glaze', { r: 0.02 }); m.box(0, 1.16, -0.1, 0.62, 0.52, 0.32, '#17181b|glaze', { r: 0.02 }); m.box(0, 0.6, 0.24, 0.6, 0.07, 0.2, '#2a2b30|glaze', { r: 0.015, rx: 0.14 }); for (let i = 0; i < 5; i++) m.leg(-0.2 + i * 0.1, 0.672, 0.27, -0.2 + i * 0.1, 0.682, 0.27, 0.02, 0.02, ['#ff9b54|glow', '#6fd1ff|glow'][i % 2], 10); m.box(0, 0.78, 0.192, 0.5, 0.33, 0.01, 'A'); m.box(0, 1.24, 0.062, 0.5, 0.34, 0.01, 'B'); m.box(0, 1.66, -0.09, 0.56, 0.05, 0.3, 'A') }, 0.64, 0.66, 1.7],
+  keg: [(m) => m.turn(0, 0, 0, [[0.17, 0], [0.195, 0.01], [0.195, 0.05], [0.185, 0.07], [0.2, 0.1], [0.203, 0.2], [0.196, 0.21], [0.203, 0.22], [0.203, 0.38], [0.196, 0.39], [0.203, 0.4], [0.2, 0.5], [0.185, 0.53], [0.195, 0.55], [0.195, 0.6], [0.18, 0.6], [0.17, 0.55], [0, 0.545]], CHROME, { n: 22 }), 0.4, 0.4, 0.6],
   extinguisher: [(m) => { m.turn(0, 0, 0, [[0.07, 0], [0.075, 0.02], [0.075, 0.36], [0.05, 0.42], [0.02, 0.44], [0.02, 0.48], [0, 0.49]], '#b32a25|glaze', { n: 16 }) }],
 }
 // what each is made of unless its colour says otherwise, and the colours it comes in if none are given
@@ -334,15 +394,15 @@ const W = 'wood', S = 'steel', L = 'leather', CL = 'cloth', VE = 'velvet', GZ = 
 export const MADE = {
   picnic: [W],
   massage: [CL,W,'#b3b498',WALNUT],
-  chair_mid: [W, W], chair_bent: [W], chair_tub: [VE, W, , WALNUT], chair_pad: [L, W, , DW], chair_cafe: [W], chair_shell: [CL, BR, , '#b98f4a'], chair_gold: [BR, CL, , '#f3ecdc'], desk_chair: [CL], stool_ring: [W, S, , DW], stool_back: [L, W, , DW], stool_drum: [W],
-  arm_tub: [VE, W, , WALNUT], arm_open: [CL, W, , WALNUT], arm_wing: [CL, W, , WALNUT], pad: [CL], block: [CL], scatter: [CL], tuft: [L], pouf: [VE], pedestal: [S], tulip: [BR], leg: [W], round: [W], drape: [CL], setting: [CL], napkin: [CL], posy: ['food', GZ, '#e58fa2', '#d9d2c4'], orchid: ['paint', GZ, , '#efe9dc'], menu: [], book: [], books: [],
+  chair_mid: [W, W], chair_bent: [W], chair_tub: [VE, W, , WALNUT], chair_pad: [L, W, , DW], chair_cafe: [W], chair_shell: [CL, BR, , '#b98f4a'], chair_gold: [BR, CL, , '#f3ecdc'], desk_chair: [CL], stool_ring: [W, S, , DW], stool_back: [L, W, , DW], stool_drum: [W], stool_turned: [L, W, '#1d1c1d', '#4a2a1c'], stool_board: [W, S, '#b98a55', '#1c1d1f'], stool_oval: [L, W, '#39452f', '#3a241a'], stool_disc: [L, W, '#8d8872', '#5a3822'], chair_hoop: [VE, BR, '#15493c', '#b08a4e'],
+  arm_tub: [VE, W, , WALNUT], arm_curl: [VE, , '#b8401f'], arm_open: [CL, W, , WALNUT], arm_wing: [CL, W, , WALNUT], pad: [CL], block: [CL], scatter: [CL], tuft: [L], chester: [L], machine: ['glow', 'glow', '#8a3fb8', '#e0a02c'], pouf: [VE], pedestal: [S], tulip: [BR], leg: [W], round: [W], drape: [CL], setting: [CL], napkin: [CL], posy: ['food', GZ, '#e58fa2', '#d9d2c4'], orchid: ['paint', GZ, , '#efe9dc'], menu: [], book: [], books: [],
   espresso: [GZ], grinder: [GZ, , '#2a2b2d'], taps: ['steel', , '#c3c8ca'], spirit: ['bottle'], tall_bottle: ['bottle'], squat: ['bottle'], chafer: ['food', , '#c9853c'], paper_cup: ['paint', , '#d9b48a'], cup_stack: ['paint', , '#f2ede2'],
-  dome: [S], globe: [BR, , '#c79a4a'], wicker: ['cane', , '#c39a62'], cone: [BR, , '#b98a42'], drum: ['glow', , '#f6e3bd'], hoop: [BR, , '#b98a42'], table_lamp: [GZ, , '#3f6f8a'], floor_lamp: [BR, , '#8d7040'], sconce: [BR, , '#c79a4a'], tube: [BR, , '#8d7040'], fan: [S, W, '#3a3632', WALNUT], spot: [S, , '#1f2022'],
+  dome: [S], globe: [BR, , '#c79a4a'], wicker: ['cane', , '#c39a62'], cone: [BR, , '#b98a42'], flare: [S, , '#1d1b19'], drum: ['glow', , '#f6e3bd'], hoop: [BR, , '#b98a42'], table_lamp: [GZ, , '#3f6f8a'], floor_lamp: [BR, , '#8d7040'], sconce: [BR, , '#c79a4a'], tube: [BR, , '#8d7040'], fan: [S, W, '#3a3632', WALNUT], spot: [S, , '#1f2022'],
   salon_chair: [L, , '#1f2123'], basin: [L, GZ, '#1f2123', '#26282a'], dryer: ['glaze', , '#1c1d1f'], brushes: ['glaze', , '#1f2123'], product: ['glaze'], tub_jar: ['glaze'], treadmill: ['paint', , '#c9cdd0'], bike: ['glow', , '#8cc6dc'], kettlebell: ['paint'], weight: ['paint', , '#232426'], barbell: ['paint', , '#232426'], bench: [L, , '#1f2123'], swiss: ['glaze'], mat_roll: [CL], massage: [CL, W, '#cfe0d6', '#8a6a50'], towels: ['velvet', , '#faf6ec'],
-  hanger: [CL], folded: [CL], handbag: [L], shoes: [L], tin: ['glaze'], carton: ['paint'], crate_fruit: ['food'], arrangement: ['food', GZ, '#d8462f', '#2b2a2c'], planter: ['concrete', , '#d9d3c6'], bag: [L], rod: [S, , '#2a2826'], column: ['marble', BR, , '#c79a4a'], curtain: [CL], door: [W, BR, '#7a5338', '#c79a4a'], door_glass: ['paint', BR, '#3d3a36', '#c79a4a'],
+  hanger: [CL], folded: [CL], handbag: [L], shoes: [L], tin: ['glaze'], carton: ['paint'], crate_fruit: ['food'], arrangement: ['food', GZ, '#d8462f', '#2b2a2c'], planter: ['concrete', , '#d9d3c6'], bag: [L], rod: [S, , '#2a2826'], rod_cut: [S, , '#2a2826'], sheet_clear: ['glaze', , '#dfe8e6'], old_tree: ['bark', , '#6a5746'], column: ['marble', BR, , '#c79a4a'], curtain: [CL], door: [W, BR, '#7a5338', '#c79a4a'], door_glass: ['paint', BR, '#3d3a36', '#c79a4a'],
 }
 // cut through along with the walls; everything else is either all there or not there
-export const SLICED = new Set(['door', 'door_glass', 'column', 'curtain', 'sculpture'])
+export const SLICED = new Set(['door', 'door_glass', 'column', 'curtain', 'sculpture', 'rod_cut'])
 // too small to bother casting a shadow
 export const SMALL = new Set(['setting', 'phone', 'napkin', 'plate', 'bowl', 'menu', 'candle', 'shakers', 'fork', 'knife', 'tongs', 'broom', 'can', 'cloth', 'jug', 'vent', 'spot', 'tube', 'dumbbell', 'brush', 'product', 'tub_jar', 'tin', 'squat', 'spirit', 'tall_bottle', 'wine_bottle', 'glasses', 'tumblers', 'cup_stack', 'croissant', 'muffin', 'doughnut', 'cake', 'burger', 'eggs', 'salad', 'steak', 'roast', 'pasta', 'pizza', 'fish', 'fruit', 'posy', 'book', 'books'])
 export const names = Object.keys(LIB)
