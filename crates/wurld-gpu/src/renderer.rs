@@ -1,19 +1,28 @@
 //! Device set-up, pipelines and the frame.
 
+use crate::fx::{self, Targets, Timer};
 use crate::scene::{
     GpuScene, InstanceRaw, MaterialUniform, RibbonVertex, SpriteRaw, Vertex, WaterUniform, pack_pattern,
 };
 use crate::sky::SkyDome;
-use crate::{GpuError, GpuSettings, RenderStats};
+use crate::{GpuError, GpuSettings, PassTimes, Quality, RenderStats, Wind};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
-use wurld_core::math::{cos, pow, tan};
+use wurld_core::math::{cos, pow, sin, tan};
 use wurld_core::{Camera, Image, LightKind, Mat4, Pattern, Scene, Vec3, Vec4};
 
 const NOISE: &str = include_str!("shaders/noise.wgsl");
 const FRAME: &str = include_str!("shaders/frame.wgsl");
 const SHADOW_LOOKUP: &str = include_str!("shaders/shadow_lookup.wgsl");
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const WIND: &str = include_str!("shaders/wind.wgsl");
+const SCREEN: &str = include_str!("shaders/screen.wgsl");
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Lights drawn in one frame: the ones that matter most to the view.
+const LIGHTS: usize = 16;
+const RIPPLES: usize = 8;
+/// Copies of the frame's uniforms in one buffer: the frame itself, and the other views drawn for it.
+const FRAME_SLOTS: usize = 8;
+use crate::STILL_FRAMES;
 const CASCADES: usize = 4;
 const VIEWS: usize = 1 + CASCADES;
 
@@ -48,7 +57,32 @@ struct FrameUniform {
     cascade_texel: [f32; 4],
     shadow: [f32; 4],
     light_count: [u32; 4],
-    lights: [LightUniform; 8],
+    lights: [LightUniform; LIGHTS],
+    prev_view_proj: [[f32; 4]; 4],
+    plain_view_proj: [[f32; 4]; 4],
+    jitter: [f32; 4],
+    proj: [f32; 4],
+    wind: [f32; 4],
+    wind_time: [f32; 4],
+    effects: [f32; 4],
+    lens: [f32; 4],
+    cloud_field: [f32; 4],
+    cloud_more: [f32; 4],
+    water_map: [f32; 4],
+    water_base: [f32; 4],
+    probe: [f32; 4],
+    ripples: [[f32; 4]; RIPPLES],
+    spot_vp: [[[f32; 4]; 4]; 4],
+}
+
+/// What a shadow cascade is drawn with.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ShadowUniform {
+    view_proj: [[f32; 4]; 4],
+    wind: [f32; 4],
+    more: [f32; 4],
+    camera: [f32; 4],
 }
 
 #[repr(C)]
@@ -74,16 +108,6 @@ enum Target {
 pub(crate) enum CanvasTarget {
     Html(web_sys::HtmlCanvasElement),
     Offscreen(web_sys::OffscreenCanvas),
-}
-
-/// The colour and depth textures the scene is drawn into before tone mapping.
-struct Buffers {
-    /// Multisampled colour, when multisampling is on.
-    msaa: Option<wgpu::TextureView>,
-    hdr: wgpu::TextureView,
-    depth: wgpu::TextureView,
-    post_bind_group: wgpu::BindGroup,
-    depth_bind_group: Option<wgpu::BindGroup>,
 }
 
 /// What to draw for one view: runs of instances in each draw's buffer.
@@ -116,6 +140,44 @@ struct Pipelines {
     ribbon: wgpu::RenderPipeline,
     curve: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
+    ao: wgpu::RenderPipeline,
+    composite: wgpu::RenderPipeline,
+    taa: wgpu::RenderPipeline,
+    bright: wgpu::RenderPipeline,
+    down: wgpu::RenderPipeline,
+    up: wgpu::RenderPipeline,
+    focus: wgpu::RenderPipeline,
+}
+
+/// The bind group layouts pipelines are built from.
+struct SceneLayouts {
+    frame: wgpu::BindGroupLayout,
+    material: wgpu::BindGroupLayout,
+    water: wgpu::BindGroupLayout,
+    shadow: wgpu::BindGroupLayout,
+    /// The depth buffer as the multisampled path's water reads it.
+    old_depth: wgpu::BindGroupLayout,
+    fx: fx::Layouts,
+}
+
+/// What the textures in the frame's bind group are made with.
+struct FrameParts {
+    shadow_sampler: wgpu::Sampler,
+    sky_sampler: wgpu::Sampler,
+    screen_sampler: wgpu::Sampler,
+    tile_sampler: wgpu::Sampler,
+    sky: wgpu::TextureView,
+    cloud_map: wgpu::TextureView,
+    water_level: wgpu::TextureView,
+}
+
+/// What must stay the same from one frame to the next for them to be averaged into a still.
+#[derive(Clone, Copy, PartialEq)]
+struct Still {
+    view_proj: Mat4,
+    time: f32,
+    scene: u64,
+    state: u64,
 }
 
 pub(crate) struct Inner {
@@ -126,30 +188,50 @@ pub(crate) struct Inner {
     target: Target,
     target_format: wgpu::TextureFormat,
     hdr_format: wgpu::TextureFormat,
+    /// Whether the device can multisample the scene's targets.
+    can_multisample: bool,
     samples: u32,
-    /// Whether the water shader can read the depth buffer it is tested against.
+    /// Whether frames go through the temporal pass and what comes with it.
+    fine: bool,
+    /// Whether the multisampled path's water can read the depth buffer it is tested against.
     depth_readable: bool,
     settings: GpuSettings,
     pipelines: Pipelines,
-    material_layout: wgpu::BindGroupLayout,
-    water_layout: wgpu::BindGroupLayout,
-    post_layout: wgpu::BindGroupLayout,
-    depth_layout: wgpu::BindGroupLayout,
+    layouts: SceneLayouts,
+    frame_parts: FrameParts,
     frame_buffer: wgpu::Buffer,
+    frame_stride: u32,
     frame_bind_group: wgpu::BindGroup,
+    black: wgpu::TextureView,
     shadow_view: wgpu::TextureView,
     shadow_size: u32,
     shadow_buffer: wgpu::Buffer,
     shadow_bind_group: wgpu::BindGroup,
     shadow_stride: u32,
     quad: wgpu::Buffer,
-    buffers: Buffers,
+    targets: Targets,
     scene: GpuScene,
     views: [View; VIEWS],
     sky: SkyDome,
     sky_texture: wgpu::Texture,
     sh: [Vec3; 9],
     stats: RenderStats,
+    /// Frames drawn through the temporal pass since it was last reset.
+    frame_number: u64,
+    /// Which of the two histories holds the average so far.
+    history_at: usize,
+    averaged: u32,
+    still: Option<Still>,
+    prev_view_proj: Mat4,
+    prev_time: f32,
+    /// Counts the scenes set, and everything else that changes the picture.
+    scene_version: u64,
+    state_version: u64,
+    wind: Wind,
+    ripples: Vec<[f32; 4]>,
+    rain: f32,
+    focus: Option<(f32, f32)>,
+    timer: Option<Timer>,
 }
 
 fn is_srgb(format: wgpu::TextureFormat) -> bool {
@@ -221,7 +303,7 @@ fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType, multisample
     }
 }
 
-fn texture(
+pub(crate) fn texture(
     device: &wgpu::Device,
     label: &str,
     (width, height): (u32, u32),
@@ -437,6 +519,8 @@ impl Inner {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("wurld"),
+                // Only to time the passes, where it is on offer.
+                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
                 // Nothing past what every device has: large scenes are split over buffers.
                 required_limits: base.using_resolution(adapter.limits()),
                 ..Default::default()
@@ -496,7 +580,10 @@ impl Inner {
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         };
-        let samples = if settings.msaa >= 4 && supports(hdr_format, 4) && supports(DEPTH, 4) {
+        let can_multisample = supports(hdr_format, 4) && supports(DEPTH, 4);
+        // The temporal pass needs a float target for motion.
+        let fine = settings.quality != Quality::Smooth && hdr_format == wgpu::TextureFormat::Rgba16Float;
+        let samples = if !fine && settings.msaa >= 4 && can_multisample {
             4
         } else {
             1
@@ -504,50 +591,50 @@ impl Inner {
         // WebGL cannot sample a depth buffer that is bound for testing.
         let depth_readable = backend != wgpu::Backend::Gl;
 
-        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("frame"),
-            entries: &[
-                uniform_entry(0, false, size_of::<FrameUniform>() as u64),
-                texture_entry(1, wgpu::TextureSampleType::Depth, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-                texture_entry(3, wgpu::TextureSampleType::Float { filterable: true }, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("material"),
-            entries: &[uniform_entry(0, true, size_of::<MaterialUniform>() as u64)],
-        });
-        let water_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("water"),
-            entries: &[uniform_entry(0, false, size_of::<WaterUniform>() as u64)],
-        });
-        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow pass"),
-            entries: &[uniform_entry(0, true, 64)],
-        });
-        let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("post"),
-            entries: &[texture_entry(
-                0,
-                wgpu::TextureSampleType::Float { filterable: false },
-                false,
-            )],
-        });
-        let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("scene depth"),
-            entries: &[texture_entry(0, wgpu::TextureSampleType::Depth, samples > 1)],
-        });
+        let sampler_entry = |binding: u32, kind| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(kind),
+            count: None,
+        };
+        let float = wgpu::TextureSampleType::Float { filterable: true };
+        let layouts = SceneLayouts {
+            frame: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("frame"),
+                entries: &[
+                    uniform_entry(0, true, size_of::<FrameUniform>() as u64),
+                    texture_entry(1, wgpu::TextureSampleType::Depth, false),
+                    sampler_entry(2, wgpu::SamplerBindingType::Comparison),
+                    texture_entry(3, float, false),
+                    sampler_entry(4, wgpu::SamplerBindingType::Filtering),
+                    sampler_entry(5, wgpu::SamplerBindingType::Filtering),
+                    sampler_entry(6, wgpu::SamplerBindingType::Filtering),
+                    texture_entry(7, float, false),
+                    texture_entry(8, float, false),
+                ],
+            }),
+            material: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("material"),
+                entries: &[uniform_entry(0, true, size_of::<MaterialUniform>() as u64)],
+            }),
+            water: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("water"),
+                entries: &[uniform_entry(0, false, size_of::<WaterUniform>() as u64)],
+            }),
+            shadow: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shadow pass"),
+                entries: &[uniform_entry(0, true, size_of::<ShadowUniform>() as u64)],
+            }),
+            old_depth: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("scene depth"),
+                entries: &[texture_entry(
+                    0,
+                    wgpu::TextureSampleType::Depth,
+                    settings.msaa >= 4 && can_multisample,
+                )],
+            }),
+            fx: fx::Layouts::new(&device),
+        };
 
         let shadow_size = match settings.shadow_resolution {
             0 if backend == wgpu::Backend::Gl => 1024,
@@ -564,13 +651,6 @@ impl Inner {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let shadow_view = shadow_texture.create_view(&Default::default());
-        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("shadow"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
         let sky_texture = texture(
             &device,
             "sky",
@@ -579,46 +659,45 @@ impl Inner {
             1,
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         );
-        let sky_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("sky"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        let linear = |label: &str, u: wgpu::AddressMode, v: wgpu::AddressMode| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some(label),
+                address_mode_u: u,
+                address_mode_v: v,
+                address_mode_w: v,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        };
+        let (clamp, repeat) = (wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat);
+        let black = Self::plain_texture(&device, &queue, "black", [0.0; 4]);
+        let frame_parts = FrameParts {
+            shadow_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("shadow"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                compare: Some(wgpu::CompareFunction::LessEqual),
+                ..Default::default()
+            }),
+            sky_sampler: linear("sky", repeat, clamp),
+            screen_sampler: linear("screen", clamp, clamp),
+            tile_sampler: linear("tile", repeat, repeat),
+            sky: sky_texture.create_view(&Default::default()),
+            cloud_map: Self::plain_texture(&device, &queue, "no clouds", [1.0, 0.0, 0.0, 0.0]),
+            water_level: Self::plain_texture(&device, &queue, "no water", [-1e4, 0.0, 0.0, 0.0]),
+        };
+        let frame_stride = (size_of::<FrameUniform>() as u32)
+            .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment.max(16));
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
-            size: size_of::<FrameUniform>() as u64,
+            size: (frame_stride as usize * FRAME_SLOTS) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("frame"),
-            layout: &frame_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: frame_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&sky_texture.create_view(&Default::default())),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&sky_sampler),
-                },
-            ],
-        });
-        let shadow_stride = device.limits().min_uniform_buffer_offset_alignment.max(64);
+        let frame_bind_group = Self::frame_group(&device, &layouts.frame, &frame_buffer, &shadow_view, &frame_parts);
+        let shadow_stride = (size_of::<ShadowUniform>() as u32)
+            .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment.max(16));
         let shadow_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow pass"),
             size: (shadow_stride as usize * CASCADES) as u64,
@@ -627,13 +706,13 @@ impl Inner {
         });
         let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow pass"),
-            layout: &shadow_layout,
+            layout: &layouts.shadow,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &shadow_buffer,
                     offset: 0,
-                    size: wgpu::BufferSize::new(64),
+                    size: wgpu::BufferSize::new(size_of::<ShadowUniform>() as u64),
                 }),
             }],
         });
@@ -645,31 +724,27 @@ impl Inner {
 
         let pipelines = Self::pipelines(
             &device,
-            [
-                &frame_layout,
-                &material_layout,
-                &water_layout,
-                &shadow_layout,
-                &post_layout,
-                &depth_layout,
-            ],
+            &layouts,
             hdr_format,
             target_format,
             samples,
+            fine,
             depth_readable,
         );
-        let buffers = Self::buffers(
+        let targets = Targets::new(
             &device,
-            size,
+            &layouts.fx,
+            Self::scaled(&settings),
             hdr_format,
             samples,
-            &post_layout,
-            &depth_layout,
-            depth_readable,
+            fine,
+            (depth_readable && !fine).then_some(&layouts.old_depth),
+            &black,
         );
-        let scene = GpuScene::new(&device, &material_layout);
+        let scene = GpuScene::new(&device, &layouts.material);
         let sky = SkyDome::new(&scene.environment);
         Self::upload_sky(&queue, &sky_texture, &sky);
+        let timer = Timer::new(&device, &queue);
         Ok(Self {
             device,
             queue,
@@ -678,85 +753,162 @@ impl Inner {
             target,
             target_format,
             hdr_format,
+            can_multisample,
             samples,
+            fine,
             depth_readable,
             settings,
             pipelines,
-            material_layout,
-            water_layout,
-            post_layout,
-            depth_layout,
+            layouts,
+            frame_parts,
             frame_buffer,
+            frame_stride,
             frame_bind_group,
+            black,
             shadow_view,
             shadow_size,
             shadow_buffer,
             shadow_bind_group,
             shadow_stride,
             quad,
-            buffers,
+            targets,
             scene,
             views: Default::default(),
             sh: sky.irradiance_sh(),
             sky,
             sky_texture,
             stats: RenderStats::default(),
+            frame_number: 0,
+            history_at: 0,
+            averaged: 0,
+            still: None,
+            prev_view_proj: Mat4::IDENTITY,
+            prev_time: 0.0,
+            scene_version: 0,
+            state_version: 0,
+            wind: Wind::default(),
+            ripples: Vec::new(),
+            rain: 0.0,
+            focus: None,
+            timer,
         })
     }
 
-    fn buffers(
+    /// The size the scene is drawn at: the display's, times the render scale.
+    fn scaled(settings: &GpuSettings) -> (u32, u32) {
+        let scale = settings.render_scale.clamp(0.25, 2.0);
+        (
+            ((settings.width as f32 * scale).round() as u32).max(1),
+            ((settings.height as f32 * scale).round() as u32).max(1),
+        )
+    }
+
+    /// A texture of one texel.
+    fn plain_texture(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, value: [f32; 4]) -> wgpu::TextureView {
+        let texture = texture(
+            device,
+            label,
+            (1, 1),
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        let texel = value.map(crate::sky::f16_bits);
+        queue.write_texture(
+            texture.as_image_copy(),
+            bytemuck::cast_slice(&texel),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: Some(1),
+            },
+            texture.size(),
+        );
+        texture.create_view(&Default::default())
+    }
+
+    fn frame_group(
         device: &wgpu::Device,
-        size: (u32, u32),
-        hdr_format: wgpu::TextureFormat,
-        samples: u32,
-        post_layout: &wgpu::BindGroupLayout,
-        depth_layout: &wgpu::BindGroupLayout,
-        depth_readable: bool,
-    ) -> Buffers {
-        let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let sampled = attachment | wgpu::TextureUsages::TEXTURE_BINDING;
-        let hdr = texture(device, "hdr", size, hdr_format, 1, sampled).create_view(&Default::default());
-        let msaa = (samples > 1).then(|| {
-            texture(device, "hdr msaa", size, hdr_format, samples, attachment).create_view(&Default::default())
-        });
-        let depth_usage = if depth_readable { sampled } else { attachment };
-        let depth_texture = texture(device, "depth", size, DEPTH, samples, depth_usage);
-        let depth = depth_texture.create_view(&Default::default());
-        let post_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post"),
-            layout: post_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&hdr),
-            }],
-        });
-        let depth_bind_group = depth_readable.then(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("scene depth"),
-                layout: depth_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&depth),
-                }],
+        layout: &wgpu::BindGroupLayout,
+        buffer: &wgpu::Buffer,
+        shadow: &wgpu::TextureView,
+        parts: &FrameParts,
+    ) -> wgpu::BindGroup {
+        let view = wgpu::BindingResource::TextureView;
+        let sampler = wgpu::BindingResource::Sampler;
+        let resources = [
+            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(size_of::<FrameUniform>() as u64),
+            }),
+            view(shadow),
+            sampler(&parts.shadow_sampler),
+            view(&parts.sky),
+            sampler(&parts.sky_sampler),
+            sampler(&parts.screen_sampler),
+            sampler(&parts.tile_sampler),
+            view(&parts.cloud_map),
+            view(&parts.water_level),
+        ];
+        let entries: Vec<_> = resources
+            .into_iter()
+            .enumerate()
+            .map(|(i, resource)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource,
             })
-        });
-        Buffers {
-            msaa,
-            hdr,
-            depth,
-            post_bind_group,
-            depth_bind_group,
+            .collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame"),
+            layout,
+            entries: &entries,
+        })
+    }
+
+    /// Builds the pipelines and targets again, after the quality or the size changed.
+    fn rebuild(&mut self, pipelines: bool) {
+        if pipelines {
+            self.fine = self.settings.quality != Quality::Smooth && self.hdr_format == wgpu::TextureFormat::Rgba16Float;
+            self.samples = if !self.fine && self.settings.msaa >= 4 && self.can_multisample {
+                4
+            } else {
+                1
+            };
+            self.pipelines = Self::pipelines(
+                &self.device,
+                &self.layouts,
+                self.hdr_format,
+                self.target_format,
+                self.samples,
+                self.fine,
+                self.depth_readable,
+            );
         }
+        self.targets = Targets::new(
+            &self.device,
+            &self.layouts.fx,
+            Self::scaled(&self.settings),
+            self.hdr_format,
+            self.samples,
+            self.fine,
+            (self.depth_readable && !self.fine).then_some(&self.layouts.old_depth),
+            &self.black,
+        );
+        self.still = None;
+        self.frame_number = 0;
     }
 
     fn pipelines(
         device: &wgpu::Device,
-        [frame, material, water, shadow, post, depth]: [&wgpu::BindGroupLayout; 6],
+        layouts: &SceneLayouts,
         hdr_format: wgpu::TextureFormat,
         target_format: wgpu::TextureFormat,
         samples: u32,
+        fine: bool,
         depth_readable: bool,
     ) -> Pipelines {
+        let (frame, material, water, shadow) = (&layouts.frame, &layouts.material, &layouts.water, &layouts.shadow);
         let layout = |label: &str, groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
@@ -773,7 +925,7 @@ impl Inner {
             wgpu::VertexBufferLayout {
                 array_stride: size_of::<InstanceRaw>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4],
+                attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4],
             },
         ];
         let premultiplied = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
@@ -791,13 +943,27 @@ impl Inner {
             format: Option<wgpu::TextureFormat>,
             blend: Option<wgpu::BlendState>,
             samples: u32,
+            /// With the temporal pass, opaque things are drawn to a second target, their motion:
+            /// whether this pipeline is one of them, and whether it writes there.
+            motion: Option<bool>,
         }
         let build = |spec: Spec| {
-            let targets = [spec.format.map(|format| wgpu::ColorTargetState {
+            let mut targets = vec![spec.format.map(|format| wgpu::ColorTargetState {
                 format,
                 blend: spec.blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })];
+            if let (Some(writes), true) = (spec.motion, fine) {
+                targets.push(Some(wgpu::ColorTargetState {
+                    format: hdr_format,
+                    blend: None,
+                    write_mask: if writes {
+                        wgpu::ColorWrites::ALL
+                    } else {
+                        wgpu::ColorWrites::empty()
+                    },
+                }));
+            }
             let buffers: Vec<_> = spec.buffers.iter().cloned().map(Some).collect();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(spec.label),
@@ -843,7 +1009,7 @@ impl Inner {
         let mesh_module = shader(
             device,
             "mesh",
-            &[NOISE, FRAME, SHADOW_LOOKUP, include_str!("shaders/mesh.wgsl")],
+            &[NOISE, FRAME, WIND, SHADOW_LOOKUP, include_str!("shaders/mesh.wgsl")],
         );
         let mesh_spec = |label, cull| Spec {
             label,
@@ -858,12 +1024,13 @@ impl Inner {
             format: Some(hdr_format),
             blend: None,
             samples,
+            motion: Some(true),
         };
         let mesh = build(mesh_spec("mesh", Some(wgpu::Face::Back)));
         let mesh_double = build(mesh_spec("mesh double sided", None));
 
         let shadow_layout = layout("shadow", &[Some(shadow)]);
-        let shadow_module = shader(device, "shadow", &[include_str!("shaders/shadow.wgsl")]);
+        let shadow_module = shader(device, "shadow", &[WIND, include_str!("shaders/shadow.wgsl")]);
         let shadow = build(Spec {
             label: "shadow",
             layout: &shadow_layout,
@@ -881,6 +1048,7 @@ impl Inner {
             format: None,
             blend: None,
             samples: 1,
+            motion: None,
         });
 
         let frame_layout = layout("frame only", &[Some(frame)]);
@@ -898,10 +1066,12 @@ impl Inner {
             format: Some(hdr_format),
             blend: None,
             samples,
+            motion: Some(false),
         });
 
         let mut water_source = include_str!("shaders/water.wgsl").to_owned();
-        if depth_readable {
+        let reads_depth = depth_readable && !fine;
+        if reads_depth {
             water_source = water_source
                 .replace("//DEPTH ", "")
                 .replace(
@@ -915,8 +1085,8 @@ impl Inner {
                 .replace("DEPTH_LOAD", "textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0)");
         }
         let water_module = shader(device, "water", &[NOISE, FRAME, SHADOW_LOOKUP, &water_source]);
-        let water_layout = if depth_readable {
-            layout("water", &[Some(frame), Some(water), Some(depth)])
+        let water_layout = if reads_depth {
+            layout("water", &[Some(frame), Some(water), Some(&layouts.old_depth)])
         } else {
             layout("water", &[Some(frame), Some(water)])
         };
@@ -939,6 +1109,7 @@ impl Inner {
             format: Some(hdr_format),
             blend: Some(premultiplied),
             samples,
+            motion: None,
         });
 
         let sprite_module = shader(device, "sprite", &[NOISE, FRAME, include_str!("shaders/sprite.wgsl")]);
@@ -967,6 +1138,7 @@ impl Inner {
             format: Some(hdr_format),
             blend: Some(premultiplied),
             samples,
+            motion: None,
         });
         let ribbon_buffers = [wgpu::VertexBufferLayout {
             array_stride: size_of::<RibbonVertex>() as u64,
@@ -986,6 +1158,7 @@ impl Inner {
             format: Some(hdr_format),
             blend: Some(premultiplied),
             samples,
+            motion: None,
         });
         let curve = build(Spec {
             label: "curve",
@@ -1000,24 +1173,94 @@ impl Inner {
             format: Some(hdr_format),
             blend: None,
             samples,
+            motion: Some(false),
         });
 
-        let post_layout = layout("post", &[Some(frame), Some(post)]);
-        let post_module = shader(device, "post", &[NOISE, FRAME, include_str!("shaders/post.wgsl")]);
-        let post = build(Spec {
-            label: "post",
-            layout: &post_layout,
-            module: &post_module,
-            entries: ("vs_main", Some("fs_main")),
-            buffers: &[],
-            cull: None,
-            strip: false,
-            depth: None,
-            bias: Default::default(),
-            format: Some(target_format),
-            blend: None,
-            samples: 1,
-        });
+        // Passes that work on pictures: one triangle, the frame, and what they read.
+        let screen = |label: &str, source: &str, entry: &str, reads: &wgpu::BindGroupLayout, format, blend| {
+            let module = shader(device, label, &[NOISE, FRAME, SCREEN, source]);
+            build(Spec {
+                label,
+                layout: &layout(label, &[Some(frame), Some(reads)]),
+                module: &module,
+                entries: ("vs_screen", Some(entry)),
+                buffers: &[],
+                cull: None,
+                strip: false,
+                depth: None,
+                bias: Default::default(),
+                format: Some(format),
+                blend,
+                samples: 1,
+                motion: None,
+            })
+        };
+        let fx = &layouts.fx;
+        let post = screen(
+            "post",
+            include_str!("shaders/post.wgsl"),
+            "fs_main",
+            &fx.two,
+            target_format,
+            None,
+        );
+        let ao = screen(
+            "occlusion",
+            include_str!("shaders/ao.wgsl"),
+            "fs_ao",
+            &fx.depth,
+            wgpu::TextureFormat::R8Unorm,
+            None,
+        );
+        // What is there, times alpha, plus colour.
+        let over = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::SrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let composite = screen(
+            "composite",
+            include_str!("shaders/composite.wgsl"),
+            "fs_composite",
+            &fx.three_depth,
+            hdr_format,
+            Some(wgpu::BlendState {
+                color: over,
+                alpha: over,
+            }),
+        );
+        let taa = screen(
+            "temporal",
+            include_str!("shaders/taa.wgsl"),
+            "fs_taa",
+            &fx.three_depth,
+            hdr_format,
+            None,
+        );
+        let glow = include_str!("shaders/bloom.wgsl");
+        let bright = screen("glow bright", glow, "fs_bright", &fx.one, hdr_format, None);
+        let down = screen("glow down", glow, "fs_down", &fx.one, hdr_format, None);
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let up = screen(
+            "glow up",
+            glow,
+            "fs_up",
+            &fx.one,
+            hdr_format,
+            Some(wgpu::BlendState { color: add, alpha: add }),
+        );
+        let focus = screen(
+            "focus",
+            include_str!("shaders/dof.wgsl"),
+            "fs_dof",
+            &fx.colour_depth,
+            hdr_format,
+            None,
+        );
 
         Pipelines {
             mesh,
@@ -1029,6 +1272,13 @@ impl Inner {
             ribbon,
             curve,
             post,
+            ao,
+            composite,
+            taa,
+            bright,
+            down,
+            up,
+            focus,
         }
     }
 
@@ -1066,7 +1316,66 @@ impl Inner {
     }
 
     pub fn set_shadows(&mut self, on: bool) {
-        self.settings.shadows = on;
+        if self.settings.shadows != on {
+            self.settings.shadows = on;
+            self.state_version += 1;
+        }
+    }
+
+    pub fn set_quality(&mut self, quality: Quality) {
+        if self.settings.quality != quality {
+            self.settings.quality = quality;
+            self.rebuild(true);
+        }
+    }
+
+    pub fn set_render_scale(&mut self, scale: f32) {
+        let scale = if scale.is_finite() { scale.clamp(0.25, 2.0) } else { 1.0 };
+        if self.settings.render_scale != scale {
+            self.settings.render_scale = scale;
+            if Self::scaled(&self.settings) != self.targets.size {
+                self.rebuild(false);
+            }
+        }
+    }
+
+    pub fn set_wind(&mut self, wind: Wind) {
+        if self.wind != wind {
+            self.wind = wind;
+            self.state_version += 1;
+        }
+    }
+
+    pub fn add_ripple(&mut self, position: Vec3, time: f32, strength: f32) {
+        if self.ripples.len() == RIPPLES {
+            self.ripples.remove(0);
+        }
+        self.ripples.push([position.x, position.z, time, strength]);
+        self.state_version += 1;
+    }
+
+    pub fn clear_ripples(&mut self) {
+        self.ripples.clear();
+        self.state_version += 1;
+    }
+
+    pub fn set_rain(&mut self, amount: f32) {
+        let amount = if amount.is_finite() {
+            amount.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if self.rain != amount {
+            self.rain = amount;
+            self.state_version += 1;
+        }
+    }
+
+    pub fn set_focus(&mut self, focus: Option<(f32, f32)>) {
+        if self.focus != focus {
+            self.focus = focus;
+            self.state_version += 1;
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -1085,15 +1394,7 @@ impl Inner {
                 surface.configure(&self.device, config);
             }
         }
-        self.buffers = Self::buffers(
-            &self.device,
-            size,
-            self.hdr_format,
-            self.samples,
-            &self.post_layout,
-            &self.depth_layout,
-            self.depth_readable,
-        );
+        self.rebuild(false);
     }
 
     fn upload_sky(queue: &wgpu::Queue, texture: &wgpu::Texture, sky: &SkyDome) {
@@ -1114,8 +1415,8 @@ impl Inner {
         self.scene.set(
             &self.device,
             &self.queue,
-            &self.material_layout,
-            &self.water_layout,
+            &self.layouts.material,
+            &self.layouts.water,
             scene,
             (self.settings.instance_budget, self.settings.curve_budget),
         );
@@ -1124,6 +1425,7 @@ impl Inner {
             self.sh = self.sky.irradiance_sh();
             Self::upload_sky(&self.queue, &self.sky_texture, &self.sky);
         }
+        self.scene_version += 1;
         let upload = self.scene.stats;
         self.stats.meshes = upload.meshes;
         self.stats.placed = upload.placed;
@@ -1224,17 +1526,50 @@ impl Inner {
         out
     }
 
-    fn frame_uniform(&self, camera: &Camera, time: f32, view_proj: Mat4, cascades: &Cascades) -> FrameUniform {
+    #[allow(clippy::too_many_arguments)]
+    fn frame_uniform(
+        &self,
+        camera: &Camera,
+        time: f32,
+        view_proj: Mat4,
+        plain: Mat4,
+        jitter: [f32; 2],
+        near: f32,
+        cascades: &Cascades,
+    ) -> FrameUniform {
         let environment = &self.scene.environment;
-        let (width, height) = (self.settings.width as f32, self.settings.height as f32);
+        let (width, height) = (self.targets.size.0 as f32, self.targets.size.1 as f32);
         let v4 = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
         let sun = &self.sky;
         let direct = sun.sun_light;
         let forward = (camera.target - camera.position).normalize_or(Vec3::NEG_Z);
         let ambient_up = self.sh[0] + self.sh[1];
         let fog_light = ambient_up + direct * 0.25;
-        let mut lights = [LightUniform::zeroed(); 8];
-        for (slot, light) in lights.iter_mut().zip(&self.scene.lights) {
+        let mut lights = [LightUniform::zeroed(); LIGHTS];
+        // More lights than fit: the ones that give the most light near the camera and what it looks at.
+        let focus = camera.position + forward * camera.position.distance(camera.target).clamp(1.0, 30.0);
+        let mut order: Vec<(f32, usize)> = self
+            .scene
+            .lights
+            .iter()
+            .enumerate()
+            .map(|(i, light)| {
+                let at = match light.kind {
+                    LightKind::Point { position, .. }
+                    | LightKind::Spot { position, .. }
+                    | LightKind::Area { position, .. } => position,
+                };
+                let d2 = at.distance_squared(focus).min(at.distance_squared(camera.position));
+                (light.intensity * light.color.max_element() / (d2 + 4.0), i)
+            })
+            .collect();
+        if order.len() > LIGHTS {
+            order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            order.truncate(LIGHTS);
+            order.sort_by_key(|o| o.1);
+        }
+        for (slot, (_, index)) in lights.iter_mut().zip(&order) {
+            let light = &self.scene.lights[*index];
             let color = light.color * light.intensity;
             *slot = match light.kind {
                 LightKind::Point { position, radius } => LightUniform {
@@ -1272,6 +1607,31 @@ impl Inner {
         }
         let fog = environment.fog;
         let clouds = environment.clouds;
+        let quality = self.settings.quality;
+        let scale = height / (2.0 * tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5));
+        // The lens: `wurld_render`'s, a 24 mm frame behind an aperture of focal / fstop.
+        let (fstop, focus) = self
+            .focus
+            .unwrap_or((camera.fstop, if camera.focus > 0.0 { camera.focus } else { 0.0 }));
+        let focus = if focus > 0.0 {
+            focus
+        } else {
+            camera.position.distance(camera.target)
+        }
+        .max(0.05);
+        let lens = if self.fine && fstop > 0.0 {
+            let focal = 0.012 * 2.0 * scale / height;
+            let radius = focal / (2.0 * fstop);
+            let most = if quality == Quality::High { 0.03 } else { 0.02 } * height;
+            [focus, radius / focus * scale, most, 0.0]
+        } else {
+            [focus, 0.0, 0.0, 0.0]
+        };
+        let bearing = self.wind.direction.to_radians();
+        let mut ripples = [[0.0f32; 4]; RIPPLES];
+        for (slot, ripple) in ripples.iter_mut().zip(&self.ripples) {
+            *slot = *ripple;
+        }
         FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
@@ -1304,23 +1664,139 @@ impl Inner {
             cascade_far: cascades.far,
             cascade_texel: cascades.texel,
             shadow: [0.5 / self.shadow_size as f32, cascades.count as f32, 0.0, 0.0],
-            light_count: [self.scene.lights.len().min(8) as u32, 0, 0, 0],
+            light_count: [order.len() as u32, self.ripples.len() as u32, 0, 0],
             lights,
+            prev_view_proj: self.prev_view_proj.to_cols_array_2d(),
+            plain_view_proj: plain.to_cols_array_2d(),
+            jitter: [
+                jitter[0],
+                jitter[1],
+                if self.fine {
+                    (self.frame_number % 4096) as f32
+                } else {
+                    0.0
+                },
+                self.averaged.min(STILL_FRAMES) as f32,
+            ],
+            proj: [near, scale, quality as u32 as f32, height],
+            wind: [
+                sin(bearing),
+                -cos(bearing),
+                self.wind.speed.max(0.0),
+                self.wind.gustiness.clamp(0.0, 1.0),
+            ],
+            wind_time: [self.wind.turbulence.max(0.0), self.prev_time, 1e9, 0.0],
+            effects: [
+                if self.fine { 1.0 } else { 0.0 },
+                if self.fine { 1.0 } else { 0.0 },
+                self.rain,
+                self.rain,
+            ],
+            lens,
+            cloud_field: [0.0; 4],
+            cloud_more: [0.0; 4],
+            water_map: [0.0; 4],
+            water_base: [0.0; 4],
+            probe: [0.0; 4],
+            ripples,
+            spot_vp: [Mat4::IDENTITY.to_cols_array_2d(); 4],
         }
     }
 
+    /// A pass that draws one triangle over a whole target.
+    #[allow(clippy::too_many_arguments)]
+    fn screen_pass(
+        encoder: &mut wgpu::CommandEncoder,
+        label: &str,
+        target: &wgpu::TextureView,
+        keep: bool,
+        pipeline: &wgpu::RenderPipeline,
+        frame: &wgpu::BindGroup,
+        reads: &wgpu::BindGroup,
+        stamps: Option<wgpu::RenderPassTimestampWrites>,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: if keep {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                    },
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            timestamp_writes: stamps,
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, frame, &[0]);
+        pass.set_bind_group(1, reads, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub fn render(&mut self, camera: &Camera, time: f32) -> Result<(), GpuError> {
-        let (width, height) = (self.settings.width, self.settings.height);
-        let aspect = width as f32 / height as f32;
+        let (width, height) = self.targets.size;
+        let aspect = self.settings.width as f32 / self.settings.height as f32;
         let near = if self.backend == wgpu::Backend::Gl {
             // WebGL's depth range costs precision; a farther near plane buys some back.
             camera.near.max(0.2)
         } else {
             camera.near.max(0.01)
         };
-        let view_proj = projection(camera.fov, aspect, near) * camera.view_matrix();
+        let plain = projection(camera.fov, aspect, near) * camera.view_matrix();
+        // Frames of the same picture are averaged; anything else starts again.
+        let still = Still {
+            view_proj: plain,
+            time,
+            scene: self.scene_version,
+            state: self.state_version,
+        };
+        self.averaged = if self.fine && self.still == Some(still) && self.frame_number > 0 {
+            (self.averaged + 1).min(1 << 20)
+        } else {
+            0
+        };
+        self.still = Some(still);
+        if self.frame_number == 0 {
+            self.prev_view_proj = plain;
+            self.prev_time = time;
+        }
+        // Each frame is drawn a fraction of a pixel aside: a Halton sequence over the pixel.
+        let jitter = if self.fine {
+            let index = if self.averaged > 0 {
+                self.averaged
+            } else {
+                (self.frame_number % 16) as u32
+            } + 1;
+            let halton = |mut i: u32, base: u32| {
+                let (mut f, mut r) = (1.0f32, 0.0f32);
+                while i > 0 {
+                    f /= base as f32;
+                    r += f * (i % base) as f32;
+                    i /= base;
+                }
+                r
+            };
+            [
+                (halton(index, 2) - 0.5) * 2.0 / width as f32,
+                (halton(index, 3) - 0.5) * 2.0 / height as f32,
+            ]
+        } else {
+            [0.0; 2]
+        };
+        let projected = projection(camera.fov, aspect, near);
+        let mut jittered = projected;
+        // w is -z of the view: adding to the third column moves x and y by a share of w.
+        jittered.z_axis.x -= jitter[0];
+        jittered.z_axis.y -= jitter[1];
+        let view_proj = jittered * camera.view_matrix();
         let cascades = self.cascades(camera, aspect);
-        let uniform = self.frame_uniform(camera, time, view_proj, &cascades);
+        let uniform = self.frame_uniform(camera, time, view_proj, plain, jitter, near, &cascades);
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
 
@@ -1331,16 +1807,23 @@ impl Inner {
             eye: camera.position,
             scale,
         };
-        self.views[0].cull(&self.scene, &view_proj, eye, budget, limit);
+        // Culled without the jitter, so a still view is culled once.
+        self.views[0].cull(&self.scene, &plain, eye, budget, limit);
         for i in 0..cascades.count {
             let detail = Detail::Parallel {
                 scale: 1.0 / cascades.texel[i],
             };
             self.views[1 + i].cull(&self.scene, &cascades.matrices[i], detail, budget / 2, limit / 2);
+            let shadow = ShadowUniform {
+                view_proj: cascades.matrices[i].to_cols_array_2d(),
+                wind: uniform.wind,
+                more: [uniform.wind_time[0], time, uniform.wind_time[2], 0.0],
+                camera: uniform.camera,
+            };
             self.queue.write_buffer(
                 &self.shadow_buffer,
                 (i as u32 * self.shadow_stride) as u64,
-                bytemuck::cast_slice(&cascades.matrices[i].to_cols_array()),
+                bytemuck::bytes_of(&shadow),
             );
         }
 
@@ -1366,10 +1849,42 @@ impl Inner {
 
         let mut stats = RenderStats {
             visible_instances: self.views[0].instances,
+            accumulated: self.averaged,
+            render_size: self.targets.size,
             ..self.stats
         };
         stats.draw_calls = 0;
         stats.triangles = 0;
+        // Times of an earlier frame arrive when the GPU has finished it.
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        let timing = self.timer.as_mut().is_some_and(Timer::begin);
+        if let Some(timer) = &self.timer {
+            let t = timer.times;
+            stats.passes = PassTimes {
+                measured: true,
+                shadows: t[0],
+                prepare: t[6],
+                opaque: t[1],
+                effects: t[2],
+                transparent: t[3],
+                resolve: t[4],
+                post: t[5],
+            };
+        }
+        let query_set = self.timer.as_ref().filter(|_| timing).map(|t| t.set.clone());
+        let mut timed = [false; fx::PARTS];
+        let (set, used) = (query_set.as_ref(), &mut timed);
+        // Timestamps for a pass that begins a part of the frame, ends it, or both.
+        let mut stamps = move |part: usize, first: bool, last: bool| {
+            let query_set = set.filter(|_| first || last)?;
+            used[part] |= last;
+            Some(wgpu::RenderPassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: first.then_some(part as u32 * 2),
+                end_of_pass_write_index: last.then_some(part as u32 * 2 + 1),
+            })
+        };
         let mut encoder = self.device.create_command_encoder(&Default::default());
 
         if cascades.count > 0 {
@@ -1384,6 +1899,7 @@ impl Inner {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes: stamps(0, true, true),
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipelines.shadow);
@@ -1415,33 +1931,49 @@ impl Inner {
             }
         }
 
-        let colour_view = self.buffers.msaa.as_ref().unwrap_or(&self.buffers.hdr);
+        let fine = self.targets.fine.as_ref();
+        let colour_view = self.targets.msaa.as_ref().unwrap_or(&self.targets.hdr_view);
         let transparent =
             !self.scene.water.is_empty() || !self.scene.sprites.is_empty() || !self.scene.ribbons.is_empty();
-        let resolve = self.buffers.msaa.as_ref().map(|_| &self.buffers.hdr);
+        let resolve = self.targets.msaa.as_ref().map(|_| &self.targets.hdr_view);
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("opaque"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: colour_view,
+            let colour = Some(wgpu::RenderPassColorAttachment {
+                view: colour_view,
+                depth_slice: None,
+                resolve_target: if transparent { None } else { resolve },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            });
+            // Motion is cleared to "nothing wrote here": the temporal pass then follows the camera.
+            let motion = fine.map(|fine| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &fine.motion,
                     depth_slice: None,
-                    resolve_target: if transparent { None } else { resolve },
+                    resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
                     },
-                })],
+                })
+            });
+            let attachments: Vec<_> = std::iter::once(colour).chain(motion).collect();
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("opaque"),
+                color_attachments: &attachments,
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.buffers.depth,
+                    view: &self.targets.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes: stamps(1, true, true),
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_bind_group(0, &self.frame_bind_group, &[0]);
             let view = &self.views[0];
             let stride = size_of::<InstanceRaw>() as u64;
             let mut double = None;
@@ -1488,6 +2020,30 @@ impl Inner {
             stats.draw_calls += 1;
         }
 
+        if let Some(fine) = fine {
+            // Occlusion from the depth buffer, then it and the air are laid over the scene.
+            Self::screen_pass(
+                &mut encoder,
+                "occlusion",
+                &fine.ao,
+                false,
+                &self.pipelines.ao,
+                &self.frame_bind_group,
+                &fine.ao_group,
+                stamps(2, true, false),
+            );
+            Self::screen_pass(
+                &mut encoder,
+                "composite",
+                &self.targets.hdr_view,
+                true,
+                &self.pipelines.composite,
+                &self.frame_bind_group,
+                &fine.composite_group,
+                stamps(2, false, true),
+            );
+        }
+
         if transparent {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("transparent"),
@@ -1502,16 +2058,17 @@ impl Inner {
                 })],
                 // Read only, so the water can also sample it.
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.buffers.depth,
+                    view: &self.targets.depth,
                     depth_ops: None,
                     stencil_ops: None,
                 }),
+                timestamp_writes: stamps(3, true, true),
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_bind_group(0, &self.frame_bind_group, &[0]);
             if !self.scene.water.is_empty() {
                 pass.set_pipeline(&self.pipelines.water);
-                if let Some(depth) = &self.buffers.depth_bind_group {
+                if let Some(depth) = &self.targets.depth_group {
                     pass.set_bind_group(2, depth, &[]);
                 }
                 for water in &self.scene.water {
@@ -1538,29 +2095,86 @@ impl Inner {
             }
         }
 
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("post"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipelines.post);
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            pass.set_bind_group(1, &self.buffers.post_bind_group, &[]);
-            pass.draw(0..3, 0..1);
+        let frame = &self.frame_bind_group;
+        let post_reads = if let Some(fine) = fine {
+            let (from, to) = (self.history_at, 1 - self.history_at);
+            Self::screen_pass(
+                &mut encoder,
+                "temporal",
+                &fine.history[to],
+                false,
+                &self.pipelines.taa,
+                frame,
+                &fine.taa_groups[from],
+                stamps(4, true, true),
+            );
+            // Glow: halve, halve again, then spread each level over the one above.
+            for (level, (view, _)) in fine.glow.iter().enumerate() {
+                let (pipeline, reads) = if level == 0 {
+                    (&self.pipelines.bright, &fine.history_read[to])
+                } else {
+                    (&self.pipelines.down, &fine.glow_read[level - 1])
+                };
+                let first = stamps(5, level == 0, false);
+                Self::screen_pass(&mut encoder, "glow", view, false, pipeline, frame, reads, first);
+            }
+            for level in (0..fine.glow.len() - 1).rev() {
+                Self::screen_pass(
+                    &mut encoder,
+                    "glow",
+                    &fine.glow[level].0,
+                    true,
+                    &self.pipelines.up,
+                    frame,
+                    &fine.glow_read[level + 1],
+                    None,
+                );
+            }
+            if uniform.lens[2] > 0.0 {
+                Self::screen_pass(
+                    &mut encoder,
+                    "focus",
+                    &fine.focus,
+                    false,
+                    &self.pipelines.focus,
+                    frame,
+                    &fine.focus_groups[to],
+                    None,
+                );
+                &fine.post[2]
+            } else {
+                &fine.post[to]
+            }
+        } else {
+            &self.targets.plain_post
+        };
+        Self::screen_pass(
+            &mut encoder,
+            "post",
+            &target_view,
+            false,
+            &self.pipelines.post,
+            frame,
+            post_reads,
+            stamps(5, fine.is_none(), true),
+        );
+        if timing && let Some(timer) = self.timer.as_mut() {
+            timer.used = timed;
+            timer.end(&mut encoder);
         }
         self.queue.submit([encoder.finish()]);
+        if timing && let Some(timer) = self.timer.as_mut() {
+            timer.submitted();
+        }
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
         }
+        if self.fine {
+            self.history_at = 1 - self.history_at;
+            self.frame_number += 1;
+        }
+        self.prev_view_proj = plain;
+        self.prev_time = time;
         stats.frames = self.stats.frames + 1;
         self.stats = stats;
         Ok(())

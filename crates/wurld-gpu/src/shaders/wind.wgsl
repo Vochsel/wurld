@@ -1,0 +1,35 @@
+// Wind on plants, worked out for each vertex so nothing is cooked again as time passes.
+// A plant is known by its `anchor`: where it stands (xyz) and how tall it is (w: 0 for
+// anything that is not a plant, negative for a tree that has an impostor). The motion is the part of `wurld_nodes`' wind that changes
+// with time: sway about the pose the plant was cooked in, a gust front that travels
+// downwind, and the flutter of small parts. `wind` is the direction blown towards (x, z),
+// the speed in m/s and the gustiness; `turbulence` scales the flutter.
+fn wind_offset(world: vec3<f32>, anchor: vec4<f32>, wind: vec4<f32>, turbulence: f32, time: f32) -> vec3<f32> {
+    if anchor.w == 0.0 || wind.z <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let height = abs(anchor.w);
+    let h = clamp((world.y - anchor.y) / height, 0.0, 1.0);
+    let along = vec3<f32>(wind.x, 0.0, wind.y);
+    let across = vec3<f32>(-wind.y, 0.0, wind.x);
+    // Gusts are bands across the wind, 40 to 60 m apart, that move with it.
+    let s = dot(anchor.xz, wind.xy) - wind.z * time;
+    let c = dot(anchor.xz, across.xz);
+    let gust = 0.5 + 0.5 * sin(s * 0.11 + 1.7 * sin(c * 0.043) + 0.6 * sin(s * 0.031));
+    let load = wind.z * wind.z * (1.0 - wind.w + wind.w * 2.0 * gust * gust);
+    // A tall tree is stiffer for its size and slower than a tussock.
+    let reach = min(0.0022 * load * sqrt(height), 0.3 * height);
+    let phase = fract(sin(dot(anchor.xz, vec2<f32>(12.9898, 78.233))) * 43758.547) * 6.2831853;
+    let rate = 6.2831853 * clamp(2.4 / sqrt(max(height, 0.2)), 0.22, 3.0);
+    let bend = h * h * reach;
+    var offset = along * (bend * (0.75 * sin(rate * time + phase) + 0.9 * (gust - 0.5)));
+    offset += across * (bend * 0.35 * sin(rate * 0.71 * time + phase * 1.9));
+    // Boughs, a metre or two across, each in their own time; then leaves and blades.
+    let gusty = sqrt(load) * turbulence * h;
+    let bough = dot(world, vec3<f32>(0.83, 0.55, 0.69));
+    offset += (along * sin(bough * 1.9 + rate * 1.9 * time + phase) + vec3<f32>(0.0, 0.5, 0.0) * sin(bough * 2.7 + rate * 2.3 * time))
+        * (0.007 * gusty * min(height, 6.0) * 0.3);
+    let leaf = dot(world, vec3<f32>(7.1, 9.3, 8.2));
+    offset += vec3<f32>(sin(leaf + time * 11.0), 0.6 * sin(leaf * 1.3 + time * 13.0), sin(leaf * 0.7 + time * 9.0)) * (0.0016 * gusty);
+    return offset;
+}

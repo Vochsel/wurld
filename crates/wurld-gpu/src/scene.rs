@@ -27,6 +27,8 @@ pub(crate) struct Vertex {
 pub(crate) struct InstanceRaw {
     pub rows: [[f32; 4]; 3],
     pub tint: [f32; 4],
+    /// The plant this is part of: where it stands and how tall it is. See `shaders/wind.wgsl`.
+    pub anchor: [f32; 4],
 }
 
 #[repr(C)]
@@ -444,7 +446,7 @@ impl GpuScene {
             if mesh.buffers.is_none() {
                 continue;
             }
-            let (raw, chunks) = build_chunks(mesh, run, &flat.instances, limit);
+            let (raw, chunks) = build_chunks(mesh, run, &flat.instances, &flat.anchors, limit);
             for chunk in &chunks {
                 let (c, r) = (chunk.sphere.truncate(), chunk.sphere.w);
                 bounds.add(c - Vec3::splat(r));
@@ -589,6 +591,7 @@ fn build_chunks(
     mesh: &GpuMesh,
     run: &[u32],
     instances: &[wurld_core::FlatInstance],
+    anchors: &[[f32; 4]],
     limit: usize,
 ) -> (Vec<InstanceRaw>, Vec<Chunk>) {
     struct Item {
@@ -638,6 +641,7 @@ fn build_chunks(
             raw.push(InstanceRaw {
                 rows: [t.x_axis.to_array(), t.y_axis.to_array(), t.z_axis.to_array()],
                 tint: [instance.tint.x, instance.tint.y, instance.tint.z, instance.id as f32],
+                anchor: anchors[item.index as usize],
             });
         }
         chunks.push(Chunk {
