@@ -17,9 +17,4 @@ serde_json.workspace = true
 rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
-wurld-render.workspace = true
 rayon.workspace = true
-
-[[example]]
-name = "lookdev"
-required-features = ["parallel"]

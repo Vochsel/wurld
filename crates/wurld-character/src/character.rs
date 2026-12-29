@@ -11,8 +11,9 @@ use crate::pelt::{Grown, Pelt, Region};
 use crate::sdf::{mesh, par_map};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use wurld_core::material::{PatternLayer, PatternSpace};
 use wurld_core::math::{atan2, smoothstep};
-use wurld_core::{Aabb, Fibre, Geometry, Mat4, Material, Quat, Vec2, Vec3};
+use wurld_core::{Aabb, Fibre, Geometry, Mat4, Material, Pattern, Quat, Vec2, Vec3};
 
 /// Centimetres to metres. Sculpting is in centimetres; geometry leaves in metres.
 pub const UNIT: f32 = 0.01;
@@ -157,7 +158,7 @@ impl Character {
         let colors = par_map(skin.num_points(), |i| spec.complexion.at(&head, skin.positions()[i]));
         skin.points_mut().set("Cd", colors).expect("one colour per point");
         // Fine relief is shaded from the rest position, so pores ride on the face.
-        let rest = skin.positions().to_vec();
+        let rest = skin.positions().iter().map(|p| *p * UNIT).collect();
         skin.points_mut()
             .set("rest", rest)
             .expect("one rest position per point");
@@ -224,6 +225,19 @@ impl Character {
                     roughness: 0.42,
                     ior: 1.42,
                     scatter_radius: Vec3::new(0.0030, 0.0012, 0.0007),
+                    // Skin's oil: a second, tighter highlight.
+                    coat: 0.35,
+                    coat_roughness: 0.28,
+                    pattern: Some(PatternLayer {
+                        pattern: Pattern::Pores {
+                            size: 0.00077,
+                            seed: 91,
+                        },
+                        space: PatternSpace::Object,
+                        color: white,
+                        roughness: 0.42,
+                        bump: -0.0001,
+                    }),
                     ..Default::default()
                 },
             ),
@@ -261,7 +275,8 @@ impl Character {
                 "cornea",
                 Material {
                     roughness: 0.02,
-                    ior: 1.376,
+                    // Glassier than a real cornea (1.376), for the bright catchlights of animation.
+                    ior: 1.6,
                     transmission: 1.0,
                     shell: true,
                     ..Default::default()
@@ -275,7 +290,7 @@ impl Character {
                 Material {
                     base_color: white,
                     roughness: 0.75,
-                    sheen: 1.0,
+                    sheen: 0.12,
                     ..Default::default()
                 },
             ),
@@ -422,7 +437,7 @@ impl Character {
             let moved = par_map(yarn.num_points(), |i| breathe(knit.yarn.positions()[i]) * UNIT);
             *yarn.positions_mut() = moved;
             let wide = UNIT * (self.build.x + self.build.y) * 0.5;
-            if let Some(widths) = yarn.points_mut().get_mut::<f32>("pscale") {
+            if let Some(widths) = yarn.points_mut().get_mut::<f32>("width") {
                 widths.iter_mut().for_each(|w| *w *= wide);
             }
             yarn.prims_mut().set_constant_str("material", &named("yarn"));

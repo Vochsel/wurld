@@ -1543,7 +1543,6 @@ dependencies = [
  "serde_json",
  "wurld-core",
  "wurld-graph",
- "wurld-render",
 ]
 
 [[package]]

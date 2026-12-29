@@ -2,6 +2,7 @@
 //! stills, films and thumbnails, and exporting. The binary only parses
 //! arguments; a pipeline can call the same functions.
 
+pub mod clean;
 pub mod film;
 pub mod shoot;
 pub mod studio;

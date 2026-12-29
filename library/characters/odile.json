@@ -14,8 +14,8 @@
     "chin": 1.6,
     "chin_drop": 13.2,
     "chin_out": 5.4,
-    "eye_radius": 2.15,
-    "eye_spacing": 2.95,
+    "eye_radius": 2.5,
+    "eye_spacing": 3.2,
     "eye_height": 0.3,
     "upper_lid": 27,
     "lower_lid": 23,
@@ -79,7 +79,7 @@
     "pattern": "plain"
   },
   "glasses": {
-    "size": 3.0,
+    "size": 3.3,
     "wire": 0.13,
     "color": [0.32, 0.17, 0.05]
   }

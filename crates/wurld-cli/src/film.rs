@@ -21,12 +21,12 @@ use wurld_anim::Story;
 use wurld_anim::story::{Shot, Transition};
 use wurld_core::{Camera, Image, Scene, StableHasher, Vec3};
 use wurld_graph::{Evaluator, Graph};
+use wurld_render::RenderSettings;
 use wurld_render::comp::{self, Grade, Lut};
 use wurld_render::text::{Font, Title};
-use wurld_render::{DenoiseSettings, RenderSettings};
 
 /// Bump when the renderer's pictures change, so old takes are not reused.
-const RENDER_VERSION: u64 = 1;
+const RENDER_VERSION: u64 = 2;
 
 /// The grades of a film: a default and overrides per shot id. Stored as JSON
 /// beside the story (`<story>.look.json`) or given by path.
@@ -227,7 +227,11 @@ impl Shooting<'_> {
             .u64(self.height as u64)
             .u64(self.samples as u64)
             .u64(self.max_bounces as u64)
-            .u64(self.denoise as u64 + 2 * self.draft as u64)
+            .u64(
+                self.denoise as u64
+                    + 2 * self.draft as u64
+                    + 4 * (self.denoise && crate::clean::oidn().is_some()) as u64,
+            )
             .f64(shutter as f64)
             .f64(time as f64);
         let key = hasher.finish();
@@ -251,7 +255,7 @@ impl Shooting<'_> {
         };
         let mut frame = wurld_render::render_frame(&scene, &settings);
         if self.denoise {
-            wurld_render::denoise(&mut frame, &DenoiseSettings::default());
+            crate::clean::denoise(&mut frame)?;
         }
         // The scene's exposure travels with the picture, in the alpha-free fourth channel of nothing:
         // it is baked in here so the grade stage needs no scene.

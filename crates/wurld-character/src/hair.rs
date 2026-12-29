@@ -100,7 +100,7 @@ impl Strands {
 
     /// Curves in the space of `place`, which maps a point given its strand
     /// and how far along it is (0 to 1),
-    /// with radii scaled by `unit`.
+    /// with thicknesses scaled by `unit`.
     pub fn geometry(
         &self,
         material: &str,
@@ -121,10 +121,10 @@ impl Strands {
         let widths = (0..self.points.len())
             .map(|i| {
                 let t = (i % n) as f32 / (n - 1) as f32;
-                self.radius[i / n] * unit * (1.0 - 0.8 * t * t * t)
+                2.0 * self.radius[i / n] * unit * (1.0 - 0.8 * t * t * t)
             })
             .collect();
-        geo.points_mut().set("pscale", widths).expect("one radius per point");
+        geo.points_mut().set("width", widths).expect("one radius per point");
         geo.prims_mut().set_constant_str("material", material);
         geo
     }

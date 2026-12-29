@@ -107,11 +107,28 @@ pub fn mesh(f: &(impl Fn(Vec3) -> f32 + Sync), bounds: Aabb, cell: f32) -> Geome
         }
         let n = BLOCK + 1;
         let index = |x: i32, y: i32, z: i32| ((z * n + y) * n + x) as usize;
+        // The same test on small parts of the block: only corners by the surface need their own distance.
+        const PART: i32 = 2;
         let mut d = vec![0.0f32; (n * n * n) as usize];
-        for z in 0..n {
-            for y in 0..n {
-                for x in 0..n {
-                    d[index(x, y, z)] = f(at([base[0] + x, base[1] + y, base[2] + z]));
+        let mut known = vec![false; d.len()];
+        let near = PART as f32 * cell * 0.5;
+        for part in 0..(BLOCK / PART).pow(3) {
+            let k = BLOCK / PART;
+            let low = [part % k, part / k % k, part / (k * k)].map(|v| v * PART);
+            let middle = f(at([base[0] + low[0], base[1] + low[1], base[2] + low[2]]) + Vec3::splat(near));
+            let far = middle.abs() > near * 1.732 * 1.5;
+            for corner in 0..(PART + 1).pow(3) {
+                let m = PART + 1;
+                let c = [corner % m, corner / m % m, corner / (m * m)];
+                let (x, y, z) = (low[0] + c[0], low[1] + c[1], low[2] + c[2]);
+                let i = index(x, y, z);
+                if !known[i] {
+                    known[i] = !far;
+                    d[i] = if far {
+                        middle
+                    } else {
+                        f(at([base[0] + x, base[1] + y, base[2] + z]))
+                    };
                 }
             }
         }

@@ -298,13 +298,13 @@ impl Sweater {
                     let a = s as f32 / SAMPLES as f32 * TAU * 1.35 + ply as f32 * TAU / 3.0;
                     let (u, v) = turned[s];
                     ids.push(geo.add_point(path[s] + (u * cos(a) + v * sin(a)) * size[s] * 0.52));
-                    width.push(size[s] * 0.60);
+                    width.push(size[s] * 1.2);
                     colors.push(tint[s]);
                 }
                 geo.add_polyline(&ids);
             }
         }
-        geo.points_mut().set("pscale", width).expect("one width per point");
+        geo.points_mut().set("width", width).expect("one width per point");
         geo.points_mut()
             .set("Cd", colors.clone())
             .expect("one colour per point");

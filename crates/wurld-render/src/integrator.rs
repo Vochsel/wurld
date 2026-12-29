@@ -3,8 +3,10 @@
 
 use crate::accel::{Accel, Hit, Surface};
 use crate::bsdf::{Bsdf, fresnel_dielectric};
+use crate::fibre::FibreShade;
 use crate::media::{CloudLayer, FogMedium, VolumeBox, phase_hg, sample_hg, wave_normal};
 use crate::sampler::Sampler;
+use crate::skin::{Medium, walk};
 use crate::sky::{SkyDome, basis};
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
@@ -21,6 +23,8 @@ pub(crate) struct Water {
     pub flow: Vec2,
 }
 
+/// Most fibres one path scatters from.
+const MAX_STRANDS: u32 = 24;
 const WATER_IOR: f32 = 1.333;
 /// Roughness (GGX alpha) of the sun's glitter on water.
 const WATER_GLINT: f32 = 0.035;
@@ -141,6 +145,8 @@ pub(crate) struct World {
     pub max_bounces: u32,
     pub max_volume_bounces: u32,
     pub clamp: f32,
+    /// Width of a pixel at distance 1, which bump mapping blurs over.
+    pub pixel: f32,
 }
 
 /// What a path saw first, for the auxiliary images.
@@ -224,6 +230,9 @@ enum Vertex<'a> {
         wo: Vec3,
         geometric: Vec3,
     },
+    Fibre {
+        shade: &'a FibreShade,
+    },
     Medium {
         direction: Vec3,
         albedo: Vec3,
@@ -236,6 +245,7 @@ impl Vertex<'_> {
     fn eval(&self, wi: Vec3) -> (Vec3, f32) {
         match self {
             Vertex::Surface { frame, bsdf, wo, .. } => bsdf.eval(*wo, frame.to_local(wi)),
+            Vertex::Fibre { shade } => shade.eval(wi),
             Vertex::Medium { direction, albedo, g } => {
                 let p = phase_hg(direction.dot(wi), *g);
                 (*albedo * p, p)
@@ -254,7 +264,8 @@ impl Vertex<'_> {
                     -*geometric
                 },
             ),
-            Vertex::Medium { .. } => p,
+            // A fibre's point is already inside it, so light can leave on any side.
+            Vertex::Fibre { .. } | Vertex::Medium { .. } => p,
         }
     }
 }
@@ -519,13 +530,17 @@ impl World {
         // camera, in mirrors and through glass, and along paths already scattering inside one.
         let mut sees_clouds = true;
         let (mut bounces, mut volume_bounces) = (0u32, 0u32);
+        // Light crosses many hairs before it is lost, so fibres are counted apart.
+        let (mut strands, mut shells) = (0u32, 0u32);
+        // Whether the path has scattered off something matt; skin beyond that is shaded as opaque.
+        let mut diffused = false;
         let mut rng = Rng::new(sampler.hash(0x77) as u64);
         let seed = sampler.hash(0x33);
         let has_media =
             self.fog.is_some() || self.clouds.is_some() || !self.volumes.is_empty() || !self.waters.is_empty();
 
         loop {
-            let straight = bounces == 0 && volume_bounces == 0;
+            let straight = bounces == 0 && volume_bounces == 0 && strands == 0;
             let add = |seen: &mut Vec3, gathered: &mut Vec3, value: Vec3| {
                 if straight {
                     *seen += value;
@@ -534,8 +549,16 @@ impl World {
                 }
             };
             let mut hit = Hit::none(f32::MAX);
-            self.accel
-                .intersect(self.root, o, d, 0.0, time, seed.wrapping_add(bounces), false, &mut hit);
+            self.accel.intersect(
+                self.root,
+                o,
+                d,
+                0.0,
+                time,
+                seed.wrapping_add(bounces + strands),
+                false,
+                &mut hit,
+            );
             let mut water_hit: Option<(usize, Hit)> = None;
             for (index, body) in self.waters.iter().enumerate() {
                 let mut h = Hit::none(hit.t.min(water_hit.map_or(f32::MAX, |(_, h)| h.t)));
@@ -669,7 +692,7 @@ impl World {
                 let weight = if last_pdf.is_infinite() {
                     if counted { 0.0 } else { 1.0 }
                 } else if let LightShape::Area { normal, area, .. } = light.shape {
-                    let pdf_light = t * t / ((-d.dot(normal)).max(1e-6) * area)
+                    let pdf_light = (o + d * t).distance_squared(last_position) / ((-d.dot(normal)).max(1e-6) * area)
                         * self.light_choice_probability(last_position, index);
                     power_heuristic(last_pdf, pdf_light)
                 } else {
@@ -754,11 +777,8 @@ impl World {
                         base: Vec3::ONE,
                         alpha: WATER_GLINT,
                         metallic: 1.0,
-                        transmission: 0.0,
                         eta,
-                        subsurface: 0.0,
-                        subsurface_color: Vec3::ONE,
-                        f0: 0.0,
+                        ..Bsdf::default()
                     };
                     let wi = self.sky.sample_sun(sampler.next2());
                     let (f, _) = glint.eval(frame.to_local(wo), frame.to_local(wi));
@@ -803,6 +823,94 @@ impl World {
             } else {
                 (-s.geometric_normal, -s.normal)
             };
+            if material.shell {
+                // The film of a bubble or a cornea: only its outer side reflects.
+                let n = if s.normal.dot(wo) > 0.02 { s.normal } else { geometric };
+                let reflectance = if entering {
+                    fresnel_dielectric(n.dot(wo).max(0.0), material.ior.max(1.0001))
+                } else {
+                    0.0
+                };
+                shells += 1;
+                if shells > 24 {
+                    break;
+                }
+                // Seen straight on, half the paths try the reflection, which keeps catchlights clean.
+                let chance = if straight && reflectance > 0.0 {
+                    0.5
+                } else {
+                    reflectance
+                };
+                if sampler.next1() >= chance {
+                    throughput *= (1.0 - reflectance) / (1.0 - chance);
+                    o = offset(s.position, -geometric);
+                    continue;
+                }
+                if first_open {
+                    first_open = false;
+                    first = First {
+                        albedo: Vec3::ONE,
+                        normal: n,
+                        depth: hit.t,
+                        position: s.position,
+                        velocity: s.velocity,
+                        object: s.id,
+                        material: s.material as i32,
+                    };
+                }
+                if bounces >= self.max_bounces {
+                    break;
+                }
+                bounces += 1;
+                throughput *= reflectance / chance;
+                d = (n * (2.0 * n.dot(wo)) - wo).normalize();
+                o = offset(s.position, geometric);
+                last_pdf = f32::INFINITY;
+                last_position = s.position;
+                counted = false;
+                skip_sun = false;
+                continue;
+            }
+            if let (Some(fibre), Some((along, radius))) = (&material.fibre, s.curve) {
+                if first_open {
+                    first_open = false;
+                    first = First {
+                        albedo: (material.base_color * s.color).clamp(Vec3::ZERO, Vec3::ONE),
+                        // The side of the strand that faces the viewer, not the point that was hit:
+                        // the roundness of single hairs is noise to a denoiser.
+                        normal: (wo - along * wo.dot(along)).normalize_or(s.normal),
+                        depth: hit.t,
+                        position: s.position,
+                        velocity: s.velocity,
+                        object: s.id,
+                        material: s.material as i32,
+                    };
+                }
+                if strands >= MAX_STRANDS {
+                    break;
+                }
+                strands += 1;
+                let shade = FibreShade::new(fibre, s.color, along, s.normal, wo);
+                o = s.position - s.normal * (0.4 * radius);
+                gathered +=
+                    throughput * self.direct(o, &Vertex::Fibre { shade: &shade }, time, water, sampler, &mut rng);
+                let (wi, f, pdf) = shade.sample(sampler.next1(), sampler.next1(), sampler.next2());
+                if pdf <= 1e-9 {
+                    break;
+                }
+                throughput *= f / pdf;
+                d = wi.normalize();
+                last_pdf = pdf;
+                last_position = o;
+                counted = true;
+                sees_clouds = false;
+                diffused = true;
+                skip_sun = false;
+                if !self.roulette(&mut throughput, bounces + volume_bounces + strands, sampler) {
+                    break;
+                }
+                continue;
+            }
             let pattern = material.sample(s.object_position, s.position);
             if let Some(layer) = &material.pattern
                 && layer.bump != 0.0
@@ -834,6 +942,8 @@ impl World {
             bounces += 1;
             let ior = material.ior.max(1.0001);
             let roughness = pattern.roughness.clamp(0.02, 1.0);
+            let coat_roughness = material.coat_roughness.clamp(0.02, 1.0);
+            let deep = !diffused && s.curve.is_none() && material.scatter_radius.max_element() > 0.0;
             let bsdf = Bsdf {
                 base,
                 alpha: (roughness * roughness).max(0.002),
@@ -843,6 +953,11 @@ impl World {
                 subsurface: material.subsurface.clamp(0.0, 1.0),
                 subsurface_color: material.subsurface_color,
                 f0: ((ior - 1.0) / (ior + 1.0)) * ((ior - 1.0) / (ior + 1.0)),
+                coat: material.coat.clamp(0.0, 1.0),
+                coat_alpha: (coat_roughness * coat_roughness).max(0.002),
+                sheen: material.sheen.max(0.0),
+                sheen_roughness: material.sheen_roughness.clamp(0.1, 1.0),
+                deep,
             };
             let frame = Frame::new(normal);
             let wo_local = frame.to_local(wo);
@@ -860,6 +975,55 @@ impl World {
                 break;
             };
             throughput *= sample.weight;
+            if sample.entered {
+                let medium = Medium::new(base, material.scatter_radius);
+                let from = s.position - s.geometric_normal * 2e-5;
+                let out = walk(
+                    &medium,
+                    from,
+                    s.normal,
+                    128,
+                    || rng.f32(),
+                    |o, d, far| {
+                        self.accel
+                            .inside(self.root, &hit, s.material, o, d, far, time)
+                            .map(|h| (h.t, (h, o, d)))
+                    },
+                );
+                let Some((_, (h, from, along), weight)) = out else {
+                    break;
+                };
+                throughput *= weight;
+                let s = self.accel.surface(self.root, &h, from, along, time);
+                let frame = Frame::new(s.normal);
+                let bsdf = Bsdf::default();
+                let vertex = Vertex::Surface {
+                    frame: &frame,
+                    bsdf: &bsdf,
+                    wo: Vec3::Z,
+                    geometric: s.geometric_normal,
+                };
+                let direct = self.direct(s.smooth_position, &vertex, time, water, sampler, &mut rng);
+                gathered += throughput * direct;
+                let Some(sample) = bsdf.sample(Vec3::Z, sampler.next2(), 1.0) else {
+                    break;
+                };
+                d = frame.to_world(sample.wi).normalize();
+                if d.dot(s.geometric_normal) <= 0.0 {
+                    break;
+                }
+                o = offset(s.smooth_position, s.geometric_normal);
+                last_position = s.position;
+                last_pdf = sample.pdf;
+                counted = true;
+                sees_clouds = false;
+                diffused = true;
+                skip_sun = false;
+                if !self.roulette(&mut throughput, bounces + volume_bounces, sampler) {
+                    break;
+                }
+                continue;
+            }
             d = frame.to_world(sample.wi).normalize();
             let side = if d.dot(geometric) >= 0.0 { geometric } else { -geometric };
             // Reflections leave from the smooth surface too; rays going through start at the real one.
@@ -880,6 +1044,7 @@ impl World {
                 last_pdf = sample.pdf;
                 counted = true;
                 sees_clouds = false;
+                diffused |= roughness > 0.3 || sample.wi.z < 0.0;
             }
             skip_sun = false;
             if !self.roulette(&mut throughput, bounces + volume_bounces, sampler) {
@@ -931,7 +1096,7 @@ impl World {
 
     /// The shading normal tilted by the slope of the material's bump height.
     fn bump(&self, material: &Material, s: &Surface, normal: Vec3, height: f32, distance: f32) -> Vec3 {
-        let step = (distance * 4e-4).max(3e-4);
+        let step = (distance * self.pixel * 0.5).max(3e-5);
         let (t, b) = basis(normal);
         let to_object = s.to_world.inverse();
         let slope = |axis: Vec3| {

@@ -95,7 +95,7 @@ pub fn shoot_scene(scene: &Scene, options: &StillOptions, time: f32, lut: Option
     let render_seconds = start.elapsed().as_secs_f64();
     let start = Instant::now();
     if options.denoise {
-        wurld_render::denoise(&mut frame, &wurld_render::DenoiseSettings::default());
+        crate::clean::denoise(&mut frame)?;
     }
     let picture = options.grade.apply(
         &frame.beauty,

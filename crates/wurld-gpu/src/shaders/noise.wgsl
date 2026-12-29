@@ -215,6 +215,12 @@ fn pattern_eval(p: vec3<f32>, pi: vec4<u32>, pa: vec4<f32>) -> f32 {
             let duty = clamp(bitcast<f32>(pi.y), 0.02, 0.98);
             return smooth01(0.0, 0.05, f) * (1.0 - smooth01(duty, duty + 0.05, f));
         }
+        case 7u {
+            let q = p / max(pa.x, 1e-5);
+            let pit = max(0.35 - worley3(q, pi.z), 0.0) * 1.3;
+            let fine = perlin3(q * 2.0, pi.z ^ 1u) * 0.16 + perlin3(q * 0.46, pi.z ^ 2u) * 0.3;
+            return clamp(0.4 + pit - fine, 0.0, 1.0);
+        }
         default {
             return 0.0;
         }

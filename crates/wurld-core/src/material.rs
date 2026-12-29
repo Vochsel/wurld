@@ -2,7 +2,7 @@
 //! need no texture files.
 
 use crate::math::{Vec2, Vec3, atan2, lerp, smoothstep};
-use crate::noise::NoiseSpec;
+use crate::noise::{NoiseSpec, perlin3, worley3};
 use serde::{Deserialize, Serialize};
 
 /// An image file, relative to the file that names it.
@@ -66,6 +66,12 @@ pub enum Pattern {
         width: f32,
         duty: f32,
     },
+    /// Skin close up: pits about `size` metres apart, over finer and
+    /// broader unevenness. 1 at the bottom of a pore.
+    Pores {
+        size: f32,
+        seed: u32,
+    },
 }
 
 impl Pattern {
@@ -116,6 +122,12 @@ impl Pattern {
                 let (duty, soft) = (duty.clamp(0.02, 0.98), 0.05);
                 smoothstep(0.0, soft, f) * (1.0 - smoothstep(duty, duty + soft, f))
             }
+            Pattern::Pores { size, seed } => {
+                let q = p / size.max(1e-5);
+                let pit = (0.35 - worley3(q, seed)).max(0.0) * 1.3;
+                let fine = perlin3(q * 2.0, seed ^ 1) * 0.16 + perlin3(q * 0.46, seed ^ 2) * 0.3;
+                (0.4 + pit - fine).clamp(0.0, 1.0)
+            }
         }
     }
 }
@@ -144,7 +156,7 @@ pub struct PatternSample {
 }
 
 /// The light-scattering of a single fibre: hair, fur or eyelashes. It applies
-/// to polylines, which renderers draw as round curves of radius `pscale`.
+/// to polylines, which renderers draw as round curves of diameter `width`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fibre {
@@ -158,6 +170,9 @@ pub struct Fibre {
     pub radial_roughness: f32,
     /// Tilt of the cuticle scales, in degrees. It parts the two highlights.
     pub tilt: f32,
+    /// Strength of the white highlight off the surface. 1 is a clean, smooth
+    /// fibre; less keeps dark hair dark, as grooming and dust do.
+    pub shine: f32,
 }
 
 impl Default for Fibre {
@@ -168,6 +183,7 @@ impl Default for Fibre {
             roughness: 0.28,
             radial_roughness: 0.35,
             tilt: 2.0,
+            shine: 0.4,
         }
     }
 }

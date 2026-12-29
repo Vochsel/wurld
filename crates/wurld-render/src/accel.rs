@@ -20,12 +20,56 @@ pub struct Mesh {
     pub colors: Option<Vec<Vec3>>,
     /// Metres per second per vertex, when the geometry has `v` and motion blur is on.
     pub velocities: Option<Vec<Vec3>>,
+    /// Where each vertex was before the mesh was deformed (`rest`), which patterns follow.
+    pub rest: Option<Vec<Vec3>>,
     pub indices: Vec<[u32; 3]>,
     /// Scene material index per triangle.
     pub materials: Vec<u32>,
     pub bvh: Bvh,
     /// Some triangle has a material with coverage below 1.
     pub cutout: bool,
+    /// The triangles that light walks about under, and a tree over just those.
+    pub solid: Vec<u32>,
+    pub solid_bvh: Bvh,
+}
+
+impl Mesh {
+    /// Where a ray crosses a triangle: the distance and the weights of its last two corners.
+    #[inline]
+    fn cross(&self, tri: u32, o: Vec3, d: Vec3, t_min: f32, t_max: f32, time: f32) -> Option<(f32, f32, f32)> {
+        let [i0, i1, i2] = self.indices[tri as usize];
+        let (mut p0, mut p1, mut p2) = (
+            self.positions[i0 as usize],
+            self.positions[i1 as usize],
+            self.positions[i2 as usize],
+        );
+        if let Some(v) = &self.velocities {
+            p0 += v[i0 as usize] * time;
+            p1 += v[i1 as usize] * time;
+            p2 += v[i2 as usize] * time;
+        }
+        let (e1, e2) = (p1 - p0, p2 - p0);
+        let pv = d.cross(e2);
+        // Triangles overlap by a hair, so a ray along a shared edge cannot slip between them.
+        const EDGE: f32 = 2e-6;
+        let det = e1.dot(pv);
+        if det.abs() < 1e-30 {
+            return None;
+        }
+        let inv_det = 1.0 / det;
+        let tv = o - p0;
+        let u = tv.dot(pv) * inv_det;
+        if !(-EDGE..=1.0 + EDGE).contains(&u) {
+            return None;
+        }
+        let qv = tv.cross(e1);
+        let v = d.dot(qv) * inv_det;
+        if v < -EDGE || u + v > 1.0 + EDGE {
+            return None;
+        }
+        let t = e2.dot(qv) * inv_det;
+        (t > t_min && t < t_max).then_some((t, u, v))
+    }
 }
 
 /// One piece of a curve: a cone with round ends.
@@ -61,6 +105,8 @@ pub struct Child {
 pub struct Object {
     pub mesh: Option<Mesh>,
     pub segments: Vec<Segment>,
+    /// Metres per second at both ends of each segment, when the curves move.
+    pub segment_velocities: Vec<[Vec3; 2]>,
     pub segment_bvh: Bvh,
     pub spheres: Vec<Sphere>,
     pub sphere_bvh: Bvh,
@@ -135,6 +181,8 @@ pub struct Surface {
     pub velocity: Vec3,
     /// Object-to-world rotation and scale, for bump mapping in object space.
     pub to_world: Mat3,
+    /// Along the curve and its radius in world space, when a curve was hit.
+    pub curve: Option<(Vec3, f32)>,
 }
 
 pub struct Accel {
@@ -153,6 +201,8 @@ struct Builder<'a> {
     material_ids: &'a HashMap<String, u32>,
     alphas: &'a [f32],
     shadow_alphas: &'a [f32],
+    /// Materials that light walks about under.
+    solids: &'a [bool],
     /// Seconds before and after the frame time that the shutter is open; 0 turns motion off.
     shutter: f32,
     triangles: usize,
@@ -190,6 +240,11 @@ impl Builder<'_> {
                 *moved.positions_mut() = v;
                 moved.tri_mesh().positions
             });
+            let rest = geo.points().get::<Vec3>("rest").map(|rest| {
+                let mut before = (**geo).clone();
+                *before.positions_mut() = rest.to_vec();
+                before.tri_mesh().positions
+            });
             let ids: Vec<u32> = tri.materials.iter().map(|name| self.material(name)).collect();
             let materials: Vec<u32> = tri.tri_material.iter().map(|&m| ids[m as usize]).collect();
             let boxes: Vec<Aabb> = tri
@@ -211,6 +266,10 @@ impl Builder<'_> {
                 .collect();
             let bvh = Bvh::build(&boxes);
             bounds = bounds.union(&bvh.bounds());
+            let solid: Vec<u32> = (0..materials.len() as u32)
+                .filter(|&t| self.solids[materials[t as usize] as usize])
+                .collect();
+            let solid_boxes: Vec<Aabb> = solid.iter().map(|&t| boxes[t as usize]).collect();
             self.triangles += tri.indices.len();
             object.mesh = Some(Mesh {
                 cutout: ids
@@ -221,9 +280,12 @@ impl Builder<'_> {
                 uvs: tri.uvs,
                 colors: tri.colors,
                 velocities,
+                rest,
                 indices: tri.indices,
                 materials,
                 bvh,
+                solid,
+                solid_bvh: Bvh::build(&solid_boxes),
             });
         }
 
@@ -234,6 +296,7 @@ impl Builder<'_> {
             let prim_materials = geo.prims().strings(names::MATERIAL);
             let prim_colors = geo.prims().get::<Vec3>(names::CD);
             let positions = geo.positions();
+            let velocities = points.get::<Vec3>(names::V).filter(|_| self.shutter > 0.0);
             for prim in 0..geo.num_prims() {
                 if geo.prim_kind(prim) != PrimKind::Polyline {
                     continue;
@@ -254,14 +317,20 @@ impl Builder<'_> {
                         color,
                         material,
                     });
+                    if let Some(v) = velocities {
+                        object.segment_velocities.push([v[i], v[j]]);
+                    }
                 }
             }
             let boxes: Vec<Aabb> = object
                 .segments
                 .iter()
-                .map(|s| {
-                    Aabb::new(s.a - Vec3::splat(s.ra), s.a + Vec3::splat(s.ra))
-                        .union(&Aabb::new(s.b - Vec3::splat(s.rb), s.b + Vec3::splat(s.rb)))
+                .enumerate()
+                .map(|(i, s)| {
+                    let [va, vb] = object.segment_velocities.get(i).copied().unwrap_or_default();
+                    let a = Aabb::new(s.a - Vec3::splat(s.ra), s.a + Vec3::splat(s.ra));
+                    let b = Aabb::new(s.b - Vec3::splat(s.rb), s.b + Vec3::splat(s.rb));
+                    pad(a, va, self.shutter).union(&pad(b, vb, self.shutter))
                 })
                 .collect();
             object.segment_bvh = Bvh::build(&boxes);
@@ -363,6 +432,7 @@ impl Accel {
         material_ids: &HashMap<String, u32>,
         alphas: &[f32],
         shadow_alphas: &[f32],
+        solids: &[bool],
         shutter: f32,
     ) -> (Self, Vec<u32>) {
         let mut builder = Builder {
@@ -371,6 +441,7 @@ impl Accel {
             material_ids,
             alphas,
             shadow_alphas,
+            solids,
             shutter,
             triangles: 0,
             instances: 0,
@@ -427,40 +498,9 @@ impl Accel {
 
         if let Some(mesh) = &object.mesh {
             let stop = mesh.bvh.traverse(ray.o, inv, t_min, &mut t_max, |tri, t_max| {
-                let [i0, i1, i2] = mesh.indices[tri as usize];
-                let (mut p0, mut p1, mut p2) = (
-                    mesh.positions[i0 as usize],
-                    mesh.positions[i1 as usize],
-                    mesh.positions[i2 as usize],
-                );
-                if let Some(v) = &mesh.velocities {
-                    p0 += v[i0 as usize] * time;
-                    p1 += v[i1 as usize] * time;
-                    p2 += v[i2 as usize] * time;
-                }
-                let (e1, e2) = (p1 - p0, p2 - p0);
-                let pv = ray.d.cross(e2);
-                // Triangles overlap by a hair, so a ray along a shared edge cannot slip between them.
-                const EDGE: f32 = 2e-6;
-                let det = e1.dot(pv);
-                if det.abs() < 1e-30 {
+                let Some((t, u, v)) = mesh.cross(tri, ray.o, ray.d, t_min, *t_max, time) else {
                     return false;
-                }
-                let inv_det = 1.0 / det;
-                let tv = ray.o - p0;
-                let u = tv.dot(pv) * inv_det;
-                if !(-EDGE..=1.0 + EDGE).contains(&u) {
-                    return false;
-                }
-                let qv = tv.cross(e1);
-                let v = ray.d.dot(qv) * inv_det;
-                if v < -EDGE || u + v > 1.0 + EDGE {
-                    return false;
-                }
-                let t = e2.dot(qv) * inv_det;
-                if t <= t_min || t >= *t_max {
-                    return false;
-                }
+                };
                 if mesh.cutout {
                     let material = mesh.materials[tri as usize] as usize;
                     let alpha = if any {
@@ -498,7 +538,12 @@ impl Accel {
             let rd = ray.d / scale;
             object.segment_bvh.traverse(ray.o, inv, t_min, &mut t_max, |i, t_max| {
                 let s = &object.segments[i as usize];
-                if let Some((t, normal)) = round_cone(ray.o, rd, s.a, s.b, s.ra, s.rb) {
+                let (mut a, mut b) = (s.a, s.b);
+                if let Some([va, vb]) = object.segment_velocities.get(i as usize) {
+                    a += *va * time;
+                    b += *vb * time;
+                }
+                if let Some((t, normal)) = round_cone(ray.o, rd, a, b, s.ra, s.rb) {
                     let t = t / scale;
                     if t > t_min && t < *t_max {
                         *t_max = t;
@@ -587,6 +632,41 @@ impl Accel {
         found
     }
 
+    /// Where a ray that starts under the surface of a solid comes out: the nearest
+    /// triangle of the same material in the same placement as `from`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn inside(&self, root: u32, from: &Hit, material: u32, o: Vec3, d: Vec3, t_max: f32, time: f32) -> Option<Hit> {
+        let mut object = &self.objects[root as usize];
+        let (mut o, mut d) = (o, d);
+        for &index in &from.chain[..from.depth as usize] {
+            let child = &object.children[index as usize];
+            o = child.to_local.transform_point3(o - child.velocity * time);
+            d = child.to_local.transform_vector3(d);
+            object = &self.objects[child.object as usize];
+        }
+        let mesh = object.mesh.as_ref()?;
+        let mut limit = t_max;
+        let mut found = None;
+        mesh.solid_bvh
+            .traverse(o, inverse_direction(d), 0.0, &mut limit, |i, t_max| {
+                let tri = mesh.solid[i as usize];
+                if mesh.materials[tri as usize] == material
+                    && let Some((t, u, v)) = mesh.cross(tri, o, d, 0.0, *t_max, time)
+                {
+                    *t_max = t;
+                    found = Some(Hit {
+                        t,
+                        prim: tri,
+                        u,
+                        v,
+                        ..*from
+                    });
+                }
+                false
+            });
+        found
+    }
+
     /// Everything about a hit in world space. `d` is the world ray direction.
     pub fn surface(&self, root: u32, hit: &Hit, o: Vec3, d: Vec3, time: f32) -> Surface {
         let mut to_world = Affine3A::IDENTITY;
@@ -643,7 +723,10 @@ impl Accel {
                 Surface {
                     position,
                     smooth_position: position + linear * lifted,
-                    object_position: mix3(mesh.positions[i0], mesh.positions[i1], mesh.positions[i2]),
+                    object_position: {
+                        let p = mesh.rest.as_ref().unwrap_or(&mesh.positions);
+                        mix3(p[i0], p[i1], p[i2])
+                    },
                     geometric_normal: geometric,
                     // A shading normal on the wrong side of the face (bad input) falls back to the face.
                     normal: if shading.dot(geometric) > 0.0 {
@@ -659,13 +742,24 @@ impl Accel {
                     id,
                     velocity,
                     to_world: linear,
+                    curve: None,
                 }
             }
             HitKind::Segment | HitKind::Sphere => {
                 let normal = world_normal(hit.normal);
+                let mut curve = None;
                 let (color, material, own) = if hit.kind == HitKind::Segment {
                     let s = &object.segments[hit.prim as usize];
-                    (s.color, s.material, Vec3::ZERO)
+                    let [va, vb] = object
+                        .segment_velocities
+                        .get(hit.prim as usize)
+                        .copied()
+                        .unwrap_or_default();
+                    let axis = s.b + vb * time - s.a - va * time;
+                    let along = linear * axis;
+                    let stretch = along.length() / axis.length().max(1e-12);
+                    curve = Some((along.normalize_or(Vec3::Y), 0.5 * (s.ra + s.rb) * stretch));
+                    (s.color, s.material, (va + vb) * 0.5)
                 } else {
                     let s = &object.spheres[hit.prim as usize];
                     (s.color, object.sphere_material, s.velocity)
@@ -682,6 +776,7 @@ impl Accel {
                     id,
                     velocity: velocity + linear * own,
                     to_world: linear,
+                    curve,
                 }
             }
         }
@@ -741,7 +836,7 @@ mod tests {
     use wurld_core::Mat4;
 
     fn build(geo: Geometry) -> (Accel, u32) {
-        let (accel, roots) = Accel::build(&[Arc::new(geo)], &HashMap::new(), &[1.0], &[1.0], 0.0);
+        let (accel, roots) = Accel::build(&[Arc::new(geo)], &HashMap::new(), &[1.0], &[1.0], &[false], 0.0);
         (accel, roots[0])
     }
 
@@ -862,7 +957,7 @@ mod tests {
         let id = world.instances.add_prototype(Arc::new(quad()));
         world.instances.push(id, Mat4::IDENTITY);
         world.instances.attribs.set(names::V, vec![Vec3::X * 10.0]).unwrap();
-        let (accel, roots) = Accel::build(&[Arc::new(world)], &HashMap::new(), &[1.0], &[1.0], 0.5);
+        let (accel, roots) = Accel::build(&[Arc::new(world)], &HashMap::new(), &[1.0], &[1.0], &[false], 0.5);
         let o = Vec3::new(4.0, 5.0, 0.0);
         let mut hit = Hit::none(f32::MAX);
         assert!(!accel.intersect(roots[0], o, Vec3::NEG_Y, 0.0, 0.0, 0, false, &mut hit));

@@ -9,8 +9,8 @@
     "cheek_drop": 3.5,
     "chin": 2.3,
     "chin_drop": 8.4,
-    "eye_radius": 3.05,
-    "eye_spacing": 3.95,
+    "eye_radius": 3.45,
+    "eye_spacing": 4.25,
     "eye_height": 0.2,
     "upper_lid": 37,
     "lower_lid": 29,
@@ -37,8 +37,8 @@
   "eyes": {
     "iris": 35,
     "pupil": 0.46,
-    "color": [0.11, 0.045, 0.015],
-    "inner_color": [0.26, 0.1, 0.025],
+    "color": [0.16, 0.06, 0.018],
+    "inner_color": [0.36, 0.15, 0.03],
     "veins": 0.2
   },
   "hair": {

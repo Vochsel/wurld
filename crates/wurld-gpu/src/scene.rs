@@ -80,6 +80,7 @@ pub fn pack_pattern(pattern: &Pattern) -> ([u32; 4], [f32; 4]) {
         Pattern::Wood { ring, wobble, seed } => ([3, 0, seed, 0], [ring, wobble, 0.0, 0.0]),
         Pattern::Grain { scale, stretch, seed } => ([4, 0, seed, 0], [scale, stretch, 0.0, 0.0]),
         Pattern::Checker { size } => ([5, 0, 0, 0], [size, 0.0, 0.0, 0.0]),
+        Pattern::Pores { size, seed } => ([7, 0, seed, 0], [size, 0.0, 0.0, 0.0]),
         Pattern::Stripes { direction, width, duty } => {
             let d = direction.normalize_or(Vec3::X);
             // The duty rides in an integer slot as its bits.

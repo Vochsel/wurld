@@ -13,20 +13,20 @@
     "chin": 3.9,
     "chin_drop": 12.0,
     "chin_out": 5.6,
-    "eye_radius": 1.45,
-    "eye_spacing": 2.35,
-    "eye_height": 0.0,
-    "upper_lid": 28,
-    "lower_lid": 22,
+    "eye_radius": 2.0,
+    "eye_spacing": 2.75,
+    "eye_height": 0.3,
+    "upper_lid": 27,
+    "lower_lid": 24,
     "eye_tilt": -3,
     "nose_length": 3.3,
-    "nose_width": 1.5,
-    "nose_tip": 1.45,
+    "nose_width": 1.7,
+    "nose_tip": 1.75,
     "nose_bridge": 1.8,
-    "mouth_width": 3.7,
+    "mouth_width": 4.2,
     "mouth_drop": 8.2,
-    "upper_lip": 0.24,
-    "lower_lip": 0.42,
+    "upper_lip": 0.2,
+    "lower_lip": 0.5,
     "ear": 0.8,
     "ear_flare": 0.7,
     "neck": 5.6,
@@ -35,11 +35,11 @@
   "complexion": {
     "base": [0.72, 0.38, 0.25],
     "flush": [0.7, 0.2, 0.13],
-    "lips": [0.56, 0.12, 0.085],
+    "lips": [0.55, 0.2, 0.14],
     "freckles": 0.7
   },
   "eyes": {
-    "iris": 40,
+    "iris": 39,
     "pupil": 0.42,
     "color": [0.1, 0.2, 0.24],
     "inner_color": [0.22, 0.24, 0.16]
@@ -63,10 +63,10 @@
   },
   "brows": {
     "hairs": 1700,
-    "thickness": 0.72,
-    "height": 0.75,
+    "thickness": 0.62,
+    "height": 0.35,
     "arch": 0.12,
-    "length": 1.1
+    "length": 1.3
   },
   "lash_length": 0.45,
   "pelts": [

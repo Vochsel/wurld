@@ -399,7 +399,7 @@ On this scale **a white surface facing the full sun has radiance 1** when `sun.i
 
 `RenderSettings::clamp` (24 by default) caps the light a path may bring from beyond its first hit, trading a little energy for far fewer speckles. Light the camera sees directly is never clamped. Set it to 0 for reference renders, as the furnace tests do.
 
-`denoise` is an edge-avoiding à-trous filter: it divides out albedo, caps isolated speckles, then blurs in five passes stopped by normal, depth, albedo and a local estimate of the noise. It runs in about 0.3 s per megapixel.
+`denoise` is an edge-avoiding à-trous filter: it divides out albedo, caps isolated speckles, then blurs in five passes stopped by normal, depth, albedo and a local estimate of the noise. It runs in about 0.3 s per megapixel. The command line uses Intel's Open Image Denoise instead when `WURLD_OIDN` names its `oidnDenoise` program, which keeps hair and fur much cleaner (`clean.rs` in `wurld-cli`).
 
 ### Grading (`wurld_render::comp`)
 
@@ -435,7 +435,7 @@ On four cores, `pebble-flat` at 960x540 and 64 samples renders in about 14 s (2.
 
 ### Known gaps
 
-Image textures; caustics under water and through glass (glass shadows are approximated as tinted); subsurface scattering beyond thin sheets; light from clouds onto the ground beyond their shadow; spectral effects. The denoiser is spatial only, so very low sample counts can shimmer between frames of a film.
+Image textures; caustics under water and through glass (glass shadows are approximated as tinted); light from clouds onto the ground beyond their shadow; spectral effects. The denoiser is spatial only, so very low sample counts can shimmer between frames of a film.
 
 ## Animation and effects
 

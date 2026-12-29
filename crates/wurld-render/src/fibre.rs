@@ -6,6 +6,7 @@
 //! holds everything after that. Colour comes from the pigment the light
 //! crosses on the way.
 
+use crate::bsdf::fresnel_dielectric;
 use std::f32::consts::PI;
 use wurld_core::math::{atan2, cos, exp, ln, sin};
 use wurld_core::{Fibre, Vec3};
@@ -42,15 +43,6 @@ fn safe_sqrt(x: f32) -> f32 {
 fn asin(x: f32) -> f32 {
     let x = x.clamp(-1.0, 1.0);
     atan2(x, safe_sqrt(1.0 - x * x))
-}
-
-/// Unpolarised Fresnel reflectance of a dielectric from outside.
-pub fn fresnel(cos_i: f32, ior: f32) -> f32 {
-    let c = cos_i.clamp(0.0, 1.0);
-    let t = safe_sqrt(1.0 - (1.0 - c * c) / (ior * ior));
-    let a = (ior * c - t) / (ior * c + t);
-    let b = (c - ior * t) / (c + ior * t);
-    0.5 * (a * a + b * b)
 }
 
 fn bessel_i0(x: f32) -> f32 {
@@ -138,10 +130,15 @@ impl FibreShade {
             let k = (absorption(f) + dye(tint, f.radial_roughness)) * (2.0 * cos(gamma_t) / cos_t.max(1e-4));
             Vec3::new(exp(-k.x), exp(-k.y), exp(-k.z))
         };
-        let fr = fresnel(cos_o * safe_sqrt(1.0 - h * h), IOR);
+        let fr = fresnel_dielectric(cos_o * safe_sqrt(1.0 - h * h), IOR);
         let tt = t * sqr(1.0 - fr);
         let trt = tt * t * fr;
-        let ap = [Vec3::splat(fr), tt, trt, trt * fr * t / (Vec3::ONE - t * fr)];
+        let ap = [
+            Vec3::splat(fr * f.shine.clamp(0.0, 1.0)),
+            tt,
+            trt,
+            trt * fr * t / (Vec3::ONE - t * fr),
+        ];
 
         let bm = f.roughness.clamp(0.02, 1.0);
         let v0 = sqr(0.726 * bm + 0.812 * bm * bm + 3.7 * wurld_core::math::pow(bm, 20.0));
@@ -242,6 +239,7 @@ mod tests {
                 melanin,
                 roughness: 0.3 + 0.5 * rng.f32(),
                 radial_roughness: 0.3 + 0.5 * rng.f32(),
+                shine: 1.0,
                 ..Default::default()
             };
             let z = 1.6 * rng.f32() - 0.8;

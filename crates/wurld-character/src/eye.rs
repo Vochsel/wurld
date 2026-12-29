@@ -107,6 +107,8 @@ impl EyeLook {
             self.inner_color * (0.55 + 0.9 * fine),
             smoothstep(ring + 0.16, ring - 0.06, t),
         );
+        // The cornea gathers light from above onto the lower half.
+        iris *= 1.0 + 0.9 * smoothstep(0.25, -0.9, d.y) * smoothstep(self.pupil, 0.8, t);
         // The dark ring where the iris meets the white.
         iris *= 1.0 - 0.80 * smoothstep(0.76, 0.98, t);
         let mut c = iris.lerp(

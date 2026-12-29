@@ -40,6 +40,7 @@ fn wgsl_patterns_match_the_cpu() {
             seed: 5,
         },
         Pattern::Checker { size: 0.5 },
+        Pattern::Pores { size: 0.4, seed: 9 },
         Pattern::Stripes {
             direction: Vec3::new(1.0, 0.0, 1.0),
             width: 0.3,
