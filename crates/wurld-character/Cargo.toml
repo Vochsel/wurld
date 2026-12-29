@@ -1,0 +1,18 @@
+[package]
+name = "wurld-character"
+description = "WURLD characters: a procedural sculptor, faces, hair, clothing, rigs and performance."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon"]
+
+[dependencies]
+wurld-core.workspace = true
+wurld-graph.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon = { workspace = true, optional = true }
