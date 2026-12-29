@@ -127,6 +127,31 @@ async function drawPose(cast, p, ground, pose) {
   } while (!pose.club)
 }
 
+test('the first driver takes the club back in three beats and strikes in one', async (t) => {
+  const cast = rig(t, () => {})
+  const p = { look: { ...outfit(dice(27)), id: 'Fairway_01', size: 1, wide: 1 } }
+  const path = new Map()
+  // Measure the head of the fitted club after both arms have been solved.
+  const hz = 240
+  for (let i = -312; i <= 84; i++) {
+    cast.clock.value = IMPACT + i / hz
+    const pose = strokePose(cast.clock.value, false, 0.906, teedCentre, 'drive')
+    await drawPose(cast, p, () => 0, pose)
+    const { hands, dir, length } = pose.club
+    path.set(i, hands.clone().addScaledVector(dir, length))
+  }
+  const speed = (i) => path.get(i).distanceTo(path.get(i - 1)) * hz
+  const frames = [...path.keys()]
+  const start = frames.find((i) => i > -312 && speed(i) > 0.35)
+  const top = frames.filter((i) => i < 0).reduce((a, b) => (path.get(a).x > path.get(b).x ? a : b))
+  assert(Math.abs(top / hz + 0.3) < 0.015)
+  assert(Math.abs((start - top) / top - 3) < 0.17)
+  assert(path.get(0).distanceTo(v(0, teedCentre, 0.906)) < 1e-5)
+  assert(speed(0) > 34 && speed(0) < 38)
+  assert(speed(0) > speed(-24) && speed(1) > 30)
+  assert(path.get(72).y > 2.6, 'the club did not reach the high finish')
+})
+
 // Typical grades at the first, third, fifth, seventh, eighth and ninth.
 const cases = [
   ['64_01', 1],

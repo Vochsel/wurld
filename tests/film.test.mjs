@@ -9,7 +9,7 @@ import { contrast } from '../tools/check-drive.mjs'
 import { ballFlight, IMPACT, puttDuration, radius, trajectory } from '../src/engine/swing.js'
 import { indexSurvey } from '../src/engine/geo.js'
 import { plan } from '../worlds/teven/recipe.js'
-import { chipTime, pitchTime, strokeClock } from '../src/engine/players/mocap.js'
+import { ballAge, chipTime, pitchTime, strokeClock } from '../src/engine/players/mocap.js'
 
 import { PerspectiveCamera, Vector3 } from 'three'
 import { planFilm } from '../src/engine/film.js'
@@ -145,6 +145,10 @@ test('one continuous flypast tracks the drive from impact to rest at different e
     assert((z(eps) - z(-eps)) / (2 * eps) > 4, 'camera stopped at impact')
     assert(z(0) < 1.2 && z(0.92) > 1.2, 'camera never crossed the tee')
     assert.equal(strokeClock(drive.simTime + hit, 'drive', 0, descent.action), IMPACT)
+    const release = (t) => ballAge(IMPACT + t, 'drive', descent.action)
+    assert(Math.abs(release(0.001) - 0.001) < 1e-6)
+    assert(release(0.04) > 0.037)
+    assert(release(1) < 0.5)
     const hole = { par: 3, long: 130 }
     const floor = () => 0
     let previous = -Infinity
@@ -152,7 +156,11 @@ test('one continuous flypast tracks the drive from impact to rest at different e
     for (const s of [descent, drive, chase]) {
       for (let i = 0; i < s.frames; i++) {
         const dt = i / fps
-        const age = strokeClock(s.simTime + dt, 'drive', 0, descent.action) - IMPACT
+        const actor = strokeClock(s.simTime + dt, 'drive', 0, descent.action)
+        const age = ballAge(actor, 'drive', descent.action)
+        const fromStrike = s.simTime + dt - drive.simTime - hit
+        if (Math.abs(fromStrike) < 1.5) assert(Math.abs(actor - IMPACT - fromStrike) < 1e-10)
+        if (fromStrike > 0.4) assert(age < fromStrike)
         if (previous < 0 && age >= 0) contacts++
         assert(age > previous)
         previous = age
@@ -175,7 +183,8 @@ test('one continuous flypast tracks the drive from impact to rest at different e
     assert.equal(chase.turf.length, 2)
     const { duration, interval } = ballFlight(0, 130 * 0.96)
     for (const [i, dt] of chase.turf.entries()) {
-      const age = strokeClock(chase.simTime + dt, 'drive', 0, descent.action) - IMPACT
+      const actor = strokeClock(chase.simTime + dt, 'drive', 0, descent.action)
+      const age = ballAge(actor, 'drive', descent.action)
       assert(Math.abs(age - duration - i * interval) < 1e-5)
     }
   }
@@ -219,6 +228,11 @@ test('the shutter resolves the strikes, the approach to the green and the fall i
     exposure({ rate: 30, samples: 6, key, impact: 1.5, continuous: true, ...settings }, i)
   assert.equal(render('drive', 0).steps, 12)
   assert.equal(render('drive', 45).steps, 24)
+  assert(render('drive', 46).shutter < 0.1)
+  const strike = sequence().find((s) => s.key === 'drive')
+  const sample = strike.impact * strike.rate
+  const { steps, shutter } = exposure(strike, Math.floor(sample))
+  assert(sample % 1 < (shutter * (steps - 1)) / steps, 'contact outside the filmed exposure')
   assert.equal(render('first', 0).steps, 18)
   assert.equal(render('first', 60).steps, 6)
   assert.equal(render('first', 0, { continuous: false }).steps, 6)
@@ -308,8 +322,11 @@ test('seeking the live first shot moves the golfer and ball with the camera, ind
   const hole = { ...W.plan.holes[0], long: 130 }
   for (const t of [strike, 12.3, 4.5, strike + 0.07, 8, 8, 2, replay.duration]) {
     const action = { ...replay.action, clock: replay.action.clock + t }
-    const age = strokeClock(390, 'drive', 0, action) - IMPACT
-    assert.equal(strokeClock(27, 'drive', 4.17, action) - IMPACT, age)
+    const actor = strokeClock(390, 'drive', 0, action)
+    const age = ballAge(actor, 'drive', action)
+    assert.equal(actor, replay.action.clock + t)
+    assert.equal(strokeClock(27, 'drive', 4.17, action), actor)
+    assert.equal(ballAge(4.17, 'full', action), 4.17 - IMPACT)
     assert.equal(strokeClock(27, 'full', 4.17, action), 4.17)
     if (t === strike) assert.equal(age, 0)
     const b = trajectory(age, hole, 0, false, 0, 1.2, 0, 1, W.floor)

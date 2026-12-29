@@ -8,7 +8,7 @@ import { handling } from '../kit/film/handling.js'
 import { cartPosition, fairwayWalk, watching, wheelBase, walkingCart } from './players/company.js'
 import { equipment, balls } from './players/clubs.js'
 import { trolley } from './players/trolley.js'
-import { drives, putts, chipTime, pitchTime, strokeClock, hasChip } from './players/mocap.js'
+import { ballAge, drives, putts, chipTime, pitchTime, strokeClock, hasChip } from './players/mocap.js'
 import { golfFabric } from './players/wardrobe.js'
 import { celebrate } from './players/round.js'
 import { coordinate } from './players/outfits.js'
@@ -321,7 +321,7 @@ export function golfers(W, groups, { seed = 5 } = {}) {
       size = p.look.size
     const a = facing(bx - x, bz - z) + Math.sin(p.i * 5 + p.h.n * 0.71) * 0.448
     const eye = base + 1.631 * size
-    const elapsed = p.practice ? 0 : Math.max(0, t - IMPACT - 0.14 - 0.07 * p.i)
+    const elapsed = p.practice ? 0 : Math.max(0, ballAge(t - 0.14 - 0.07 * p.i, p.take, crew.action))
     const delay = soft(0, 0.24, elapsed) * (1 - soft(putt ? 4.09 : 5.2, putt ? 5.94 : 6.53, elapsed))
     const moving = trajectory(elapsed, p.h, 0, putt, bx, bz, dx, dz, y)
     const targetX = lerp(bx, moving.x, delay) - x,
@@ -354,10 +354,9 @@ export function golfers(W, groups, { seed = 5 } = {}) {
       base = y(x, z)
     const by = y(bx, bz) + (putt || chipping ? radius : teedCentre)
     if (W.sound && !p.practice) {
-      // Play a single real-time transient as the replay crosses impact,
-      // even where the recorded body movement is in slow motion.
+      // The live replay has its own time step while paused or seeking.
       const replay = crew.action?.take === p.take && crew.action?.clock != null
-      const elapsed = (replay ? crew.action.clock : t) - IMPACT
+      const elapsed = t - IMPACT
       const step = replay ? crew.action.step : dt
       W.sound.stroke(putt ? 'putt' : chipping ? 'chip' : 'drive', elapsed, step, bx, by, bz)
       if (putt) {
@@ -391,7 +390,8 @@ export function golfers(W, groups, { seed = 5 } = {}) {
         ground.uniforms.uTeeAxis.value.set(0, 1, 0).applyQuaternion(Q)
       }
     }
-    const spot = trajectory(t - IMPACT, p.h, chipping ? p.distance : 0, putt, bx, bz, dx, dz, y)
+    const age = ballAge(t, p.take, crew.action)
+    const spot = trajectory(age, p.h, chipping ? p.distance : 0, putt, bx, bz, dx, dz, y)
     if (spot.visible) {
       Q.setFromAxisAngle(v.set(dz, 0, -dx), spot.spin ?? spot.run / radius)
       // The printed sight line starts on top, pointing along the putt.

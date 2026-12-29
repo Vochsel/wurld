@@ -30,7 +30,7 @@ The blades and the colour visible between their roots share the same wear, moist
 
 ![Two versions of the first drive at the top of the backswing](tee-pair.jpg)
 
-The first drive uses the supplied Mixamo setup and swing. Watch from **0:18**. The camera passes the golfer at impact, **0:20.48**, and follows the ball all the way to the green. Both hands share one grip. The pitch on the eighth at **2:32.84** uses a different recording. [Rebuild the characters and motion](../.agents/skills/wurld-worlds/references/people.md).
+The first drive uses the supplied Mixamo setup and swing. Watch from **0:18**. The backswing takes 0.90 seconds and the downswing takes 0.30. The camera passes the golfer at impact, **0:20.50**, and follows the ball all the way to the green. Both hands share one grip. The pitch on the eighth at **2:32.84** uses a different recording. [Rebuild the characters and motion](../.agents/skills/wurld-worlds/references/people.md).
 
 ![Four walking golfers following new paths with reworked carts and clothing](golfers-pair.jpg)
 

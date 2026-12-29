@@ -53,6 +53,14 @@ function playhead(t, putt, take, length) {
 }
 
 export function strokePose(t, putt, offset, ballHeight, take) {
+  // In the first Mixamo drive, takeaway, transition and strike are at
+  // samples 135, 177 and 195 (60 Hz). Borrow 12 frames from setup for
+  // a 54-frame backswing. Leave the 18-frame downswing and release at
+  // capture speed. Apply the same time to the rig and its grip solver.
+  if (take === 'drive') {
+    const seconds = t - IMPACT
+    t += 0.2 * soft(-2.04, -1.2, seconds) * (1 - soft(-1.2, -0.3, seconds))
+  }
   const path = recorded(t, putt, take)
   const { dir, chest, elbows, chip, wrists } = path
   const requested = dir.clone()
@@ -148,6 +156,27 @@ export function strokePose(t, putt, offset, ballHeight, take) {
           (1 - soft(0.17, 0.53, uncorrectedY)) *
           (1 - soft(0.74, 1.31, Math.abs(goal.x))) *
           (1 - soft(1.04, 1.42, hands.y))
+        // The first drive has no club markers. Its inferred head cuts
+        // across the swing plane as the wrists turn over. Fit an arc
+        // through the ball and blend back to the captured shaft above
+        // the waist. The arms extend into a wider arc on the exit.
+        if (take === 'drive' && Math.abs(signed) < 0.097) {
+          const out = signed > 0
+          const radius = out ? 1.676 : 1.22
+          const distance = out
+            ? 22.1 * signed - 0.216 * Math.expm1(-signed / 0.016)
+            : signed * (35.6 + 13 * signed)
+          const angle = distance / radius
+          const x = radius * Math.sin(angle)
+          const lift = radius * (1 - Math.cos(angle))
+          const fit = 1 - soft(0.036, out ? 0.097 : 0.094, Math.abs(signed))
+          goal.set(
+            x,
+            ballHeight + lift * (out ? 0.704 : 0.715) + 0.035 * x,
+            offset - lift * (out ? 0.399 : 0.758),
+          )
+          anchor = fit
+        }
       }
       const radius = length
       const across = roll.clone(),

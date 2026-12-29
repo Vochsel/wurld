@@ -392,6 +392,13 @@ try {
           }
         })
       }
+      // This replay lasts 16 s. Bracket the 1.55 s strike while
+      // paused and make sure the ball leaves at full launch speed.
+      const readyToHit = await seekDrive(96)
+      const launch = await seekDrive(99)
+      const travel = Math.hypot(...launch.ball.map((x, i) => x - readyToHit.ball[i]))
+      assert(travel > 1.25 && travel < 1.59, 'ball moved ' + travel + ' m at launch')
+      assert(launch.error < 0.001)
       const high = await seekDrive(403)
       assert.equal(high.step, 0)
       assert(high.error < 0.001 && Math.abs(high.radius - radius) < 1e-5, JSON.stringify(high))

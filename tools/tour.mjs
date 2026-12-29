@@ -24,7 +24,8 @@ export const tour = {
   drive: {
     actors: true,
     seconds: 2.4,
-    clock: 2.1,
+    // Put contact inside the shutter of frame 35 at 30 fps.
+    clock: 2.08,
     hour: 7.22,
     eye: [-86.16, 2.63, 74.2],
     aim: [-88.62, 1.04, 79.12],
@@ -32,7 +33,7 @@ export const tour = {
     slide: [0.48, -0.132, 0.18, 0.095],
     chapter: '1  /  From the clubhouse',
   },
-  first: { seconds: 13.2, clock: 4.5, hour: 7.22, fly: [1, 0.105, 1] },
+  first: { seconds: 13.2, clock: 4.48, hour: 7.22, fly: [1, 0.105, 1] },
   creek: {
     seconds: 17.7,
     clock: 2,
@@ -284,6 +285,9 @@ export function exposure({ key, rate, samples = 6, continuous, impact, drop, tur
   // A short exposure on the macro lens preserves the turning dimples
   // and prevents the rim from splitting into bands during free fall.
   let shutter = key === 'roll' ? 0.207 : 0.5 - 0.235 * proximity
+  // The ball travels over a metre during the first frame of the drive.
+  // Keep the face readable at contact and open up again on the finish.
+  if (key === 'drive') shutter -= 0.173 * Math.exp(-(((when - 0.026) / 0.067) ** 2))
   if (key === 'chip' && turf) {
     // At launch and landing the ball is moving fastest across the
     // picture. Open up again through the slower top of the arc.

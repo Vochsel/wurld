@@ -22,6 +22,7 @@ from scipy.signal import butter, resample_poly, sosfilt
 BANK = Path(__file__).resolve().parents[1] / "sound"
 LOOPS = json.loads((BANK / "loops.json").read_text())
 REPAIRS = json.loads((BANK / "repairs.json").read_text())
+DRIVE = json.loads((BANK / "drive.json").read_text())
 HZ = 48000
 STROKE = 3.25
 
@@ -185,6 +186,16 @@ def follow_listener(audio, take, clearing_origin=None):
         else:
             samples = base[(x + offset) % len(base)]
         samples *= envelope(name)[:, None]
+        if name == "morning" and offset:
+            # Two close calls peak over the driver. Ride just the
+            # birds, using the loop phase to stay in sync across cuts.
+            phase = (x + offset) % len(base) / HZ
+            trim = np.interp(
+                phase,
+                [9.57, 9.78, 9.97, 10.2, 10.54, 10.71, 10.85, 11.03],
+                [0, -6.2, -6.2, 0, 0, -3.5, -3.5, 0],
+            )
+            samples *= amp(trim[:, None])
         if name == "morning" and take.get("turf") and take["key"] == "first":
             bounce = start + take["turf"][0] * HZ
             quiet = np.interp(
@@ -425,17 +436,16 @@ def mix(edit):
         elif key in ("drive", "chip", "cup"):
             hit = t + s.get("impact", STROKE - s["clock"])
             if key == "drive":
-                # The source swish finishes well ahead of contact. Fit
-                # its strongest part to the visible downswing, then
-                # play the full-speed strike at the low point.
+                # The source swish peaks at 1.61 s. Move it into the
+                # last 50 ms of the downswing, as in the live replay.
                 add(
                     "golf",
-                    hit - 0.424,
-                    6.7,
-                    start=1.354,
-                    duration=0.43,
-                    attack=0.102,
-                    release=0.131,
+                    hit - DRIVE["lead"],
+                    DRIVE["swishDb"],
+                    start=DRIVE["swish"],
+                    duration=DRIVE["duration"],
+                    attack=DRIVE["attack"],
+                    release=DRIVE["release"],
                     cutoff=4230,
                     pan=-0.09,
                     space=True,
@@ -445,13 +455,13 @@ def mix(edit):
                     hit - 0.155,
                     [
                         (0, -5),
-                        (0.12, -2.5),
-                        (0.18, -2.5),
+                        (0.12, DRIVE["strikeDb"]),
+                        (0.18, DRIVE["strikeDb"]),
                         (0.27, 4.5),
                         (0.52, 2),
                         (1.61, -6),
                     ],
-                    start=1.8,
+                    start=DRIVE["contact"] - 0.155,
                     duration=1.61,
                     attack=0.017,
                     release=0.34,
@@ -707,16 +717,24 @@ def mix(edit):
             if s["key"] == "roll"
             else s.get("impact", STROKE - s["clock"])
         )
-        first = max(0, int((hit - 1.64) * HZ))
-        last = min(total, int((hit + 1.44) * HZ))
+        driver = s["key"] == "drive"
+        first = max(0, int((hit - (3.5 if driver else 1.64)) * HZ))
+        last = min(total, int((hit + (1.8 if driver else 1.44)) * HZ))
         if first >= last:
             continue
         u = np.arange(first, last) / HZ - hit
-        g = np.interp(
-            u, [-1.65, -0.65, -0.11, 0.19, 0.54, 1.45], [0, -3.5, -5, -4, -1.6, 0]
-        )
-        if s["key"] == "drive":
-            g *= 1.88
+        if driver:
+            # Ease back the two loud whistles as the camera clears
+            # the clubhouse so the driver is the closest sound.
+            g = np.interp(
+                u,
+                [-3.5, -2.12, -1.1, -0.13, 0.11, 0.72, 1.8],
+                [0, -4.3, -6.9, -8.8, -8.8, -4.8, 0],
+            )
+        else:
+            g = np.interp(
+                u, [-1.65, -0.65, -0.11, 0.19, 0.54, 1.45], [0, -3.5, -5, -4, -1.6, 0]
+            )
         audio[first:last] *= amp(g[:, None])
     # A small shift in perspective as the lens floats down to the green.
     # Pull back only the ambience, with one dip spanning both bounces.
