@@ -303,3 +303,72 @@ fn draws_every_place() {
     }
     assert!(drawn > 0);
 }
+
+/// What the viewer asks of a place: a ground to walk on, a map, its routes,
+/// and a change of hour that cooks the sky and nothing else.
+#[test]
+fn a_viewer_walks_maps_and_changes_the_hour() {
+    let mut engine = engine();
+    let place = std::fs::read_to_string(library().join("places/fernwater/place.json")).unwrap();
+    assert_eq!(parse(engine.set_graph(&place))["ok"], true);
+    engine.set_override("tree_lod", "0").unwrap();
+    engine.set_override("erosion", "2000").unwrap();
+    let start = std::time::Instant::now();
+    let cooked = parse(engine.cook_open(0.0, 24.0, 0, ""));
+    assert_eq!(cooked["ok"], true, "{cooked}");
+    let first = start.elapsed();
+
+    let n = 256usize;
+    let start = std::time::Instant::now();
+    let map = engine.ground_map(n as u32, 0.0, 0.0, 0.0, 0.0).unwrap();
+    let mapped = start.elapsed();
+    assert_eq!(map.len(), 8 + 3 * n * n);
+    assert_eq!(map[0] as usize, n);
+    let (height, rest) = map[8..].split_at(n * n);
+    let (cover, water) = rest.split_at(n * n);
+    assert!(height.iter().all(|h| h.is_finite()), "every cell has a height");
+    let (low, high) = height
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(a, b), h| (a.min(*h), b.max(*h)));
+    assert!(high - low > 20.0, "a valley has relief: {low} to {high}");
+    assert!(cover.iter().filter(|c| **c > 3.0).count() > 100, "trees stand on it");
+    // The stream is seen where its surface is above its bed.
+    let wet = (0..n * n).filter(|&i| water[i] > height[i]).count();
+    assert!(wet > 20 && wet < n * n / 4, "{wet} wet cells");
+
+    // A window of it at a finer grain is the same ground.
+    let near = engine.ground_map(64, -64.0, -64.0, 128.0, 128.0).unwrap();
+    assert_eq!((near[1], near[3]), (-64.0, 128.0));
+    let centre = |map: &[f32], n: usize| {
+        let (u, v) = ((0.0 - map[1]) / map[3] * n as f32, (0.0 - map[2]) / map[4] * n as f32);
+        map[8 + v as usize * n + u as usize]
+    };
+    assert!((centre(&near, 64) - centre(&map, n)).abs() < 6.0);
+
+    let routes = parse(engine.routes(0.1));
+    let route = &routes[0];
+    assert_eq!(route["name"], "overview");
+    let poses = route["poses"].as_array().unwrap();
+    assert_eq!(poses.len() % 7, 0);
+    assert!(poses.len() as f64 / 7.0 >= route["duration"].as_f64().unwrap() / 0.1);
+    assert!(parse(engine.subjects()).is_array());
+
+    // The hour moves the sun; no geometry is cooked again.
+    engine.set_override("hour", "17.5").unwrap();
+    let start = std::time::Instant::now();
+    let evening = parse(engine.cook_open(0.0, 24.0, 0, ""));
+    let again = start.elapsed();
+    assert_eq!(evening["ok"], true, "{evening}");
+    let nodes = evening["stats"]["nodes"].as_array().unwrap();
+    assert!(
+        nodes
+            .iter()
+            .all(|node| node["type"].as_str().unwrap().starts_with("scene_")),
+        "only scene nodes cook for a new hour: {nodes:?}"
+    );
+    assert_ne!(evening["scene"]["sun"], cooked["scene"]["sun"]);
+    println!(
+        "cook {first:?}, map {mapped:?}, new hour {again:?} ({} nodes)",
+        nodes.len()
+    );
+}

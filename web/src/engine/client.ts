@@ -8,6 +8,8 @@ import type {
   CookResult,
   EngineInfo,
   NodeType,
+  RouteSamples,
+  SubjectBounds,
   StoryFrame,
   StoryInfo,
   ViewStats,
@@ -179,6 +181,28 @@ export class Engine {
   /** The hash of a graph file: the same as `wurld hash` gives natively. */
   graphHash(json: string) {
     return this.send({ op: 'graphHash', json }) as Promise<string>
+  }
+  /** Sets one parameter of a node of the open graph; `null` restores its default. */
+  setParam(node: string, name: string, value: unknown) {
+    return this.send({ op: 'param', node, name, value: JSON.stringify(value ?? null) })
+  }
+  /** The scene from above: see `Session.groundMap`. */
+  groundMap(n: number, window?: [number, number, number, number]) {
+    return this.send({ op: 'ground', n, window }) as Promise<Float32Array>
+  }
+  routes(step = 0.1) {
+    return this.send({ op: 'routes', step }) as Promise<RouteSamples[]>
+  }
+  subjects() {
+    return this.send({ op: 'subjects' }) as Promise<SubjectBounds[]>
+  }
+  /** A ripple on the water at a point, where the renderer can draw one. Resolves to whether it can. */
+  addRipple(x: number, z: number, strength = 1) {
+    return this.send({ op: 'ripple', x, z, strength }) as Promise<boolean>
+  }
+  /** The renderer's own resolution scale, where it has one. Resolves to whether it has. */
+  setRenderScale(scale: number) {
+    return this.send({ op: 'renderScale', scale }) as Promise<boolean>
   }
   pathTrace(width: number, height: number, samples: number, camera: Camera, time: number) {
     return this.send({ op: 'pathTrace', width, height, samples, camera, time }) as Promise<Uint8Array>

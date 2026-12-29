@@ -5,9 +5,10 @@
   "type": "module",
   "description": "WURLD Studio: the code editor, realtime viewport and graph inspector, in the browser.",
   "scripts": {
-    "prepare-engine": "node scripts/build-wasm.mjs && node scripts/build-library.mjs",
+    "prepare-engine": "node scripts/build-wasm.mjs && node scripts/build-library.mjs && node scripts/build-media.mjs",
     "wasm": "node scripts/build-wasm.mjs",
     "library": "node scripts/build-library.mjs",
+    "media": "node scripts/build-media.mjs",
     "dev": "npm run prepare-engine && vite",
     "build": "npm run prepare-engine && tsc --noEmit && vite build",
     "preview": "vite preview",

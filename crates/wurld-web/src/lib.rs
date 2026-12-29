@@ -20,6 +20,7 @@
 //! cook between frames instead.
 
 mod engine;
+pub mod ground;
 pub mod preview;
 pub mod trace;
 
@@ -192,6 +193,29 @@ impl Session {
     #[wasm_bindgen(js_name = storyFrame)]
     pub fn story_frame(&mut self, time: f64) -> String {
         self.engine.story_frame(time)
+    }
+
+    /// The scene on show from above, as `n` by `n` grids in one `Float32Array`:
+    /// eight numbers (`n`, west, north, width, depth, then zeros), then the
+    /// ground's height, what stands on it, and the water's level (NaN where
+    /// there is none). For walking, picking and drawing a map. A `size_x` and
+    /// `size_z` above zero ask for that window of the scene alone, from
+    /// (`min_x`, `min_z`); otherwise the grids cover all of it.
+    #[wasm_bindgen(js_name = groundMap)]
+    pub fn ground_map(&self, n: u32, min_x: f32, min_z: f32, size_x: f32, size_z: f32) -> Result<Vec<f32>, JsError> {
+        self.engine
+            .ground_map(n, min_x, min_z, size_x, size_z)
+            .map_err(js_error)
+    }
+
+    /// The scene's routes sampled every `step` seconds, as JSON.
+    pub fn routes(&self, step: f32) -> String {
+        self.engine.routes(step)
+    }
+
+    /// The scene's subjects (named groups) and their bounds, as JSON.
+    pub fn subjects(&self) -> String {
+        self.engine.subjects()
     }
 
     /// The last cooked geometry or scene as OBJ text.

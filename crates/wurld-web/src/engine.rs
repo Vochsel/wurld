@@ -72,6 +72,10 @@ pub struct Engine {
     scene: Option<Arc<Scene>>,
     /// Counts scenes, so a viewport knows when to upload.
     scene_version: u64,
+    /// The extent of the last scene described, with the addresses of its
+    /// geometry and water: measuring a forest takes a second, and a change of
+    /// light leaves both as they were.
+    extent: Option<(Vec<usize>, preview::SceneExtent)>,
 }
 
 impl Default for Engine {
@@ -94,6 +98,7 @@ impl Engine {
             last: None,
             scene: None,
             scene_version: 0,
+            extent: None,
         }
     }
 
@@ -257,7 +262,7 @@ impl Engine {
                 });
                 match preview::scene_of(&cooked.value) {
                     Ok(Some(scene)) => {
-                        out["scene"] = scene_info(&scene);
+                        out["scene"] = self.describe(&scene);
                         self.show(scene);
                     }
                     Ok(None) => out["scene"] = Json::Null,
@@ -304,6 +309,32 @@ impl Engine {
     /// The scene to draw, and a number that changes whenever it does.
     pub fn scene(&self) -> Option<(&Arc<Scene>, u64)> {
         self.scene.as_ref().map(|s| (s, self.scene_version))
+    }
+
+    /// Grids of the scene on show seen from above, each `n` by `n`: the height
+    /// of the ground, what stands on it, and the water. See [`crate::ground::ground_map`].
+    /// `size_x` and `size_z` above zero ask for only that window of the scene.
+    pub fn ground_map(&self, n: u32, min_x: f32, min_z: f32, size_x: f32, size_z: f32) -> Result<Vec<f32>, String> {
+        let scene = self.scene.as_ref().ok_or("nothing has been cooked yet")?;
+        let window = (size_x > 0.0 && size_z > 0.0).then_some([min_x, min_z, size_x, size_z]);
+        Ok(crate::ground::ground_map(scene, n as usize, window))
+    }
+
+    /// The routes of the scene on show, sampled every `step` seconds, as JSON:
+    /// `[{name, duration, looped, step, poses}]`, seven numbers a pose.
+    pub fn routes(&self, step: f32) -> String {
+        match &self.scene {
+            Some(scene) => crate::ground::routes_json(scene, step).to_string(),
+            None => "[]".into(),
+        }
+    }
+
+    /// The subjects (named groups) of the scene on show and the box round each, as JSON.
+    pub fn subjects(&self) -> String {
+        match &self.scene {
+            Some(scene) => crate::ground::subjects_json(scene).to_string(),
+            None => "[]".into(),
+        }
     }
 
     /// Opens a story. Returns its shots with their start times, or an error.
@@ -383,11 +414,23 @@ impl Engine {
             "fade": fade,
             "output": cooked.value.summary(),
             "stats": cooked.stats,
-            "scene": scene_info(scene),
+            "scene": self.describe(scene),
         });
         self.show(scene.clone());
         self.last = Some(cooked.value);
         out.to_string()
+    }
+
+    /// [`scene_info`], measuring the scene only if its geometry or water changed.
+    fn describe(&mut self, scene: &Scene) -> Json {
+        let mut key = vec![Arc::as_ptr(&scene.root) as usize];
+        key.extend(scene.water.iter().map(|w| Arc::as_ptr(&w.surface) as usize));
+        let extent = match &self.extent {
+            Some((known, extent)) if *known == key => *extent,
+            _ => preview::scene_extent(scene),
+        };
+        self.extent = Some((key, extent));
+        scene_info_with(scene, extent)
     }
 
     /// Makes `scene` the one to draw. The version only moves when the scene
@@ -465,7 +508,10 @@ fn parse_spec(value: &str) -> Result<Option<ParamSpec>, String> {
 
 /// What an editor needs to know about a scene: its extent, views and contents.
 pub fn scene_info(scene: &Scene) -> Json {
-    let extent = preview::scene_extent(scene);
+    scene_info_with(scene, preview::scene_extent(scene))
+}
+
+fn scene_info_with(scene: &Scene, extent: preview::SceneExtent) -> Json {
     let bounds = extent.bounds;
     let routes: Vec<Json> = scene
         .routes

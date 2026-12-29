@@ -183,6 +183,25 @@ export interface EngineInfo {
   threaded: boolean
   /** Whether the engine can path trace a still: the "Render" button shows only then. */
   pathTrace?: boolean
+  /** Whether the renderer draws ripples where water is touched. */
+  ripple?: boolean
+  /** Whether the renderer has its own resolution scale. */
+  renderScale?: boolean
+}
+
+/** A route sampled every `step` seconds: seven numbers a pose (position, target, field of view). */
+export interface RouteSamples {
+  name: string
+  duration: number
+  looped: boolean
+  step: number
+  poses: number[]
+}
+
+export interface SubjectBounds {
+  name: string
+  min: [number, number, number]
+  max: [number, number, number]
 }
 
 export interface LibraryEntry {
