@@ -14,7 +14,7 @@ This document is the contract between the crates. If the code and this document 
 | `wurld-anim` | Skeletons, clips, skinning, IK, crowds, cameras and framing, stories | Works and tested; see "Animation and effects" | core, graph |
 | `wurld-fx` | Particles, weather, smoke, trails, debris, flocks, cloth | Works and tested; see "Animation and effects" | core, graph, anim |
 | `wurld-render` | CPU path tracer, denoiser, grading and titles | Works; see "Rendering and compositing" | core |
-| `wurld-gpu` | wgpu realtime renderer: native (headless) and browser (WebGPU, WebGL2) | Works and tested; see "Realtime and studio" | core, wgpu |
+| `wurld-gpu` | wgpu realtime renderer: native (headless) and browser (WebGPU, WebGL2); the GPU path tracer (`pt`) | Works and tested; see "Realtime and studio" and "GPU path tracing" | core, render, wgpu |
 | `wurld-io` | glTF, OBJ, PNG, EXR, legacy surveys | All work, written here with no codec dependencies; GLB has no skins or animation | core |
 | `wurld-pipeline` | Productions: the stage graph of a film with caching, shot templates, continuity, QC, procedural sound | Works and tested; see "Pipeline" | core, graph, nodes, anim, render, io |
 | `wurld-cli` | The `wurld` binary, and the library behind it (`wurld_cli`) | `new`, `cook`, `check`, `nodes`, `assets`, `export` (GLB, OBJ), `render`, `film` and `thumbs` work | all but gpu, web |
@@ -504,6 +504,24 @@ All of it is library code in `wurld_cli` (`shoot`, `studio`, `thumbs`, `film`); 
 - `wurld thumbs` renders every asset in the library in the studio to `library/thumbs/<id>.png`, with `index.json` and a captioned `contact.png`. Thumbnails whose asset has not changed are skipped unless `--force`.
 - `wurld film <story>` renders a story. Each picture needed is a *take* (a shot at a moment): cooked through the story, rendered, denoised, and stored as a linear EXR in `.wurld-cache/<story id>/` under a hash of everything that decides its pixels (the cooked scene's content, camera, size, samples, shutter and the renderer version, `RENDER_VERSION` in `film.rs`). A run that is stopped, or a story that is edited, renders only what is new; changing a grade or a caption renders nothing. Frames are then steadied against the frame before, exposed and graded per shot, dissolved or faded across transitions, captioned, and piped as raw RGB to `ffmpeg` (H.264, BT.709 tagged, yuv420p, `+faststart`). `--draft` halves the size and uses 8 samples; `--shot`, `--frames a..b` and `--jobs n` select and parallelise; `--frames-dir` also keeps PNG frames; `--titles` shows beat titles. `ffmpeg` must be on the path only when `-o` is given.
 
+### GPU path tracing (`wurld_gpu::pt`)
+
+The same integrator as a WGSL compute shader, for `wurld render`, `film`, `make` and the browser. The CPU renderer is the reference; the GPU one is a port of it, function for function (`shaders/pt/*.wgsl`: `common`, `accel`, `shade`, `media`, `trace`), fed by the CPU renderer's own scene.
+
+- **`wurld_render::pack::Packed`** runs the CPU's `prepare` (the same BVHs, baking, lights, sky table, cloud grids) and flattens the result into 32-bit words in quads (`vec4<u32>`): BVH nodes (2 quads), triangles (1), vertices (1: position and an octahedral normal), velocities, instances (8, nested to 8 levels), curves and spheres (3), lights, waters, volumes, the sky and cloud tables. `Slot` names the globals the shader reads; `shader.rs` writes the same names into the WGSL. `wurld_render::tiles` and `pack` are additions: the CPU pictures did not change.
+- **Buffers.** The words are split over at most 7 storage buffers ("pages") of a power-of-two size no larger than the device binds (128 MB by WebGPU's default), read through a generated `Q(i)`; with the accumulation buffer that is the 8 a WebGPU stage may bind. A scene over 7 pages is an error (`auto` then uses the CPU). Fernwater (960 000 triangles, 703 000 instances) takes all 7 at 128 MB.
+- **Traversal** is one loop with one stack for every level of instancing. Shadow rays are queued (up to 10 a bounce) and traced at the top of the next turn of the path loop, so the shader holds one copy of the traversal for them.
+- **Samples** come from the CPU's Owen-scrambled Sobol sequence, ported bit for bit and keyed the same way, so the two pictures have the same noise. Where the CPU draws from its 64-bit PCG (cloud and volume tracking, the skin walk, shadow roulette, the fog blend) the GPU uses a 32-bit one: those decisions differ, and so does rounding.
+- **Output** is the CPU's `Frame`: beauty, albedo, normal, depth, motion, object and material ids and variance, accumulated per pixel on the GPU, so denoising and comp run unchanged. `PathTracer::step(n)` adds samples; `read_frame` and `read_beauty` read what there is; `set_camera` moves the camera without packing again (scenes without clouds or water).
+
+Everything the CPU draws is ported: all BSDF lobes, patterns and bump, cutouts and thin leaves, tints, area and local lights, the sun and sky dome, depth of field, motion blur of points and instances, height fields and water (from above and below), clouds and their shadow, fog, smoke and fire, curves with the fibre model, spheres, shells and the skin walk. `cargo test -p wurld-gpu --test pt` renders 14 small scenes on both, one per feature, at 48x32 and compares: luminance in blocks of 4 pixels within a tolerance of 0.03 to 0.08 stated per test (measured 0.0005 to 0.027), albedo within 0.02, normals within 0.03, ids and depth equal in at least 98% of pixels, and a scene split over three small pages bit-identical to itself unsplit. `cargo run --release -p wurld-gpu --example compare -- scene.json out.png` writes any dumped scene side by side, CPU left.
+
+**Devices.** `--device auto|cpu|gpu` (a global flag, default `auto`) chooses for `render`, `film`, `make` and `bench`; `wurld_cli::device` is the code. `cpu` is the reference and the same bits on every machine. `gpu` takes any adapter, a software one included, and fails without one. `auto` takes the GPU only if the adapter is hardware (never lavapipe, SwiftShader or WARP, which are slower than the CPU) and the scene fits, else the CPU. Thumbnails are always CPU. A film take's cache key includes the device that made it, so a GPU take never stands in for a CPU one; the pipeline's stage cache does not know the device, so changing it for a made production wants `--force`. `wurld bench <place>` prints setup seconds, paths per second and samples per second for both.
+
+Measured here, where the only adapter is lavapipe (the CPU pretending to be a GPU): `pebble-flat` at 320x180, 16 samples: CPU 510 000 paths/s, lavapipe 380 000, after 3 s to compile the shader (11 s the first time; drivers cache it); `fernwater` at 160x90: CPU 28 000, lavapipe 16 000. No hardware GPU has run it yet.
+
+Known gaps: not yet run on a hardware GPU or to a picture in a browser (see "Known limits" under Realtime); a scene over 7 pages, or a frame over the binding size divided by 64 bytes a pixel, falls back to the CPU; the traversal stack holds 96 entries across all levels and drops the farthest beyond that; the shader is one large kernel, which software adapters and some drivers compile slowly; water waves use the ray's shutter time, as the CPU does.
+
 ### Speed
 
 On four cores, `pebble-flat` at 960x540 and 64 samples renders in about 14 s (2.4 million paths a second), plus 1.2 s to denoise and grade. Cloud-filled skies add about a third. Fernwater (1.5 million triangles, 740 000 instances, clouds, fog, water) at 960x540 and 32 samples renders in about 96 s; Teven (3.6 million triangles) in about 140 s. A scene's BVHs build in parallel per geometry; 100 000 instanced trees take under a second to build and render at the speed of a few hundred.
@@ -572,7 +590,7 @@ Known limits: the smoke projection is on a collocated grid and is only approxima
 
 ### The realtime renderer (`wurld-gpu`)
 
-One renderer, built on wgpu 31, runs in three places: headless on a native device (`Renderer::new_headless`, read back with `read_image` or `read_rgba8`), on a browser canvas with WebGPU, and on a browser canvas with WebGL2 where WebGPU is missing. In a browser the canvas can be an `OffscreenCanvas` inside a worker. Everything is written for the smallest of the three: no base vertex or first instance, no compute, no storage buffers, and uniform data in buffers with dynamic offsets.
+One renderer, built on wgpu 31, runs in three places: headless on a native device (`Renderer::new_headless`, read back with `read_image` or `read_rgba8`), on a browser canvas with WebGPU, and on a browser canvas with WebGL2 where WebGPU is missing. In a browser the canvas can be an `OffscreenCanvas` inside a worker. Everything is written for the smallest of the three: no base vertex or first instance, no compute, no storage buffers, and uniform data (the path tracer in `wurld_gpu::pt` is separate and does need compute: see "GPU path tracing") in buffers with dynamic offsets.
 
 ```rust
 let mut renderer = pollster::block_on(Renderer::new_headless(GpuSettings::default()))?;
@@ -600,7 +618,10 @@ The light scale is the path tracer's: a white surface facing the sun at intensit
 
 1. `flat::flatten(root, budget)` resolves nested instancing to at most `GpuSettings::instance_budget` placements (3 million natively, 1 million in a browser). It counts first (`Geometry::census`, which never builds the list) and shares the budget by water-filling: meshes placed a few times are kept whole, and the commonest (leaves, blades) are thinned at random and enlarged, at most four times, so their total area stays what it was.
 2. Each mesh's instances are sorted along a Morton curve and cut into chunks of about 128 with a bounding sphere, shuffled inside. Per view (the camera and each shadow cascade) chunks outside the frustum are skipped, and a chunk whose instances are small on screen draws only a leading part of itself: nothing below 0.6 pixels, everything above 4.
-3. If the frame is still over `triangle_budget`, small instances are thinned further.
+3. If the frame is still over `triangle_budget`, small instances are thinned further. The budget is soft: what is large on screen is always drawn, so a forest of heavy trees can still be hundreds of millions of triangles (`frostwood`: 780 million).
+4. `GpuSettings::triangle_limit` (0, off, by default) is a hard ceiling for software rasterisers and tests: beyond it the instances smallest on screen are left out altogether, so the distance of a heavy place empties.
+
+**Curves and particles.** Ribbon vertices (two per curve point, 64 bytes each) are made from the geometry at every `set_scene` and streamed into buffers of at most 64 MB, one draw each; nothing relies on a device allowing large buffers, and no second copy is kept. Over `GpuSettings::curve_budget` vertices (16 million natively, 4 million in a browser; the cast's hair is 25 million) every mesh's curves are thinned by the same fraction and the kept ones widened to cover the same, by at most 8 times. Meshes that left the scene are freed before new ones are uploaded.
 
 Tests (`cargo test -p wurld-gpu`) render on any adapter; with no GPU they use Mesa's software Vulkan: `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`. `WURLD_TEST_IMAGES=<dir>` writes the frames they check as PPM files, and `WURLD_REQUIRE_GPU=1` fails instead of skipping when no adapter is found.
 
@@ -618,11 +639,28 @@ Tests (`cargo test -p wurld-gpu`) render on any adapter; with no GPU they use Me
 | `cookOpen(frame, fps, seed, node)` | Cook the output, or any node: summary, type, per-node times, and what the scene holds (bounds, cameras, routes, counts) |
 | `loadStory(json)`, `storyFrame(time)`, `closeStory()` | A story's shots; cook the shot at a time and get its camera, captions and fade |
 | `exportObj()`, `exportGlb()`, `render(...)` | The last result as OBJ or GLB; a path-traced still as RGBA bytes |
+| `await createPathTrace(session, w, h, samples, cameraJson, time, device)` | A progressive path trace of the scene on show; see "Path tracing in the browser" |
 | `createViewport(canvas, w, h, webgl)` then `render(session, camera, time)`, `resize`, `setExposure`, `setShadows`, `stats` | The realtime renderer on a canvas or an offscreen canvas |
 
 A value that is not a scene still shows: geometry in a neutral studio, a height field as its mesh, a material on a ball (`preview.rs`).
 
 Cooking is one call that runs to completion, so a host keeps its interface live by running the session in a worker and drawing to an `OffscreenCanvas` from there. Results are cached by hash between cooks, so an edit recooks only what depends on it, and a cook whose scene is the same `Arc` as before uploads nothing. Cook times in the browser come from `performance.now` through `wurld_graph::set_clock`, because wasm has no clock of its own.
+
+**Path tracing in the browser.** `createPathTrace` returns a `PathTrace` (wasm only; the CPU half is `trace::CpuTrace`, tested natively). `device` is `auto`, `gpu` or `cpu`:
+
+- With WebGPU (`gpu`, or `auto` on an adapter that is not software) it is `wurld_gpu::pt`: each `await trace.step(n)` adds `n` samples to every pixel (0 picks: 1, then 4) and resolves to the progress when the GPU has done them; the picture sharpens as a whole.
+- Otherwise it is the CPU path tracer in wasm (`wurld_render::tiles`): each `step` traces one more 32-pixel tile at the full sample count. A finished frame is, bit for bit, what `render` gives. `auto` also lands here when the scene does not fit the GPU's buffers.
+
+| Call | What it does |
+| --- | --- |
+| `device()`, `adapter()` | `gpu` or `cpu`; the adapter's name |
+| `await step(budget)` | A little more work; resolves to `progress()` |
+| `progress()`, `done()` | 0 to 1: samples of those asked for, or tiles of the frame |
+| `await pixels()` | The picture so far through the default grade: RGBA8, sRGB; `putImageData` shows it. CPU tiles not traced yet have alpha 0 |
+| `tileCount()`, `tileRect(i)`, `renderTile(i)`, `putTile(i, rgb)` | CPU only, for several workers: each worker cooks the same scene (cooking is deterministic) and makes its own trace; `renderTile` returns a tile's linear RGB as a `Float32Array` without keeping it, and the worker that gathers the frame takes it with `putTile`; `step` skips tiles already there |
+| `free()` | Releases the scene and buffers |
+
+`createPathTrace` builds the BVH (and on the GPU compiles the shader), which takes seconds for a large place: call it in a worker. A trace is of the scene as it was when made; make another after a cook. `crates/wurld-web/test/pathtrace.html` is the whole API in a page (`?device=`, `size=`, `samples=`, `workers=`), and `node crates/wurld-web/test/pathtrace.mjs` builds the wasm, serves the page to headless Chromium and checks that tiles, two workers and `auto` give the same bytes; `--gpu` adds WebGPU and compares it with the CPU, for a machine with a GPU.
 
 `tools/check-wasm.mjs` still proves the wasm build computes what the native build does. wasm-bindgen is pinned (`=0.2.131` in `crates/wurld-web/Cargo.toml`) and the CLI must be the same version.
 
@@ -662,9 +700,9 @@ URL options: `?open=<library id>` opens an asset or place, `?story=<id>` plays a
 
 - No hierarchical level of detail: a forest over the instance budget is thinned evenly everywhere, so near trees lose leaves too, and nothing is merged into impostors. A place the size of `teven` draws about 20 million triangles a frame, which wants a real GPU.
 - Not drawn in real time: volumes (smoke, clouds as bodies), depth of field, motion blur, reflections of anything but the sky, shadows from local lights, image textures. Clouds are a flat layer. Antialiasing is 4x MSAA; there is no temporal pass.
-- The sky table and tone curve are copies of `wurld-render`'s (`wurld-gpu` does not depend on it); they belong in `wurld-core` once, shared.
+- The realtime renderer's sky table and tone curve are copies of `wurld-render`'s, from before `wurld-gpu` depended on it; they belong in one place, shared.
 - A cook cannot be interrupted or sliced: the worker keeps the interface live, but the viewport waits for the cook, and in `?inline` mode the page waits too. `wasm32` has four gigabytes at most; a place can cook natively and still be too large for a tab.
-- WebGPU has not been run in a browser here (headless Chromium offers none without a GPU); the same code is tested natively on Vulkan and in the browser on WebGL2.
+- WebGPU has not been run to a picture in a browser here. Headless Chromium's only adapter without a GPU is SwiftShader; it accepts the path tracer's shader (Tint compiles it) but needs over 5 GB to build it, and the GPU process is killed. The same code is tested natively on Vulkan; the realtime renderer in the browser on WebGL2; the CPU path of `createPathTrace` in Chromium.
 - The studio does not edit a graph's promoted parameter list, its header or its inputs; it does not draw thumbnails in the library, show routes, or look inside an asset node (open the asset instead). Story files are played, not edited. Wires are not type-checked while dragging; the cook says what is wrong.
 
 ## Pipeline
@@ -800,6 +838,9 @@ cargo run -p wurld-cli -- export library/assets/rock/boulder.json -o boulder.obj
 cargo run --release -p wurld-cli -- export library/places/pebble-flat/place.json -o pebble-flat.glb
 cargo run --release -p wurld-cli -- render library/places/pebble-flat/place.json -o pebble.png --size 1920x1080 --samples 128
 cargo run --release -p wurld-cli -- render library/assets/rock/boulder.json -o boulder.exr      # an asset, in the studio, all layers
+cargo run --release -p wurld-cli -- render library/places/pebble-flat/place.json -o pebble.png --device gpu  # the GPU path tracer (auto, cpu, gpu)
+cargo run --release -p wurld-cli -- bench library/places/pebble-flat/place.json                 # CPU against GPU, paths per second
+node crates/wurld-web/test/pathtrace.mjs                                                        # progressive path tracing in headless Chromium
 cargo run --release -p wurld-cli -- thumbs                                                      # every asset to library/thumbs/
 cargo run --release -p wurld-cli -- film library/places/pebble-flat/morning.story.json --draft -o morning.mp4
 cargo run --release -p wurld-cli -- film library/places/pebble-flat/morning.story.json --shot rise --frames 240..264 --jobs 2
