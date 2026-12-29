@@ -231,8 +231,8 @@ impl Sweater {
         let d = k.min(8 - k);
         let light = match j {
             13 | 15 | 33 | 35 => true,
-            17 => k % 2 == 0,
-            31 => k % 2 == 0,
+            17 => k.is_multiple_of(2),
+            31 => k.is_multiple_of(2),
             // A row of eight-stitch stars.
             20..=28 => {
                 let e = (j as i32 - 24).unsigned_abs() as usize;

@@ -438,7 +438,7 @@ impl Lashes {
         };
         let r0 = head.shape.eye_radius;
         for side in [1.0f32, -1.0] {
-            for (upper, count, long) in [(true, 150u32, length), (false, 70, length * 0.42)] {
+            for (upper, count, long) in [(true, 150u32, length), (false, 50, length * 0.2)] {
                 for i in 0..count {
                     let id = i + 1000 * u32::from(upper) + if side > 0.0 { 0 } else { 5000 };
                     let r = |k: u32| rand01(800 + k, id);
@@ -450,7 +450,7 @@ impl Lashes {
                     let len = long * (0.65 + 0.35 * r(1)) * (0.45 + 0.65 * smoothstep(-0.1, 0.75, t));
                     // Lashes gather in little points and fan out to the sides.
                     let tuft = ((t * count as f32 / 6.0).floor() + 0.5) * 6.0 / count as f32;
-                    let fan = (azimuth - 0.05) * 0.24 + (tuft - t) * 1.2 + 0.05 * (r(2) - 0.5);
+                    let fan = (azimuth - 0.05) * 0.24 + (tuft - t) * 1.2 + 0.02 * (r(2) - 0.5);
                     for k in 0..LASH_POINTS {
                         let s = k as f32 / (LASH_POINTS - 1) as f32;
                         let rise = sign * len * (0.02 * s + 0.40 * s * s);
@@ -467,7 +467,7 @@ impl Lashes {
                     }
                     all.strands
                         .radius
-                        .push(0.0095 * (0.8 + 0.4 * r(3)) * if upper { 1.0 } else { 0.7 });
+                        .push(0.013 * (0.8 + 0.4 * r(3)) * if upper { 1.0 } else { 0.7 });
                     all.roots.push((azimuth, upper));
                 }
             }

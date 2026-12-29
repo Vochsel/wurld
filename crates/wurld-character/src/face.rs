@@ -80,6 +80,9 @@ impl Default for Expression {
     }
 }
 
+/// Blends a value of the two sides of the face.
+type Mix<'a> = dyn Fn(&dyn Fn(&Side) -> f32) -> f32 + 'a;
+
 impl Expression {
     /// The slots a name refers to. A name without its `Left` or `Right`
     /// refers to both sides, so `mouthSmile` is a whole smile.
@@ -300,7 +303,7 @@ impl<'a> FaceRig<'a> {
         p
     }
 
-    fn lips(&self, rest: Vec3, mut p: Vec3, m: Vec3, out: Vec3, mix: &dyn Fn(&dyn Fn(&Side) -> f32) -> f32) -> Vec3 {
+    fn lips(&self, rest: Vec3, mut p: Vec3, m: Vec3, out: Vec3, mix: &Mix) -> Vec3 {
         let h = self.head;
         let s = &h.shape;
         let w = s.mouth_width;

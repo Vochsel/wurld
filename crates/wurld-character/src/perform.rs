@@ -141,7 +141,7 @@ impl Performance {
             let back = i as f32 * 0.03;
             let weight = wurld_core::math::exp(-back * 5.0) * wurld_core::math::cos(back * 11.0);
             let q = self.head_at((t - back).max(0.0));
-            trail = trail + if q.dot(head) < 0.0 { q * -weight } else { q * weight };
+            trail += if q.dot(head) < 0.0 { q * -weight } else { q * weight };
         }
         CharacterPose {
             expression: e,

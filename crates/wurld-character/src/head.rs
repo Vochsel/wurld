@@ -52,6 +52,8 @@ pub struct FaceShape {
     pub nose_bridge: f32,
     /// How far the tip hangs down.
     pub nose_droop: f32,
+    /// How much of a real nose it is: 0 is a plain button, 1 has a bridge, wings and nostrils.
+    pub nose_detail: f32,
     pub mouth_width: f32,
     pub mouth_drop: f32,
     pub upper_lip: f32,
@@ -93,6 +95,7 @@ impl Default for FaceShape {
             nose_tip: 1.08,
             nose_bridge: 0.3,
             nose_droop: 0.0,
+            nose_detail: 0.0,
             mouth_width: 2.45,
             mouth_drop: 6.6,
             upper_lip: 0.29,
@@ -328,8 +331,9 @@ impl Head {
         // And the top of the cheek, which meets the lower lid without a hollow.
         let under = ellipsoid(
             m,
-            self.eye + Vec3::new(0.3, -r * 1.12, r * 0.28),
-            Vec3::new(3.3, 1.5, 1.7) * (r / 2.8),
+            self.eye + Vec3::new(0.0, -r * 1.12, r * 0.10),
+            // Small on purpose: any fuller and it reads as a bag under the eye.
+            Vec3::new(3.3, 1.5, 1.5) * (r / 2.8).min(1.0),
         );
         d = smin(d, under, 2.4);
         let (up, low) = self.lid_margins(e.azimuth);
@@ -381,12 +385,20 @@ impl Head {
         let tip = n + Vec3::new(0.0, 0.25 - s.nose_droop, s.nose_tip * 0.62);
         let bridge = cone(
             p,
-            Vec3::new(0.0, s.eye_height + 1.4, self.eye.z + 0.9 + s.nose_bridge * 0.4),
+            Vec3::new(
+                0.0,
+                s.eye_height + 1.4 - (1.0 - s.nose_detail) * (1.4 + 0.6 * s.nose_length),
+                (self.eye.z + 0.9 + s.nose_bridge * 0.4).min(tip.z + 2.0 * s.nose_detail - 0.3),
+            ),
             tip,
             0.55 * big.min(1.6),
             0.62 * big.min(1.6),
         );
         let mut nose = smin(bridge, sphere(p, tip, s.nose_tip), 1.2);
+        if s.nose_detail <= 0.0 {
+            return smin(d, nose, 1.7);
+        }
+        let big = big * (0.5 + 0.5 * s.nose_detail);
         let wing = n + Vec3::new(s.nose_width, -0.28 - 0.5 * s.nose_droop, 0.25 * big);
         nose = smin(nose, ellipsoid(m, wing, Vec3::new(0.62, 0.62, 0.85) * big), 0.55);
         d = smin(d, nose, 1.7);
@@ -612,6 +624,10 @@ impl Complexion {
             );
         }
         c = c.lerp(self.lips, head.lips(p) * 0.95);
+        // A darker line where the lips meet, so that a small mouth still reads from afar.
+        let t = p.x / (s.mouth_width * 1.05);
+        let line = bell((p.y - head.mouth_y(p.x)) / 0.13) * smoothstep(1.0, 0.8, t.abs());
+        c = c.lerp(self.lips * Vec3::new(0.55, 0.35, 0.35), 0.8 * line * front);
         let corner = head.from_eye(
             EyePoint {
                 azimuth: -EYE_IN + 0.13,

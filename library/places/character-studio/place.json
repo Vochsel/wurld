@@ -127,10 +127,10 @@
       "params": {
         "name": "rim",
         "kind": "area",
-        "position": [0.75, 0.3, -0.62],
+        "position": [1.25, 0.4, -0.55],
         "target": [0, -0.01, 0.03],
         "color": [1, 0.66, 0.38],
-        "intensity": 14,
+        "intensity": 28,
         "size": [0.44, 0.68, 0]
       }
     },
@@ -142,10 +142,10 @@
       "params": {
         "name": "moon",
         "kind": "area",
-        "position": [-0.6, 0.34, -0.72],
+        "position": [-1.2, 0.45, -0.6],
         "target": [0, -0.01, 0.03],
         "color": [0.62, 0.74, 1],
-        "intensity": 6,
+        "intensity": 14,
         "size": [0.32, 0.6, 0]
       }
     },
@@ -179,5 +179,6 @@
       "note": "For judging eyes, lashes and pores."
     }
   },
-  "output": "close"
+  "output": "close",
+  "place": { "stories": ["hello.story.json"] }
 }

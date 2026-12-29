@@ -91,7 +91,7 @@ fn from_pfm(bytes: &[u8], width: u32, height: u32) -> Result<Image, String> {
     let mut image = Image::new(width, height);
     let rows = bytes[start..].chunks_exact(row).rev();
     for (line, target) in rows.zip(image.pixels.chunks_exact_mut(width as usize)) {
-        for (c, p) in line.chunks_exact(12).zip(target) {
+        for (c, p) in line.as_chunks::<12>().0.iter().zip(target) {
             let value = |i: usize| f32::from_le_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]);
             *p = [value(0), value(4), value(8), 1.0];
         }

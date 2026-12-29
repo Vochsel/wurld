@@ -348,7 +348,9 @@ impl Character {
         let local = PIVOT + turn.inverse() * (target / UNIT - PIVOT);
         for (s, side) in [("Left", 1.0f32), ("Right", -1.0)] {
             let d = local - self.head.eye * Vec3::new(side, 1.0, 1.0);
-            let yaw = atan2(d.x, d.z);
+            // The lids open a little outwards. Turning the eyes out part of the way with them hides
+            // the white at the outer corners, which otherwise makes big eyes look crossed.
+            let yaw = atan2(d.x, d.z) + side * 0.11;
             let pitch = atan2(d.y, Vec2::new(d.x, d.z).length());
             e.look_one(s, side, yaw, pitch);
         }
