@@ -113,12 +113,20 @@ async function still(page) {
   await page.waitForTimeout(120)
   return pose(page)
 }
-/** Waits until the picture has stopped changing: the frame for the last change is up. */
+/**
+ * Waits until the picture has stopped changing: the frame for the last change is up.
+ * Pictures of the same frame say nothing (software rendering draws about one a second), so
+ * each comparison waits for the next frame, or for a while where the page has gone to rest.
+ */
 async function settled(page) {
   let last = null
   let same = 0
   for (let i = 0; i < 160; i++) {
-    await page.waitForTimeout(400)
+    const drawn = await V(page, 'v.quality.drawn')
+    for (let wait = 0; wait < 8; wait++) {
+      await page.waitForTimeout(400)
+      if ((await V(page, 'v.quality.drawn')) > drawn) break
+    }
     const now = await V(page, 'v.snapshot()')
     // Water and cloud keep moving a little: wait for the large change to pass.
     // A frame drawn in the worker can take a moment to reach the page: black is not settled yet.
