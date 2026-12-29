@@ -18,6 +18,7 @@ mod denoise;
 pub mod fibre;
 mod integrator;
 mod media;
+pub mod pack;
 mod sampler;
 pub mod skin;
 mod sky;

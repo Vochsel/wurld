@@ -5,8 +5,8 @@ use std::f32::consts::{PI, TAU};
 use wurld_core::math::{atan2, cos, exp, pow, sin};
 use wurld_core::{Environment, Sky, Vec3};
 
-const WIDTH: usize = 256;
-const HEIGHT: usize = 128;
+pub(crate) const WIDTH: usize = 256;
+pub(crate) const HEIGHT: usize = 128;
 
 const EARTH: f32 = 6_360_000.0;
 const TOP: f32 = 6_420_000.0;
@@ -112,14 +112,14 @@ impl Atmosphere {
 
 /// The environment as renderers need it.
 pub struct SkyDome {
-    table: Vec<Vec3>,
+    pub(crate) table: Vec<Vec3>,
     /// The sky as it lights the scene: with the cloud layer in front, when there is one.
-    lit: Option<Vec<Vec3>>,
+    pub(crate) lit: Option<Vec<Vec3>>,
     /// Cumulative probability over texels, row by row.
-    cdf: Vec<f32>,
+    pub(crate) cdf: Vec<f32>,
     /// Probability of each texel.
-    weights: Vec<f32>,
-    total: f32,
+    pub(crate) weights: Vec<f32>,
+    pub(crate) total: f32,
     pub sun_direction: Vec3,
     /// Radiance of the sun's disc. Zero when the sun is off or below the horizon.
     pub sun_radiance: Vec3,

@@ -5,11 +5,12 @@ use std::sync::Arc;
 use wurld_core::{Geometry, Mat4, Material, Scene, Vec3};
 use wurld_gpu::{GpuError, GpuSettings, Renderer};
 
+const LAVAPIPE: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
+
 /// A headless renderer, or `None` (with a note) on a machine without a
 /// graphics adapter. Set `WURLD_REQUIRE_GPU=1` to fail instead of skipping.
 /// Mesa's software Vulkan is used when it is installed and nothing else is chosen.
 pub fn renderer(width: u32, height: u32) -> Option<Renderer> {
-    const LAVAPIPE: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         if std::env::var_os("VK_ICD_FILENAMES").is_none() && std::path::Path::new(LAVAPIPE).exists() {
@@ -24,6 +25,27 @@ pub fn renderer(width: u32, height: u32) -> Option<Renderer> {
     };
     match pollster::block_on(Renderer::new_headless(settings)) {
         Ok(renderer) => Some(renderer),
+        Err(GpuError::NoAdapter(reason)) if std::env::var_os("WURLD_REQUIRE_GPU").is_none() => {
+            eprintln!("skipped: no graphics adapter ({reason})");
+            None
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// A path tracer on whatever adapter there is (software included), or `None` with a note.
+pub fn tracer() -> Option<wurld_gpu::pt::PathTracer> {
+    if std::env::var_os("VK_ICD_FILENAMES").is_none() && std::path::Path::new(LAVAPIPE).exists() {
+        // SAFETY: set before the first graphics instance of this thread is made; tests that
+        // run beside this one set the same value.
+        unsafe { std::env::set_var("VK_ICD_FILENAMES", LAVAPIPE) };
+    }
+    let options = wurld_gpu::pt::PtOptions {
+        allow_software: true,
+        ..Default::default()
+    };
+    match pollster::block_on(wurld_gpu::pt::PathTracer::new(options)) {
+        Ok(tracer) => Some(tracer),
         Err(GpuError::NoAdapter(reason)) if std::env::var_os("WURLD_REQUIRE_GPU").is_none() => {
             eprintln!("skipped: no graphics adapter ({reason})");
             None

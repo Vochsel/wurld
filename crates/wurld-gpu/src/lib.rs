@@ -16,6 +16,7 @@
 //! setting a scene that shares geometry with the last one uploads only what is new.
 
 pub mod flat;
+pub mod pt;
 mod renderer;
 mod scene;
 pub mod sky;
