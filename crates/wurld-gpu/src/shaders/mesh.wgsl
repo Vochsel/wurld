@@ -156,6 +156,21 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
         discard;
     }
     base *= in.color;
+    // Ground and stones at the water's edge are wet, and everything open to the rain:
+    // darker and smoother, as in `wurld_render`.
+    if material.emission.w <= 0.0 && material.params.z <= 0.0 {
+        var wet = bank_wetness(in.world);
+        if frame.effects.w > 0.0 {
+            // Rain lies on what faces up, and gathers in the hollows as puddles.
+            let pool = 0.5 + 0.25 * (sin(in.world.x * 0.9 + 1.3 * sin(in.world.z * 0.7)) + sin(in.world.z * 1.3 + 1.7 * sin(in.world.x * 0.5)));
+            wet = max(wet, frame.effects.w * smooth01(0.2, 0.8, n.y) * mix(0.55, 1.0, smooth01(0.35, 0.75, pool)));
+        }
+        base *= 1.0 - 0.5 * wet;
+        roughness *= 1.0 - 0.45 * wet;
+        if frame.effects.w > 0.0 {
+            roughness = mix(roughness, 0.06, smooth01(0.8, 1.0, wet) * frame.effects.w);
+        }
+    }
     roughness = clamp(roughness, 0.03, 1.0);
     let metallic = material.params.y;
     let transmission = material.params.z;
@@ -177,7 +192,7 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     var lit = 0.0;
     let subsurface = material.emission.w;
     if (nl > 0.0 || subsurface > 0.0) && dot(sun, sun) > 0.0 {
-        lit = sun_shadow(in.world, n * sign(nl + 1e-5), in.clip.xy);
+        lit = sun_shadow(in.world, n * sign(nl + 1e-5), in.clip.xy) * cloud_shadow(in.world);
     }
     color += sun * lit * (albedo * soft_diffuse(nl, softness()) + gloss * PI * ggx_specular(n, v, l, roughness, f0));
     // Light coming through a thin surface, such as a leaf seen against the sun.

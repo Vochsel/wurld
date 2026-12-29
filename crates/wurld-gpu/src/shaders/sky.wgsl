@@ -34,7 +34,8 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     }
 
     let coverage = frame.clouds.x;
-    if coverage > 0.0 && dir.y > 0.015 {
+    // The flat layer, where the layer itself is not marched.
+    if coverage > 0.0 && dir.y > 0.015 && frame.cloud_field.w < 0.5 {
         let t = max(frame.clouds.y - frame.camera.y, 50.0) / dir.y;
         let seed = u32(frame.clouds_wind.z);
         let at = (frame.camera.xz + dir.xz * t + frame.clouds_wind.xy * frame.camera.w) / 2600.0;

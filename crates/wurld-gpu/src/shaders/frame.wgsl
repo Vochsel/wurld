@@ -21,7 +21,7 @@ struct Frame {
     fog: vec4<f32>,         // density, base, ln 2 / falloff, unused
     fog_color: vec4<f32>,   // radiance of thick fog
     clouds: vec4<f32>,      // coverage, base, top, density
-    clouds_wind: vec4<f32>, // wind x, wind z, seed, unused
+    clouds_wind: vec4<f32>, // wind x, wind z, seed, seconds since the cloud field was baked
     sh: array<vec4<f32>, 9>,
     cascade_vp: array<mat4x4<f32>, 4>,
     cascade_far: vec4<f32>,   // view distance where each cascade ends
@@ -44,6 +44,7 @@ struct Frame {
     probe: vec4<f32>,       // where the local reflection probe was taken, 1 if it can be used
     ripples: array<vec4<f32>, 8>, // x, z, time it began, strength
     spot_vp: array<mat4x4<f32>, 4>,
+    fog_sun: vec4<f32>,     // the part of the fog's light that comes straight from the sun
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -80,7 +81,8 @@ fn world_at(uv: vec2<f32>, raw: f32) -> vec3<f32> {
 // Where a ray from `world` towards `dir` crosses the base of the cloud layer, in the cloud map.
 fn cloud_map_uv(world: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
     let q = world + dir * ((frame.clouds.y - world.y) / max(dir.y, 0.02));
-    return (q.xz - frame.cloud_field.xy) * frame.cloud_field.z;
+    // The field was baked a while ago and has drifted with the wind since.
+    return (q.xz - frame.clouds_wind.xy * frame.clouds_wind.w - frame.cloud_field.xy) * frame.cloud_field.z;
 }
 
 // Fraction of sunlight that the clouds let through to a point under them.

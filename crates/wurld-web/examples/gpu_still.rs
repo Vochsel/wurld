@@ -80,8 +80,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut renderer = pollster::block_on(wurld_gpu::Renderer::new_headless(settings))?;
     let clock = std::time::Instant::now();
     renderer.set_scene(scene)?;
-    if let Some(wind) = engine.wind(number("time", 0.0)) {
-        renderer.set_wind(wind);
+    if let Some([speed, direction, gustiness, turbulence]) = engine.wind(number("time", 0.0)) {
+        renderer.set_wind(wurld_gpu::Wind {
+            speed,
+            direction,
+            gustiness,
+            turbulence,
+        });
     }
     for pair in option("ripple").into_iter().flat_map(|v| v.split(';')) {
         let v: Vec<f32> = pair.split(',').filter_map(|n| n.parse().ok()).collect();

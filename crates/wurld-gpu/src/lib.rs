@@ -17,6 +17,7 @@
 //! Buffers are keyed by the `Arc` of the geometry they were built from, so
 //! setting a scene that shares geometry with the last one uploads only what is new.
 
+mod field;
 pub mod flat;
 mod fx;
 pub mod pt;

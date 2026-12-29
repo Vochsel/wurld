@@ -1,5 +1,6 @@
 //! Device set-up, pipelines and the frame.
 
+use crate::field::{CloudField, WaterLevels};
 use crate::fx::{self, Targets, Timer};
 use crate::scene::{
     GpuScene, InstanceRaw, MaterialUniform, RibbonVertex, SpriteRaw, Vertex, WaterUniform, pack_pattern,
@@ -73,6 +74,7 @@ struct FrameUniform {
     probe: [f32; 4],
     ripples: [[f32; 4]; RIPPLES],
     spot_vp: [[[f32; 4]; 4]; 4],
+    fog_sun: [f32; 4],
 }
 
 /// What a shadow cascade is drawn with.
@@ -147,6 +149,7 @@ struct Pipelines {
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
     focus: wgpu::RenderPipeline,
+    air: wgpu::RenderPipeline,
 }
 
 /// The bind group layouts pipelines are built from.
@@ -158,6 +161,8 @@ struct SceneLayouts {
     /// The depth buffer as the multisampled path's water reads it.
     old_depth: wgpu::BindGroupLayout,
     fx: fx::Layouts,
+    /// The three volumes of the cloud field.
+    clouds: wgpu::BindGroupLayout,
 }
 
 /// What the textures in the frame's bind group are made with.
@@ -232,6 +237,20 @@ pub(crate) struct Inner {
     rain: f32,
     focus: Option<(f32, f32)>,
     timer: Option<Timer>,
+    /// The baked cloud layer, where it is marched.
+    clouds: Option<CloudGpu>,
+    /// Set when the sky changed, so the layer is baked again.
+    clouds_stale: bool,
+    no_clouds: wgpu::BindGroup,
+    /// Corner, size and base height of the map of water levels, and what it was made from.
+    water_levels: Option<(wurld_core::Vec2, wurld_core::Vec2, f32)>,
+    water_key: u64,
+}
+
+/// The cloud field on the GPU.
+struct CloudGpu {
+    field: CloudField,
+    group: wgpu::BindGroup,
 }
 
 fn is_srgb(format: wgpu::TextureFormat) -> bool {
@@ -404,7 +423,7 @@ impl View {
         }
         if budget > 0 && triangles > budget {
             // Over budget: take from the instances that are small on screen.
-            let small = |pixels: f32| pixels < 48.0;
+            let small = |pixels: f32| pixels < 160.0;
             let fixed: usize = picks
                 .iter()
                 .filter(|p| !small(p.3))
@@ -634,6 +653,19 @@ impl Inner {
                 )],
             }),
             fx: fx::Layouts::new(&device),
+            clouds: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("cloud field"),
+                entries: &[0, 1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: float,
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                }),
+            }),
         };
 
         let shadow_size = match settings.shadow_resolution {
@@ -745,6 +777,8 @@ impl Inner {
         let sky = SkyDome::new(&scene.environment);
         Self::upload_sky(&queue, &sky_texture, &sky);
         let timer = Timer::new(&device, &queue);
+        let one = Self::volume(&device, &queue, "no cloud", (1, 1, 1), &[0]);
+        let no_clouds = Self::volume_group(&device, &layouts.clouds, [&one, &one, &one]);
         Ok(Self {
             device,
             queue,
@@ -791,6 +825,11 @@ impl Inner {
             rain: 0.0,
             focus: None,
             timer,
+            clouds: None,
+            clouds_stale: true,
+            no_clouds,
+            water_levels: None,
+            water_key: 0,
         })
     }
 
@@ -825,6 +864,124 @@ impl Inner {
             texture.size(),
         );
         texture.create_view(&Default::default())
+    }
+
+    /// A volume of one byte a texel.
+    fn volume(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        (width, height, depth): (u32, u32, u32),
+        texels: &[u8],
+    ) -> wgpu::TextureView {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: depth,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+        texture.create_view(&Default::default())
+    }
+
+    fn volume_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        views: [&wgpu::TextureView; 3],
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud field"),
+            layout,
+            entries: &[0, 1, 2].map(|i| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: wgpu::BindingResource::TextureView(views[i]),
+            }),
+        })
+    }
+
+    /// A square map of half floats, four to a texel.
+    fn map_texture(&self, label: &str, side: u32, texels: &[u16]) -> wgpu::TextureView {
+        let texture = texture(
+            &self.device,
+            label,
+            (side, side),
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            bytemuck::cast_slice(texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side * 8),
+                rows_per_image: Some(side),
+            },
+            texture.size(),
+        );
+        texture.create_view(&Default::default())
+    }
+
+    fn refresh_frame_group(&mut self) {
+        self.frame_bind_group = Self::frame_group(
+            &self.device,
+            &self.layouts.frame,
+            &self.frame_buffer,
+            &self.shadow_view,
+            &self.frame_parts,
+        );
+    }
+
+    /// Bakes the cloud layer if the sky has one and it is marched, and again when the sky
+    /// changes or the camera or the wind has carried the view towards the edge of the grid.
+    fn update_clouds(&mut self, camera: &Camera, time: f32) {
+        let environment = self.scene.environment;
+        let wanted = self.fine && environment.clouds.coverage > 0.0;
+        let fresh = self.clouds.as_ref().is_some_and(|c| {
+            let drift = (time - c.field.time).abs() * environment.clouds.wind.length();
+            !self.clouds_stale && drift + c.field.centre.distance(camera.position) < 4000.0
+        });
+        if wanted && fresh {
+            return;
+        }
+        let had = self.clouds.is_some();
+        self.clouds = None;
+        self.clouds_stale = false;
+        if wanted && let Some(field) = CloudField::bake(&environment, camera.position, time) {
+            let (device, queue) = (&self.device, &self.queue);
+            let shape = Self::volume(device, queue, "cloud shape", (field.n, field.n, field.ny), &field.shape);
+            let half = field.n / 2;
+            let light = Self::volume(device, queue, "cloud light", (half, half, field.ny), &field.light);
+            let side = field.puff;
+            let puffs = Self::volume(device, queue, "cloud puffs", (side, side, side), &field.puffs);
+            self.frame_parts.cloud_map = self.map_texture("cloud map", crate::field::MAP, &field.map);
+            let group = Self::volume_group(device, &self.layouts.clouds, [&shape, &light, &puffs]);
+            self.clouds = Some(CloudGpu { field, group });
+            self.refresh_frame_group();
+        } else if had {
+            self.frame_parts.cloud_map =
+                Self::plain_texture(&self.device, &self.queue, "no clouds", [1.0, 0.0, 0.0, 0.0]);
+            self.refresh_frame_group();
+        }
     }
 
     fn frame_group(
@@ -1071,7 +1228,9 @@ impl Inner {
 
         let mut water_source = include_str!("shaders/water.wgsl").to_owned();
         let reads_depth = depth_readable && !fine;
-        if reads_depth {
+        if fine {
+            water_source = water_source.replace("//FINE ", "");
+        } else if reads_depth {
             water_source = water_source
                 .replace("//DEPTH ", "")
                 .replace(
@@ -1085,7 +1244,9 @@ impl Inner {
                 .replace("DEPTH_LOAD", "textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0)");
         }
         let water_module = shader(device, "water", &[NOISE, FRAME, SHADOW_LOOKUP, &water_source]);
-        let water_layout = if reads_depth {
+        let water_layout = if fine {
+            layout("water", &[Some(frame), Some(water), Some(&layouts.fx.colour_depth)])
+        } else if reads_depth {
             layout("water", &[Some(frame), Some(water), Some(&layouts.old_depth)])
         } else {
             layout("water", &[Some(frame), Some(water)])
@@ -1104,7 +1265,8 @@ impl Inner {
             buffers: &position_only,
             cull: None,
             strip: false,
-            depth: transparent,
+            // With the temporal pass the shader tests depth itself.
+            depth: if fine { None } else { transparent },
             bias: Default::default(),
             format: Some(hdr_format),
             blend: Some(premultiplied),
@@ -1237,6 +1399,40 @@ impl Inner {
             hdr_format,
             None,
         );
+        // The air is drawn to two targets at once: clouds and sunlit mist.
+        let air = {
+            let module = shader(
+                device,
+                "air",
+                &[NOISE, FRAME, SHADOW_LOOKUP, SCREEN, include_str!("shaders/air.wgsl")],
+            );
+            let target = Some(wgpu::ColorTargetState {
+                format: hdr_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("air"),
+                layout: Some(&layout("air", &[Some(frame), Some(&fx.depth), Some(&layouts.clouds)])),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_screen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_air"),
+                    compilation_options: Default::default(),
+                    targets: &[target.clone(), target],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let glow = include_str!("shaders/bloom.wgsl");
         let bright = screen("glow bright", glow, "fs_bright", &fx.one, hdr_format, None);
         let down = screen("glow down", glow, "fs_down", &fx.one, hdr_format, None);
@@ -1279,6 +1475,7 @@ impl Inner {
             down,
             up,
             focus,
+            air,
         }
     }
 
@@ -1420,7 +1617,22 @@ impl Inner {
             scene,
             (self.settings.instance_budget, self.settings.curve_budget),
         );
+        // The level of the water, for wet banks, when the water itself changed.
+        let key = scene.water.iter().fold(scene.water.len() as u64, |key, water| {
+            (key ^ std::sync::Arc::as_ptr(&water.surface) as usize as u64).wrapping_mul(0x0100_0000_01b3)
+        });
+        if key != self.water_key {
+            self.water_key = key;
+            let levels = WaterLevels::new(&scene.water);
+            self.frame_parts.water_level = match &levels {
+                Some(levels) => self.map_texture("water level", crate::field::LEVELS, &levels.texels),
+                None => Self::plain_texture(&self.device, &self.queue, "no water", [-1e4, 0.0, 0.0, 0.0]),
+            };
+            self.water_levels = levels.map(|l| (l.min, l.size, l.base));
+            self.refresh_frame_group();
+        }
         if environment != scene.environment {
+            self.clouds_stale = true;
             self.sky = SkyDome::new(&scene.environment);
             self.sh = self.sky.irradiance_sh();
             Self::upload_sky(&self.queue, &self.sky_texture, &self.sky);
@@ -1607,6 +1819,18 @@ impl Inner {
         }
         let fog = environment.fog;
         let clouds = environment.clouds;
+        let field = self.clouds.as_ref().map(|c| &c.field);
+        // Under cloud the sky's light is the grey of the cloud base from every side, not the
+        // blue of clear air: as much light, without the colour or the direction.
+        let mut sh = self.sh;
+        if let Some(field) = field {
+            let cover = field.cover.clamp(0.0, 1.0);
+            let grey = Vec3::splat(sh[0].dot(Vec3::new(0.2126, 0.7152, 0.0722)) * 0.95);
+            sh[0] = sh[0].lerp(grey, cover);
+            for c in &mut sh[1..] {
+                *c *= 1.0 - 0.7 * cover;
+            }
+        }
         let quality = self.settings.quality;
         let scale = height / (2.0 * tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5));
         // The lens: `wurld_render`'s, a 24 mm frame behind an aperture of focal / fstop.
@@ -1647,7 +1871,8 @@ impl Inner {
                 sun.sun_bearing,
                 0.0,
                 0.0,
-                pow(2.0, environment.exposure + self.settings.exposure),
+                // The key is the path tracer's, so the two expose alike.
+                pow(2.0, environment.exposure + self.settings.exposure) * wurld_render::comp::KEY,
             ],
             haze: v4(sun.haze, (sun.haze != Vec3::ZERO) as u32 as f32),
             fog: [
@@ -1658,8 +1883,13 @@ impl Inner {
             ],
             fog_color: v4(fog.color * fog_light, 0.0),
             clouds: [clouds.coverage.clamp(0.0, 1.0), clouds.base, clouds.top, clouds.density],
-            clouds_wind: [clouds.wind.x, clouds.wind.y, clouds.seed as f32, 0.0],
-            sh: self.sh.map(|c| v4(c, 0.0)),
+            clouds_wind: [
+                clouds.wind.x,
+                clouds.wind.y,
+                clouds.seed as f32,
+                field.map_or(0.0, |f| time - f.time),
+            ],
+            sh: sh.map(|c| v4(c, 0.0)),
             cascade_vp: cascades.matrices.map(|m| m.to_cols_array_2d()),
             cascade_far: cascades.far,
             cascade_texel: cascades.texel,
@@ -1693,13 +1923,21 @@ impl Inner {
                 self.rain,
             ],
             lens,
-            cloud_field: [0.0; 4],
-            cloud_more: [0.0; 4],
-            water_map: [0.0; 4],
-            water_base: [0.0; 4],
+            cloud_field: field.map_or([0.0; 4], |f| [f.min.x, f.min.y, 1.0 / f.extent, 1.0]),
+            cloud_more: field.map_or([0.0; 4], |f| [f.sigma, f.offset.x, f.offset.y, f.offset.z]),
+            water_map: self
+                .water_levels
+                .map_or([0.0; 4], |w| [w.0.x, w.0.y, 1.0 / w.1.x, 1.0 / w.1.y]),
+            water_base: [
+                self.water_levels.map_or(0.0, |w| w.2),
+                self.water_levels.is_some() as u32 as f32,
+                0.0,
+                0.0,
+            ],
             probe: [0.0; 4],
             ripples,
             spot_vp: [Mat4::IDENTITY.to_cols_array_2d(); 4],
+            fog_sun: v4(fog.color * direct * 0.25, 0.0),
         }
     }
 
@@ -1795,13 +2033,23 @@ impl Inner {
         jittered.z_axis.x -= jitter[0];
         jittered.z_axis.y -= jitter[1];
         let view_proj = jittered * camera.view_matrix();
+        self.update_clouds(camera, time);
         let cascades = self.cascades(camera, aspect);
         let uniform = self.frame_uniform(camera, time, view_proj, plain, jitter, near, &cascades);
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
 
-        let budget = self.settings.triangle_budget;
-        let limit = self.settings.triangle_limit;
+        // What a frame may weigh by quality: `auto` has to hold on a laptop, so it also has a
+        // ceiling (the distance of a heavy place empties) unless the host set its own.
+        let budget = match self.settings.quality {
+            Quality::High => self.settings.triangle_budget,
+            _ => self.settings.triangle_budget.min(2_500_000),
+        };
+        let limit = match (self.settings.triangle_limit, self.settings.quality) {
+            (0, Quality::Auto) => 6_000_000,
+            (0, Quality::Smooth) => 4_000_000,
+            (limit, _) => limit,
+        };
         let scale = height as f32 / (2.0 * tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5));
         let eye = Detail::Perspective {
             eye: camera.position,
@@ -2032,6 +2280,29 @@ impl Inner {
                 &fine.ao_group,
                 stamps(2, true, false),
             );
+            {
+                let both = [&fine.cloud, &fine.shaft].map(|view| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })
+                });
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("air"),
+                    color_attachments: &both,
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.pipelines.air);
+                pass.set_bind_group(0, &self.frame_bind_group, &[0]);
+                pass.set_bind_group(1, &fine.air_group, &[]);
+                pass.set_bind_group(2, self.clouds.as_ref().map_or(&self.no_clouds, |c| &c.group), &[]);
+                pass.draw(0..3, 0..1);
+            }
             Self::screen_pass(
                 &mut encoder,
                 "composite",
@@ -2044,6 +2315,44 @@ impl Inner {
             );
         }
 
+        let draw_water = |pass: &mut wgpu::RenderPass, stats: &mut RenderStats| {
+            for water in &self.scene.water {
+                pass.set_bind_group(1, &water.bind_group, &[]);
+                pass.set_vertex_buffer(0, water.vertex.slice(..));
+                pass.set_index_buffer(water.index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..water.count, 0, 0..1);
+                stats.draw_calls += 1;
+            }
+        };
+        let water_first = fine.filter(|_| !self.scene.water.is_empty());
+        if let Some(fine) = water_first {
+            // Water looks through itself and mirrors what is around it: both come from a copy of
+            // the scene so far. It is tested against the depth buffer in its shader, which
+            // reads the buffer, so that the same works on WebGL2.
+            encoder.copy_texture_to_texture(
+                self.targets.hdr.as_image_copy(),
+                fine.copy.as_image_copy(),
+                self.targets.hdr.size(),
+            );
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.targets.hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: stamps(3, true, false),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.frame_bind_group, &[0]);
+            pass.set_pipeline(&self.pipelines.water);
+            pass.set_bind_group(2, &fine.water_group, &[]);
+            draw_water(&mut pass, &mut stats);
+        }
         if transparent {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("transparent"),
@@ -2056,28 +2365,22 @@ impl Inner {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                // Read only, so the water can also sample it.
+                // Read only, so the multisampled path's water can also sample it.
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.targets.depth,
                     depth_ops: None,
                     stencil_ops: None,
                 }),
-                timestamp_writes: stamps(3, true, true),
+                timestamp_writes: stamps(3, water_first.is_none(), true),
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.frame_bind_group, &[0]);
-            if !self.scene.water.is_empty() {
+            if fine.is_none() && !self.scene.water.is_empty() {
                 pass.set_pipeline(&self.pipelines.water);
                 if let Some(depth) = &self.targets.depth_group {
                     pass.set_bind_group(2, depth, &[]);
                 }
-                for water in &self.scene.water {
-                    pass.set_bind_group(1, &water.bind_group, &[]);
-                    pass.set_vertex_buffer(0, water.vertex.slice(..));
-                    pass.set_index_buffer(water.index.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..water.count, 0, 0..1);
-                    stats.draw_calls += 1;
-                }
+                draw_water(&mut pass, &mut stats);
             }
             for (vertex, index, count) in &self.scene.ribbons {
                 pass.set_pipeline(&self.pipelines.ribbon);
