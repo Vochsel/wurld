@@ -50,11 +50,22 @@ fn points(geo: &Geometry) -> impl Iterator<Item = Vertex> + '_ {
 impl PackedMesh {
     fn can_keep(&self, mesh: &Arc<Geometry>) -> bool {
         Arc::ptr_eq(&self.source, mesh)
-            || (self.source.shares_topology(mesh)
-                && direct(&self.source)
+            || (direct(&self.source)
                 && direct(mesh)
-                && self.source.prims().strings(names::MATERIAL) == mesh.prims().strings(names::MATERIAL))
+                && self.source.prims().strings(names::MATERIAL) == mesh.prims().strings(names::MATERIAL)
+                && same_topology(&self.source, mesh))
     }
+}
+
+// Merging a moving prop into its skinned owner allocates new connectivity on
+// every pose. Check the actual faces before rebuilding the whole stream.
+fn same_topology(a: &Geometry, b: &Geometry) -> bool {
+    a.shares_topology(b)
+        || (a.num_points() == b.num_points()
+            && a.num_prims() == b.num_prims()
+            && a.vertex_points() == b.vertex_points()
+            && (0..a.num_prims())
+                .all(|i| a.prim_kind(i) == b.prim_kind(i) && a.prim_vertices(i).end == b.prim_vertices(i).end))
 }
 
 #[derive(Default)]
@@ -110,9 +121,8 @@ impl Batch {
         }
     }
 
-    /// Returns whether the index buffer changed and the vertex range to upload.
-    fn fill(&mut self, geometry: &Arc<Geometry>, slots: &HashMap<&str, u32>) -> (bool, Range<usize>) {
-        self.instances.clear();
+    /// Returns whether to upload the indices, the vertex range and whether to upload the placements.
+    fn fill(&mut self, geometry: &Arc<Geometry>, slots: &HashMap<&str, u32>) -> (bool, Range<usize>, bool) {
         self.placements.clear();
         let flat = geometry.flatten();
         let reuse =
@@ -152,23 +162,34 @@ impl Batch {
             }
             dirty.end = self.vertices.len();
         }
+        let mut moved = false;
         for at in &flat.instances {
             let mesh = &self.meshes[at.mesh as usize];
             if mesh.parts.is_empty() {
                 continue;
             }
-            self.placements.push(Placement {
-                parts: mesh.parts.clone(),
-                bounds: mesh.bounds.transformed(&at.transform),
-            });
-            self.instances.push(InstanceRaw {
+            let instance = InstanceRaw {
                 rows: [0, 1, 2].map(|i| at.transform.row(i).to_array()),
                 tint: at.tint.extend(0.0).to_array(),
                 anchor: [0.0; 4],
                 detail: [0.0; 2],
+            };
+            // Animated poses can change their bounds while the transform and
+            // tint at this slot stay exactly as they are on the device.
+            if let Some(previous) = self.instances.get_mut(self.placements.len()) {
+                moved |= *previous != instance;
+                *previous = instance;
+            } else {
+                moved = true;
+                self.instances.push(instance);
+            }
+            self.placements.push(Placement {
+                parts: mesh.parts.clone(),
+                bounds: mesh.bounds.transformed(&at.transform),
             });
         }
-        (!reuse, dirty)
+        self.instances.truncate(self.placements.len());
+        (!reuse, dirty, moved)
     }
 }
 
@@ -269,7 +290,7 @@ impl Actors {
             self.batch.meshes.clear();
             self.material_names = materials.keys().cloned().collect();
         }
-        let (rebuilt, dirty) = self.batch.fill(root, &slots);
+        let (rebuilt, dirty, moved) = self.batch.fill(root, &slots);
         if rebuilt {
             self.vertices
                 .upload(device, queue, bytemuck::cast_slice(&self.batch.vertices));
@@ -283,8 +304,10 @@ impl Actors {
                 bytemuck::cast_slice(&self.batch.vertices[dirty]),
             );
         }
-        self.instances
-            .upload(device, queue, bytemuck::cast_slice(&self.batch.instances));
+        if moved {
+            self.instances
+                .upload(device, queue, bytemuck::cast_slice(&self.batch.instances));
+        }
         self.source = Arc::downgrade(root);
         Ok(true)
     }
@@ -330,6 +353,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_prop_merged_again_keeps_indices_but_face_edits_do_not() {
+        let pose = |lift: f32| {
+            let mut body = Geometry::from_points(vec![Vec3::ZERO, Vec3::Z, Vec3::X]);
+            body.add_polygon(&[0, 1, 2]);
+            body.compute_normals();
+            let mut prop = body.clone();
+            prop.transform(&Mat4::from_translation(Vec3::Y * lift));
+            body.merge(&prop).unwrap();
+            Arc::new(body)
+        };
+        let mut scene = Batch::default();
+        let slots = HashMap::new();
+        let (first, second) = (pose(0.1), pose(0.4));
+        assert!(!first.shares_topology(&second));
+        assert_eq!(scene.fill(&first, &slots), (true, 0..6, true));
+        assert_eq!(scene.fill(&second, &slots), (false, 0..6, false));
+        assert_eq!(scene.indices, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(scene.vertices[3].position[1], 0.4);
+
+        // Matching corner counts and point indices alone can hide a new
+        // boundary between primitives, or a change from a face to a curve.
+        let split = |at, kind| {
+            let mut geo = Geometry::from_points(vec![Vec3::ZERO; 7]);
+            let ids = [0, 1, 2, 3, 4, 5, 6];
+            geo.add_prim(kind, &ids[..at]);
+            geo.add_polygon(&ids[at..]);
+            geo
+        };
+        let original = split(3, PrimKind::Polygon);
+        assert!(!same_topology(&original, &split(4, PrimKind::Polygon)));
+        assert!(!same_topology(&original, &split(3, PrimKind::Polyline)));
+    }
+
+    #[test]
+    fn moving_or_recolouring_a_placement_only_uploads_instances() {
+        let mut mesh = Geometry::from_points(vec![Vec3::ZERO, Vec3::Z, Vec3::X]);
+        mesh.add_polygon(&[0, 1, 2]);
+        let mesh = Arc::new(mesh);
+        let place = |x: f32, tint: Vec3| {
+            let mut geo = Geometry::packed(mesh.clone(), Mat4::from_translation(Vec3::X * x));
+            geo.instances.attribs.set(names::CD, vec![tint]).unwrap();
+            Arc::new(geo)
+        };
+        let mut scene = Batch::default();
+        let slots = HashMap::new();
+        scene.fill(&place(0.0, Vec3::ONE), &slots);
+        assert_eq!(scene.fill(&place(0.0, Vec3::ONE), &slots), (false, 0..0, false));
+        assert_eq!(scene.fill(&place(2.0, Vec3::ONE), &slots), (false, 0..0, true));
+        assert_eq!(scene.placements[0].bounds.min.x, 2.0);
+        assert_eq!(scene.fill(&place(2.0, Vec3::Y), &slots), (false, 0..0, true));
+        assert_eq!(scene.instances[0].tint, [0.0, 1.0, 0.0, 0.0]);
+    }
+
+    #[test]
     fn a_new_pose_keeps_connectivity_but_material_and_topology_edits_repack() {
         let mut mesh = Geometry::from_points(vec![Vec3::ZERO, Vec3::Z, Vec3::X]);
         mesh.add_polygon(&[0, 1, 2]);
@@ -338,20 +415,20 @@ mod tests {
         let slots = HashMap::from([("shirt", 256), ("coat", 512)]);
         let mut scene = Batch::default();
         let mut pose = Arc::new(mesh);
-        assert_eq!(scene.fill(&pose, &slots), (true, 0..3));
-        assert_eq!(scene.fill(&pose, &slots), (false, 0..0));
+        assert_eq!(scene.fill(&pose, &slots), (true, 0..3, true));
+        assert_eq!(scene.fill(&pose, &slots), (false, 0..0, false));
         Arc::make_mut(&mut pose).positions_mut()[1].y += 2.0;
-        assert_eq!(scene.fill(&pose, &slots), (false, 0..3));
+        assert_eq!(scene.fill(&pose, &slots), (false, 0..3, false));
         assert_eq!(scene.vertices[1].position[1], 2.0);
         assert_eq!(scene.placements[0].bounds.size().y, 2.0);
         assert_eq!(scene.parts[0].offset, 256);
         Arc::make_mut(&mut pose)
             .prims_mut()
             .set_constant_str(names::MATERIAL, "coat");
-        assert_eq!(scene.fill(&pose, &slots), (true, 0..3));
+        assert_eq!(scene.fill(&pose, &slots), (true, 0..3, false));
         assert_eq!(scene.parts[0].offset, 512);
         Arc::make_mut(&mut pose).add_polygon(&[2, 1, 0]);
-        assert_eq!(scene.fill(&pose, &slots), (true, 0..3));
+        assert_eq!(scene.fill(&pose, &slots), (true, 0..3, false));
         assert_eq!(scene.indices, [0, 1, 2, 2, 1, 0]);
     }
 }

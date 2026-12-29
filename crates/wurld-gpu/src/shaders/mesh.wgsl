@@ -114,27 +114,19 @@ fn grain_band(p: vec2<f32>, span: f32, seed: u32) -> f32 {
     return (mix(a, b, w.y) - 0.5) * (1.0 - smooth01(0.28, 1.0, span));
 }
 
-// At grazing angles a pixel covers a much longer strip along the ground than
-// across it. Split that footprint in two instead of blurring both axes equally.
-fn ground_band(p: vec2<f32>, major: vec2<f32>, widths: vec2<f32>, scale: f32, seed: u32) -> f32 {
-    let span = widths * scale;
-    let half_width = max(0.5 * span.x, span.y);
-    if half_width >= 1.0 { return 0.0; }
-    let q = p * scale;
-    let split = smooth01(0.22, 0.6, span.x) * smooth01(0.0, 0.25, span.x - span.y);
-    if split <= 0.0 { return grain_band(q, span.x, seed); }
-    let offset = major * (scale * 0.25 * split);
-    let w = mix(span.x, half_width, split);
-    return 0.5 * (grain_band(q - offset, w, seed) + grain_band(q + offset, w, seed));
-}
-
 fn rotate_grain(p: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(0.8 * p.x + 0.6 * p.y, 0.8 * p.y - 0.6 * p.x);
 }
 
-// Extra relief on coarse matt materials. Returns relative colour and height in
-// metres. These bands share the authored pattern's surface-gradient calculation.
-fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32) -> vec2<f32> {
+// Independent rotations keep blade strokes from lining up across scales.
+// Explicit gradients preserve the narrow axis of a long grazing footprint.
+fn detail_at(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, scale: f32) -> vec4<f32> {
+    return textureSampleGrad(grain_map, grain_sampler, p * scale, dx * scale, dy * scale) - vec4<f32>(0.51, 0.5, 0.5, 0.5);
+}
+
+// Relative brightness, height in metres and the warm fraction of the cut.
+// Relief shares the authored pattern's surface-gradient calculation.
+fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32) -> vec3<f32> {
     let kind = material.pattern_i.x;
     let width = sqrt(max(dot(dx, dx), dot(dy, dy)));
     if kind == 0u && plant_height > 1.0 {
@@ -144,34 +136,45 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32) 
         let stain = grain_band(q * 3.8, width * 3.8, 37u);
         let ridge = grain_band(q * 21.0 + stain * 1.6, width * 21.0, 41u);
         let furrow = smooth01(0.08, 0.42, ridge);
-        return vec2<f32>(0.52 * stain - 0.4 * furrow, 0.008 * stain - 0.004 * furrow);
+        let qx = dx.xz + dx.y * vec2<f32>(0.09, -0.17);
+        let qy = dy.xz + dy.y * vec2<f32>(0.09, -0.17);
+        let bark = detail_at(q, qx, qy, 0.17).ba;
+        return vec3<f32>(0.6 * stain - 0.53 * furrow + 0.52 * bark.x, 0.011 * stain - 0.007 * furrow + 0.004 * bark.y, 0.0);
     }
     if kind == 2u || kind == 7u || (kind == 1u && material.pattern_b.z < 0.5) {
         let q = p.xy + p.z * vec2<f32>(-0.71, 0.81);
         let stain = grain_band(q * 4.3, width * 4.3, 13u);
-        let grit = grain_band(q * 51.0, width * 51.0, 17u);
-        let flecks = grain_band(rotate_grain(q) * 131.0, width * 131.0, 19u);
-        return vec2<f32>(0.36 * stain + 0.48 * grit + 0.58 * flecks, 0.008 * stain + 0.003 * grit + 0.0015 * flecks);
+        let qx = dx.xy + dx.z * vec2<f32>(-0.71, 0.81);
+        let qy = dy.xy + dy.z * vec2<f32>(-0.71, 0.81);
+        let grain = detail_at(q, qx, qy, 0.27).ba;
+        let coarse = detail_at(rotate_grain(q), rotate_grain(qx), rotate_grain(qy), 0.062).ba;
+        let pits = min(0.0, grain.x + 0.14);
+        let value = 0.37 * stain + 0.36 * coarse.x + 0.62 * grain.y + pits;
+        let height = 0.008 * stain + 0.006 * coarse.y + 0.0028 * grain.y + 0.003 * pits;
+        return vec3<f32>(value, height, 0.0);
     }
     if (kind == 1u || kind == 6u) && material.pattern_b.z > 0.5 {
-        // World-space terrain. Rotate bands against one another so the grid is
-        // invisible along long paths and mown stripes. The finest is 14 mm wide.
         let q = rotate_grain(p.xz);
-        let mottle = grain_band(q * 0.68, width * 0.68, 53u);
-        let x = length(dx.xz);
-        let y = length(dy.xz);
-        let widths = vec2<f32>(max(x, y), min(x, y));
-        let major = select(dx.xz, dy.xz, y > x);
-        let coarse = grain_band(p.xz * 3.7, width * 3.7, 59u);
-        let clump = ground_band(q, rotate_grain(major), widths, 12.0, 61u);
-        let fine = ground_band(p.xz, major, widths, 69.0, 67u);
-        // At distance the authored centimetre-scale mask has reached its mean.
-        // Carry broken-up metre-scale variation down to the horizon instead.
-        let broad = grain_band(rotate_grain(q) * 0.19, width * 0.19, 83u);
-        let colour = 0.17 * broad + 0.31 * mottle + 0.33 * coarse + 0.50 * clump + 0.55 * fine;
-        return vec2<f32>(colour, 0.012 * coarse + 0.005 * clump + 0.0016 * fine);
+        let qx = rotate_grain(dx.xz);
+        let qy = rotate_grain(dy.xz);
+        let broad = grain_band(q * 0.19, width * 0.19, 83u);
+        let mottle = grain_band(p.xz * 0.68, width * 0.68, 53u);
+        // Read one procedural tile at three physical scales. The fine straws
+        // filter into the texture of clumps, then into the variation between
+        // patches. The coarsest band is still resolved on aerial approaches.
+        let tuft = detail_at(q, qx, qy, 0.78);
+        let clump = detail_at(p.xz, dx.xz, dy.xz, 0.102);
+        let flecks = detail_at(rotate_grain(q), rotate_grain(qx), rotate_grain(qy), 0.017);
+        let grass = smooth01(0.0, 0.018, material.layers.z);
+        let fine = mix(tuft.b, tuft.r, grass);
+        let middle = mix(clump.a, clump.g, grass);
+        let low = mix(flecks.b, flecks.r, grass);
+        let relief = 0.0015 * fine + 0.005 * middle + 0.011 * low;
+        let colour = 0.14 * broad + 0.26 * mottle + 0.32 * low + 0.45 * middle + 0.68 * fine;
+        let straw = grass * (0.26 * tuft.g + 0.19 * clump.r + 0.12 * flecks.g + 0.16 * mottle);
+        return vec3<f32>(colour, relief, straw);
     }
-    return vec2<f32>(0.0);
+    return vec3<f32>(0.0);
 }
 
 // How far round a corner light creeps under the surface, per colour. Skin is soft in red.
@@ -322,7 +325,7 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
         }
         if matt {
             let grain = surface_grain(p, dx, dy, in.plant_height) * smooth01(0.75, 0.91, material.params.x);
-            base *= 1.0 + grain.x;
+            base *= max(vec3<f32>(0.08), vec3<f32>(1.0 + grain.x) + vec3<f32>(1.0, 0.09, -0.3) * grain.z);
             roughness -= 0.15 * grain.x;
             height += grain.y;
         }

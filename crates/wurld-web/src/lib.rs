@@ -713,6 +713,23 @@ mod tests {
     }
 
     #[test]
+    fn a_held_pose_keeps_the_source_mesh_for_the_next_step() {
+        let mut engine = Engine::new();
+        let graph = r#"{ "wurld": 1, "nodes": {
+            "mesh": { "type": "box" },
+            "idle": { "type": "transform", "inputs": { "in": "mesh" },
+                "params": { "translate": "=vec3(floor($T * 12), 0, 0)" } }
+        }, "output": "idle" }"#;
+        engine.set_graph(graph);
+        let first = engine.cook_actors("idle", 0.0, 24.0, 0).unwrap();
+        for frame in [1, 1, 2, 3, 4, 5, 6, 7, 8] {
+            let next = engine.cook_actors("idle", frame as f64, 24.0, 0).unwrap();
+            assert_eq!(next.bounds().centre().x, (frame / 2) as f32);
+            assert!(first.shares_topology(&next), "rebuilt the source mesh at {frame}");
+        }
+    }
+
+    #[test]
     fn actor_frames_share_terrain_without_displacing_the_open_scene() {
         use std::sync::Arc;
 

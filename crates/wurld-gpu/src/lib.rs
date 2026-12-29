@@ -22,6 +22,7 @@ mod cull;
 mod field;
 pub mod flat;
 mod fx;
+mod grain;
 mod lod;
 pub mod pt;
 mod reflection;

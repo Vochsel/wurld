@@ -67,6 +67,8 @@ const PI: f32 = 3.14159265;
 @group(0) @binding(8) var water_level: texture_2d<f32>;
 // Cover, crown top and height premultiplied by cover, and the denser core's opacity.
 @group(0) @binding(9) var canopy_map: texture_2d<f32>;
+@group(0) @binding(10) var grain_map: texture_2d<f32>;
+@group(0) @binding(11) var grain_sampler: sampler;
 
 // ---- depth -----------------------------------------------------------
 

@@ -328,7 +328,10 @@ impl Engine {
         // can evict one another without losing the place on a change of weather.
         let evaluator = self.actors.get_or_insert_with(|| {
             let mut evaluator = self.evaluator.fork();
-            evaluator.keep_generations = 1;
+            // A cached pose skips all its inputs. A spectator held for two
+            // ticks still needs the same fitted kit and solved clip on the
+            // next change. Allow one repeated tick during a pause or seek.
+            evaluator.keep_generations = 3;
             evaluator
         });
         match evaluator

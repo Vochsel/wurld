@@ -32,9 +32,15 @@
       "params": {"shirt": "=ch(\"../shirt\")", "bottom": "=ch(\"../bottom\")", "hat": "=ch(\"../hat\")", "glove": true}
     },
     "club": {"type": "merge", "inputs": {"in": ["shaft_paint", "dark"]}},
+    "club_normals": {
+      "type": "normals",
+      "inputs": {"in": "club"},
+      "params": {"crease": 180},
+      "note": "Compute point normals once in club space. The skinned figure also uses point normals, so both keep their shading when merged."
+    },
     "club_held": {
       "type": "joint_attach",
-      "inputs": {"geometry": "club", "skeleton": "bones", "clip": "motion"},
+      "inputs": {"geometry": "club_normals", "skeleton": "bones", "clip": "motion"},
       "params": {"joint": "Club", "time": "=ch(\"../time\")", "root_motion": "carry"}
     },
     "dark": {"type": "surface", "inputs": {"in": "dark_parts"}, "params": {"name": "golf/golfer/club", "base_color": [0.03, 0.03, 0.035], "roughness": 0.35}},

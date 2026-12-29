@@ -251,6 +251,8 @@ struct FrameParts {
     cloud_map: wgpu::TextureView,
     water_level: wgpu::TextureView,
     canopy: wgpu::TextureView,
+    grain: wgpu::TextureView,
+    grain_sampler: wgpu::Sampler,
 }
 
 /// What must stay the same from one frame to the next for them to be averaged into a still.
@@ -677,6 +679,8 @@ impl Inner {
                     texture_entry(7, float, false),
                     texture_entry(8, float, false),
                     texture_entry(9, float, false),
+                    texture_entry(10, float, false),
+                    sampler_entry(11, wgpu::SamplerBindingType::Filtering),
                 ],
             }),
             material: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -766,6 +770,17 @@ impl Inner {
             cloud_map: Self::plain_texture(&device, &queue, "no clouds", [1.0, 0.0, 0.0, 0.0]),
             water_level: Self::plain_texture(&device, &queue, "no water", [-1e4, 0.0, 0.0, 0.0]),
             canopy: Self::plain_texture(&device, &queue, "no canopy", [0.0; 4]),
+            grain: crate::grain::bake(&device, &queue),
+            grain_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("surface detail"),
+                address_mode_u: repeat,
+                address_mode_v: repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: 4,
+                ..Default::default()
+            }),
         };
         let frame_stride = (size_of::<FrameUniform>() as u32)
             .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment.max(16));
@@ -1064,6 +1079,8 @@ impl Inner {
             view(&parts.cloud_map),
             view(&parts.water_level),
             view(&parts.canopy),
+            view(&parts.grain),
+            sampler(&parts.grain_sampler),
         ];
         let entries: Vec<_> = resources
             .into_iter()
