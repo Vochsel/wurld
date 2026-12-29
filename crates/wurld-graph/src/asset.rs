@@ -119,6 +119,44 @@ mod fs {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
+    /// Turns a script file into the graph it makes.
+    pub type ScriptLoader = fn(&Path) -> Result<Graph, GraphError>;
+
+    static SCRIPT_LOADER: std::sync::OnceLock<ScriptLoader> = std::sync::OnceLock::new();
+
+    /// Teaches [`read_graph_file`] and [`FsResolver`] to read graphs written as
+    /// scripts (`.js`). The engine that runs them lives in `wurld-script`, which
+    /// depends on this crate; a program that has it calls
+    /// `wurld_script::install()` once at start. Later calls change nothing.
+    pub fn set_script_loader(loader: ScriptLoader) {
+        let _ = SCRIPT_LOADER.set(loader);
+    }
+
+    /// Reads a graph from a `.json` file or, with a script loader installed, a
+    /// `.js` file. A script beside a `.json` path (`place.js` beside
+    /// `place.json`) is the source the JSON was compiled from, and is read
+    /// instead, so a stale compiled file is never cooked.
+    pub fn read_graph_file(path: &Path) -> Result<Graph, GraphError> {
+        let is_script = path.extension().is_some_and(|e| e == "js");
+        let script = if is_script {
+            path.to_path_buf()
+        } else {
+            path.with_extension("js")
+        };
+        match SCRIPT_LOADER.get() {
+            Some(loader) if is_script || script.is_file() => loader(&script),
+            None if is_script => Err(GraphError::File(format!(
+                "{}: this program cannot run scripts; compile it with `wurld build`",
+                path.display()
+            ))),
+            _ => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| GraphError::File(format!("cannot read {}: {e}", path.display())))?;
+                Graph::from_json(&text).map_err(|e| GraphError::File(format!("{}: {e}", path.display())))
+            }
+        }
+    }
+
     /// A data file's length, modification time and content hash.
     type Stamp = (u64, Option<std::time::SystemTime>, u64);
 
@@ -169,10 +207,9 @@ mod fs {
             {
                 return Err(error("ids look like `category/name`".into()));
             }
+            // `<id>.js` beside or instead of `<id>.json` is the asset's source and wins.
             let path = self.assets.join(format!("{id}.json"));
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| error(format!("cannot read {}: {e}", path.display())))?;
-            let graph = Graph::from_json(&text).map_err(|e| error(format!("{}: {e}", path.display())))?;
+            let graph = read_graph_file(&path).map_err(|e| error(e.to_string()))?;
             if graph.meta.id != id {
                 return Err(error(format!("{} declares the id `{}`", path.display(), graph.meta.id)));
             }
@@ -189,7 +226,7 @@ mod fs {
                     let path = entry.path();
                     if path.is_dir() {
                         walk(&path, &format!("{prefix}{name}/"), out);
-                    } else if let Some(stem) = name.strip_suffix(".json") {
+                    } else if let Some(stem) = name.strip_suffix(".json").or_else(|| name.strip_suffix(".js")) {
                         out.push(format!("{prefix}{stem}"));
                     }
                 }
@@ -197,6 +234,7 @@ mod fs {
             let mut ids = Vec::new();
             walk(&self.assets, "", &mut ids);
             ids.sort();
+            ids.dedup();
             ids
         }
 
@@ -252,7 +290,7 @@ mod fs {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use fs::FsResolver;
+pub use fs::{FsResolver, ScriptLoader, read_graph_file, set_script_loader};
 
 #[cfg(test)]
 mod data_tests {

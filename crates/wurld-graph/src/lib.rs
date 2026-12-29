@@ -16,9 +16,9 @@ mod param;
 mod value;
 mod wrangle;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use asset::FsResolver;
 pub use asset::{AssetResolver, MemoryResolver, stamp_of};
+#[cfg(not(target_arch = "wasm32"))]
+pub use asset::{FsResolver, ScriptLoader, read_graph_file, set_script_loader};
 pub use error::GraphError;
 pub use eval::{CookContext, CookStats, Cooked, Evaluator, NodeStat, set_clock};
 pub use expr::{Expr, ExprError, ExprValue, Program};

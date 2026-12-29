@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use wurld_anim::Story;
+use wurld_cli::script::{Built, build, find_scripts, open_file};
 use wurld_cli::shoot::{StillOptions, parse_size};
 use wurld_cli::{library_for, open, parse_overrides};
 use wurld_graph::{AssetResolver, CookContext, Cooked, FsResolver, Graph, Value};
@@ -42,8 +43,30 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Check graph files without cooking: types, wires, parameters, assets.
+    /// Check graph files (.json or .js) without cooking: types, wires, parameters, assets.
     Check { files: Vec<PathBuf> },
+    /// Write a graph file as the script that makes it.
+    ToJs {
+        file: PathBuf,
+        /// Where to write. By default the script is printed.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Compile scripts (.js) to the graph files beside them (.json). With no paths: every script in the library.
+    Build {
+        paths: Vec<PathBuf>,
+        /// Write nothing; fail if a compiled file is out of date.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Print the hash of the graph a file holds or a script makes: the same natively and in the browser.
+    Hash { files: Vec<PathBuf> },
+    /// Regenerate the script library from the node registry: wurld.js, wurld.d.ts and nodes.rs.
+    ScriptApi {
+        /// The wurld-script crate folder.
+        #[arg(long, default_value = "crates/wurld-script")]
+        out: PathBuf,
+    },
     /// List node types, optionally those whose name or category contains a word.
     Nodes {
         filter: Option<String>,
@@ -283,6 +306,7 @@ impl CookOptions {
 }
 
 fn main() -> ExitCode {
+    wurld_script::install();
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
@@ -303,13 +327,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             node,
             json,
         } => {
-            let (graph, mut evaluator) = open(file, &library(file))?;
+            let opened = open_file(file)?;
+            let (graph, mut evaluator) = (opened.graph.clone(), wurld_cli::evaluator(&library(file)));
             let context = options.context()?;
             let cooked = match node {
                 Some(node) => evaluator.cook_node(&graph, node, &context),
                 None => evaluator.cook(&graph, &context),
             }
-            .map_err(|e| format!("{}: {e}", file.display()))?;
+            .map_err(|e| match &opened.script {
+                Some(_) => opened.explain(&e),
+                None => format!("{}: {e}", file.display()),
+            })?;
             if *json {
                 let stats = serde_json::to_string_pretty(&cooked.stats).map_err(|e| e.to_string())?;
                 println!("{stats}");
@@ -323,13 +351,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             let mut failed = false;
             for file in files {
-                let result = open(file, &library(file)).and_then(|(graph, evaluator)| {
-                    evaluator
-                        .check(&graph, &CookContext::default())
-                        .map_err(|e| e.to_string())
+                let result = open_file(file).and_then(|opened| {
+                    wurld_cli::evaluator(&library(file))
+                        .check(&opened.graph, &CookContext::default())
+                        .map_err(|e| opened.explain(&e))
                 });
                 match result {
                     Ok(jobs) => println!("ok     {} ({jobs} node results)", file.display()),
+                    // A script's errors already say where they are: `place.js:14:19: ...`.
+                    Err(error) if error.starts_with(&file.display().to_string()) => {
+                        failed = true;
+                        println!("FAILED {error}");
+                    }
                     Err(error) => {
                         failed = true;
                         println!("FAILED {}: {error}", file.display());
@@ -339,6 +372,68 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if failed {
                 return Ok(ExitCode::FAILURE);
             }
+        }
+        Command::ToJs { file, output } => {
+            let opened = open_file(file)?;
+            let script = wurld_script::to_js(&opened.graph, &wurld_nodes::registry());
+            match output {
+                Some(output) => {
+                    std::fs::write(output, script).map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+                    println!("wrote {}", output.display());
+                }
+                None => print!("{script}"),
+            }
+        }
+        Command::Build { paths, check } => {
+            let paths = if paths.is_empty() {
+                vec![library(Path::new("./x"))]
+            } else {
+                paths.clone()
+            };
+            let mut failed = false;
+            for (script, built) in build(&find_scripts(&paths), *check) {
+                let json = script.with_extension("json");
+                match built {
+                    Built::Current => println!("ok     {}", json.display()),
+                    Built::Written if *check => {
+                        failed = true;
+                        println!("STALE  {}: run `wurld build {}`", json.display(), script.display());
+                    }
+                    Built::Written => println!("wrote  {}", json.display()),
+                    Built::Module => println!("module {}", script.display()),
+                    Built::Failed(error) => {
+                        failed = true;
+                        println!("FAILED {error}");
+                    }
+                }
+            }
+            if failed {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Hash { files } => {
+            for file in files {
+                println!(
+                    "{}  {}",
+                    wurld_script::graph_hash(&open_file(file)?.graph),
+                    file.display()
+                );
+            }
+        }
+        Command::ScriptApi { out } => {
+            if !out.join("js/runtime.js").is_file() {
+                return Err(format!("{} is not the wurld-script crate; pass --out", out.display()));
+            }
+            for (file, text) in wurld_script::api::files(&wurld_nodes::registry()) {
+                let path = out.join(file);
+                if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
+                    println!("ok     {}", path.display());
+                } else {
+                    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                    println!("wrote  {}", path.display());
+                }
+            }
+            println!("the `wurld` binary carries wurld.js: build it again to run scripts against a changed runtime");
         }
         Command::Nodes { filter, json } => {
             let registry = wurld_nodes::registry();
@@ -624,12 +719,19 @@ fn new(library: &Path, kind: &str, id: &str) -> Result<(), String> {
     if path.exists() {
         return Err(format!("{} already exists", path.display()));
     }
-    Graph::from_json(&text).map_err(|e| format!("the built-in template is broken: {e}"))?;
+    // The script is the source; the graph file beside it is its compiled form.
+    let script = path.with_extension("js");
+    if script.exists() {
+        return Err(format!("{} already exists", script.display()));
+    }
+    let graph = Graph::from_json(&text).map_err(|e| format!("the built-in template is broken: {e}"))?;
     let folder = path.parent().expect("the path has a folder");
     std::fs::create_dir_all(folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
-    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    println!("wrote {}", path.display());
-    println!("next: wurld cook {}", path.display());
+    std::fs::write(&script, wurld_script::to_js(&graph, &wurld_nodes::registry()))
+        .map_err(|e| format!("cannot write {}: {e}", script.display()))?;
+    std::fs::write(&path, graph.to_json()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("wrote {} and its compiled {}", script.display(), path.display());
+    println!("next: edit the script, then wurld cook {}", script.display());
     Ok(())
 }
 
