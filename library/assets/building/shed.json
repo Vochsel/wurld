@@ -1,0 +1,27 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/shed",
+    "name": "Machinery shed",
+    "category": "building",
+    "tags": ["shed", "garage", "farm", "steel", "corrugated", "greenkeeper", "workshop"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A steel-clad machinery shed with roller doors across the front under a low skillion roof: the greenkeeper's or farm shed.",
+    "preview": {"camera": {"name": "preview", "position": [10.0, 7.09, 17.32], "target": [0.0, 2.1, 0.0], "fov": 35}},
+    "bounds": {"min": [-4.7, 0.0, -3.7], "max": [4.7, 4.21, 3.7]}
+  },
+  "params": [
+    {"name": "width", "type": "float", "default": 9, "min": 3, "max": 40, "doc": "Width of the front in metres; one door per 3 m."},
+    {"name": "depth", "type": "float", "default": 7, "min": 3, "max": 30, "doc": "Depth in metres."},
+    {"name": "height", "type": "float", "default": 3.2, "min": 2.4, "max": 8, "doc": "Height of the walls in metres."},
+    {"name": "wall_color", "type": "color", "default": [0.2122, 0.2747, 0.2384], "doc": "Colour of the cladding."},
+    {"name": "door_color", "type": "color", "default": [0.6939, 0.6795, 0.624], "doc": "Colour of the doors."}
+  ],
+  "nodes": {
+    "out": {"type": "building", "params": {"materials": "building/shed", "width": "=ch(\"../width\")", "depth": "=ch(\"../depth\")", "floors": 1, "ground_height": "=ch(\"../height\")", "bay_width": 3.0, "ground": "garage", "sides": "blank", "bands": false, "cornice": 0, "awning": false, "finish": "metal", "color": "=ch(\"../wall_color\")", "trim_color": [0.5841, 0.6038, 0.5776], "door_color": "=ch(\"../door_color\")", "roof": "skillion", "pitch": 8, "overhang": 0.2, "roof_finish": "corrugated", "roof_color": [0.3231, 0.3663, 0.3813]}}
+  },
+  "output": "out"
+}

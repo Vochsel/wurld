@@ -1,0 +1,25 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/reed",
+    "name": "Reeds",
+    "category": "plant",
+    "tags": ["reed", "bulrush", "wetland", "water edge", "cattail"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A stand of bulrushes: tall round stems, strap leaves and brown cattail heads, for pond and creek edges.",
+    "preview": {"camera": {"name": "preview", "position": [3.17, 2.41, 4.7], "target": [0.0, 1.02, 0.16], "fov": 35}},
+    "bounds": {"min": [-1.01, -0.0, -0.84], "max": [1.01, 2.05, 1.17]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 2, "min": 0.5, "max": 4, "doc": "Height of the tallest stems in metres."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
+    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+  ],
+  "nodes": {
+    "out": {"type": "reed", "params": {"height": "=ch(\"../height\")", "stems": 14, "spread": "=ch(\"../height\") * 0.16", "head": "cattail", "lean": 0.18, "color": [0.0704, 0.1441, 0.0284], "color2": [0.3663, 0.3278, 0.0908], "head_color": [0.0685, 0.0252, 0.008], "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/reed"}}
+  },
+  "output": "out"
+}

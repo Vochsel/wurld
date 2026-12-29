@@ -1,0 +1,25 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/fern",
+    "name": "Fern",
+    "category": "plant",
+    "tags": ["fern", "ground cover", "rainforest", "understorey"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A ground fern: a shuttlecock of arching fronds that taper to the tip.",
+    "preview": {"camera": {"name": "preview", "position": [2.34, 1.37, 3.25], "target": [0.03, 0.37, -0.05], "fov": 35}},
+    "bounds": {"min": [-0.79, 0.01, -0.96], "max": [0.85, 0.73, 0.86]}
+  },
+  "params": [
+    {"name": "size", "type": "float", "default": 1, "min": 0.3, "max": 3, "doc": "Length of a frond in metres."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
+    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+  ],
+  "nodes": {
+    "out": {"type": "palm", "params": {"height": 0, "fronds": 16, "frond_length": "=ch(\"../size\")", "leaflets": 22, "leaflet_length": 0.26, "leaflet_width": "=ch(\"../size\") * 0.035", "droop": 0.55, "taper": 1, "leaf_color": [0.0356, 0.1329, 0.0232], "leaf_color2": [0.159, 0.3231, 0.0452], "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/fern"}}
+  },
+  "output": "out"
+}

@@ -1,0 +1,43 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/chair",
+    "name": "Timber chair",
+    "category": "furniture",
+    "tags": ["chair", "seat", "dining", "timber", "cafe", "indoor"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A plain timber dining chair: turned front legs, raked back posts, three back slats and stretchers. The seat is 46 cm high and the chair faces +Z.",
+    "preview": {"camera": {"name": "preview", "position": [0.98, 0.94, 1.39], "target": [0.0, 0.45, -0.01], "fov": 35}},
+    "bounds": {"min": [-0.22, -0.0, -0.24], "max": [0.22, 0.9, 0.21]}
+  },
+  "params": [
+    {"name": "color", "type": "color", "default": [0.2542, 0.1022, 0.0369], "doc": "Colour of the timber."}
+  ],
+  "nodes": {
+    "leg0": {"type": "cylinder", "params": {"radius": 0.019, "to": [-0.19, 0.445, 0.18], "sides": 10, "from": [-0.1862, 0, 0.195], "radius_top": 0.022}},
+    "leg1": {"type": "cylinder", "params": {"radius": 0.019, "to": [0.19, 0.445, 0.18], "sides": 10, "from": [0.1862, 0, 0.195], "radius_top": 0.022}},
+    "out": {"type": "normals", "inputs": {"in": "wood"}, "params": {"crease": 40}},
+    "rail_f": {"type": "box", "params": {"size": [0.36, 0.04, 0.02], "centre": [0, 0.42000000000000004, 0.18]}},
+    "rail_l": {"type": "box", "params": {"size": [0.02, 0.04, 0.33], "centre": [-0.19, 0.42000000000000004, 0.01]}},
+    "rail_r": {"type": "box", "params": {"size": [0.02, 0.04, 0.33], "centre": [0.19, 0.42000000000000004, 0.01]}},
+    "rear0": {"type": "box", "params": {"size": [0.036, 0.9, 0.036], "centre": [0, 0.45, 0]}},
+    "rear1": {"type": "box", "params": {"size": [0.036, 0.9, 0.036], "centre": [0, 0.45, 0]}},
+    "rear_at0": {"type": "transform", "inputs": {"in": "rearb0"}, "params": {"translate": [-0.19, 0, -0.14], "rotate": [0, 180, 0]}},
+    "rear_at1": {"type": "transform", "inputs": {"in": "rearb1"}, "params": {"translate": [0.19, 0, -0.14], "rotate": [0, 180, 0]}},
+    "rearb0": {"type": "bend", "inputs": {"in": "rear0"}, "params": {"axis": "y", "angle": 9, "towards": "z"}},
+    "rearb1": {"type": "bend", "inputs": {"in": "rear1"}, "params": {"axis": "y", "angle": 9, "towards": "z"}},
+    "seat": {"type": "superquadric", "params": {"size": [0.44, 0.035, 0.42], "centre": [0, 0.46, 0.0], "roundness_side": 0.15, "roundness_top": 0.3, "columns": 24, "rows": 6}},
+    "slat0": {"type": "box", "params": {"size": [0.37, 0.06, 0.016], "centre": [0, 0.62, -0.2084]}},
+    "slat1": {"type": "box", "params": {"size": [0.37, 0.06, 0.016], "centre": [0, 0.74, -0.2222]}},
+    "slat2": {"type": "box", "params": {"size": [0.37, 0.06, 0.016], "centre": [0, 0.86, -0.236]}},
+    "str_l": {"type": "box", "params": {"size": [0.018, 0.022, 0.34], "centre": [-0.19, 0.2, 0.02]}},
+    "str_m": {"type": "box", "params": {"size": [0.38, 0.022, 0.018], "centre": [0, 0.2, 0.03]}},
+    "str_r": {"type": "box", "params": {"size": [0.018, 0.022, 0.34], "centre": [0.19, 0.2, 0.02]}},
+    "wood": {"type": "surface", "inputs": {"in": "wood_parts"}, "params": {"name": "furniture/chair/wood-*", "base_color": "=ch(\"../color\")", "roughness": 0.7, "pattern": "grain", "pattern_scale": 0.02, "pattern_roughness": 0.85, "pattern_color": "=ch(\"../color\") * 0.55"}},
+    "wood_parts": {"type": "merge", "inputs": {"in": ["seat", "leg0", "leg1", "rear_at0", "rear_at1", "slat0", "slat1", "slat2", "rail_f", "rail_l", "rail_r", "str_l", "str_r", "str_m"]}}
+  },
+  "output": "out"
+}

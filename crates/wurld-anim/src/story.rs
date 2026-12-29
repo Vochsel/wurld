@@ -2,11 +2,12 @@
 //! place, a camera move, the time of day and weather, captions and parameter
 //! overrides. See `docs/ARCHITECTURE.md`, "Stories", for a full example.
 
+use crate::framing::{Framing, ShotSize, frame, over_shoulder, subject_bounds};
 use crate::rail::sample_route;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use wurld_core::math::{cos, sin};
-use wurld_core::{Camera, Route, RouteKey, Scene, Vec3};
+use wurld_core::{Aabb, Camera, Route, RouteKey, Scene, Vec3};
 use wurld_graph::{CookContext, FORMAT_VERSION, ParamSpec};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -80,6 +81,65 @@ pub struct Shot {
     /// How this shot begins.
     #[serde(default)]
     pub transition: Transition,
+    /// Adds the small drift and shake of a camera held in the hand to
+    /// whatever move the shot makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handheld: Option<Handheld>,
+}
+
+/// The unsteadiness of a hand-held camera.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handheld {
+    /// How far the camera wanders, in metres. 0.03 is a steady operator; 0.15 is running.
+    #[serde(default = "default_shake")]
+    pub amount: f32,
+    /// How quickly it wanders, in wobbles per second.
+    #[serde(default = "default_shake_frequency")]
+    pub frequency: f32,
+    #[serde(default)]
+    pub seed: u32,
+}
+
+fn default_shake() -> f32 {
+    0.03
+}
+
+fn default_shake_frequency() -> f32 {
+    1.2
+}
+
+impl Handheld {
+    /// Moves a camera as the hand would at `time` seconds. The aim wanders
+    /// more than the position, as a held camera pivots about the grip.
+    pub fn apply(&self, camera: &mut Camera, time: f32) {
+        let distance = camera.position.distance(camera.target).max(0.1);
+        camera.position += crate::keys::wobble(time, self.frequency, self.seed) * self.amount;
+        let aim = crate::keys::wobble(time + 31.7, self.frequency * 1.3, self.seed ^ 0x5bd1_e995);
+        camera.target += aim * self.amount * (0.6 + distance * 0.25);
+    }
+}
+
+/// What a framed shot looks at.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Subject {
+    /// The points, primitives and instances of the scene that are in this
+    /// group. The node `subject` makes one. An empty name is the whole scene.
+    Group(String),
+    /// A box given in the story itself.
+    Bounds { min: Vec3, max: Vec3 },
+}
+
+impl Subject {
+    /// The box around the subject in a cooked scene.
+    pub fn bounds(&self, scene: &Scene) -> Result<Aabb, String> {
+        match self {
+            Subject::Bounds { min, max } => Ok(Aabb::new(*min, *max)),
+            Subject::Group(name) => subject_bounds(scene, name)
+                .ok_or_else(|| format!("the scene has nothing in the group `{name}` to frame")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,10 +210,62 @@ pub enum CameraMove {
     },
     /// A route written in the shot itself. Key times are seconds into the shot.
     Keys { keys: Vec<RouteKey> },
+    /// Frame a subject by the name of the shot size: the camera is placed
+    /// from the subject's bounds as they are at each frame, so it follows a
+    /// subject that moves. Give `to_size` or `to_bearing` to push in or
+    /// arc round over the shot, and `over` for an over-the-shoulder shot.
+    Frame {
+        subject: Subject,
+        #[serde(default)]
+        size: ShotSize,
+        /// The size at the end of the shot, for a push in or a pull back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_size: Option<ShotSize>,
+        /// Compass bearing from the subject to the camera, in degrees.
+        #[serde(default = "default_bearing")]
+        bearing: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_bearing: Option<f32>,
+        /// Degrees the camera looks down from (or, negative, up from).
+        #[serde(default = "default_elevation")]
+        elevation: f32,
+        /// Rule of thirds: -1 puts the subject on the left third line, 1 on the right.
+        #[serde(default)]
+        thirds: f32,
+        /// 1 puts the subject on the upper third line, -1 on the lower.
+        #[serde(default)]
+        thirds_vertical: f32,
+        /// Shoot over the shoulder of this second subject, towards the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<Subject>,
+        /// Which shoulder for `over`: 1 is the right, -1 the left.
+        #[serde(default = "one_f32")]
+        side: f32,
+        #[serde(default = "default_frame_fov")]
+        fov: f32,
+        #[serde(default)]
+        ease: Ease,
+    },
 }
 
 fn default_fov() -> f32 {
     45.0
+}
+
+fn default_frame_fov() -> f32 {
+    35.0
+}
+
+fn default_bearing() -> f32 {
+    180.0
+}
+
+fn default_elevation() -> f32 {
+    5.0
+}
+
+fn one_f32() -> f32 {
+    1.0
 }
 
 /// Where a moment of the film falls.
@@ -267,8 +379,24 @@ impl Shot {
         }
     }
 
-    /// The camera at `local` seconds into the shot, in the place's cooked scene.
+    /// The camera at `local` seconds into the shot, in the place's cooked
+    /// scene, for a 16:9 picture.
     pub fn camera(&self, scene: &Scene, local: f64) -> Result<Camera, String> {
+        self.camera_for(scene, local, 16.0 / 9.0)
+    }
+
+    /// Like [`Shot::camera`], for a picture `aspect` times as wide as it is
+    /// high. Only framed shots depend on it.
+    pub fn camera_for(&self, scene: &Scene, local: f64, aspect: f32) -> Result<Camera, String> {
+        let mut camera = self.camera_move(scene, local, aspect)?;
+        if let Some(handheld) = &self.handheld {
+            // The hand moves in film time, also when the place is frozen.
+            handheld.apply(&mut camera, local as f32);
+        }
+        Ok(camera)
+    }
+
+    fn camera_move(&self, scene: &Scene, local: f64, aspect: f32) -> Result<Camera, String> {
         let progress = (local / self.duration).clamp(0.0, 1.0);
         match &self.camera {
             CameraMove::View { view } => scene.camera(view).cloned().ok_or_else(|| {
@@ -320,6 +448,52 @@ impl Shot {
                     looped: false,
                 };
                 sample_route(&route, local as f32).ok_or_else(|| format!("shot `{}`: the camera has no keys", self.id))
+            }
+            CameraMove::Frame {
+                subject,
+                size,
+                to_size,
+                bearing,
+                to_bearing,
+                elevation,
+                thirds,
+                thirds_vertical,
+                over,
+                side,
+                fov,
+                ease,
+            } => {
+                let error = |e: String| format!("shot `{}`: {e}", self.id);
+                let bounds = subject.bounds(scene).map_err(error)?;
+                let t = ease.apply(progress) as f32;
+                let mut camera = if let Some(over) = over {
+                    over_shoulder(&bounds, &over.bounds(scene).map_err(error)?, *side, *fov)
+                } else {
+                    let framing = |size: ShotSize| Framing {
+                        size,
+                        bearing: bearing + (to_bearing.unwrap_or(*bearing) - bearing) * t,
+                        elevation: *elevation,
+                        thirds: *thirds,
+                        thirds_vertical: *thirds_vertical,
+                        fov: *fov,
+                        aspect,
+                    };
+                    let from = frame(&bounds, &framing(*size));
+                    match to_size {
+                        Some(to) if to != size => {
+                            let to = frame(&bounds, &framing(*to));
+                            Camera {
+                                position: from.position.lerp(to.position, t),
+                                target: from.target.lerp(to.target, t),
+                                focus: from.focus + (to.focus - from.focus) * t,
+                                ..from
+                            }
+                        }
+                        _ => from,
+                    }
+                };
+                camera.name = self.id.clone();
+                Ok(camera)
             }
         }
     }
@@ -408,6 +582,55 @@ mod tests {
         assert_eq!(shots[1].camera(&scene, 0.0).unwrap().name, "main");
         let rise = shots[2].camera(&scene, 5.0).unwrap();
         assert_eq!((rise.position.y, rise.fov), (30.0, 30.0));
+    }
+
+    #[test]
+    fn framed_shots_follow_their_subject() {
+        let text = r#"{ "wurld": 1, "id": "s", "beats": [{ "id": "b", "shots": [
+          { "id": "push", "place": "p", "duration": 4,
+            "camera": { "move": "frame", "subject": "hero", "size": "wide", "to_size": "close_up",
+                        "bearing": 90, "thirds": -1, "ease": "linear" } },
+          { "id": "box", "place": "p", "duration": 2, "handheld": { "amount": 0.05 },
+            "camera": { "move": "frame", "subject": { "min": [0, 0, 0], "max": [1, 2, 1] }, "size": "medium" } },
+          { "id": "ots", "place": "p", "duration": 2,
+            "camera": { "move": "frame", "subject": "hero", "over": { "min": [3, 0, 8], "max": [3.5, 1.8, 8.4] } } }
+        ] }] }"#;
+        let story = Story::from_json(text).unwrap();
+        assert_eq!(Story::from_json(&story.to_json()).unwrap(), story);
+        let shots: Vec<&Shot> = story.shots().collect();
+        let mut hero = wurld_core::Geometry::from_points(vec![Vec3::new(2.7, 0.0, 3.8), Vec3::new(3.3, 1.8, 4.2)]);
+        crate::framing::mark_subject(&mut hero, "hero");
+        let scene = Scene::new(std::sync::Arc::new(hero)).unwrap();
+        let (start, end) = (
+            shots[0].camera(&scene, 0.0).unwrap(),
+            shots[0].camera(&scene, 4.0).unwrap(),
+        );
+        let distance = |c: &Camera| c.position.distance(Vec3::new(3.0, 1.0, 4.0));
+        assert!(
+            start.position.x > 6.0,
+            "bearing 90 is east of the subject: {}",
+            start.position
+        );
+        assert!(distance(&end) < distance(&start) * 0.35, "the shot pushes in");
+        assert!(distance(&shots[0].camera(&scene, 2.0).unwrap()) < distance(&start));
+        assert_eq!(end.name, "push");
+        // The camera follows the subject wherever the scene has put it.
+        let mut moved = wurld_core::Geometry::from_points(vec![Vec3::new(52.7, 0.0, 3.8), Vec3::new(53.3, 1.8, 4.2)]);
+        crate::framing::mark_subject(&mut moved, "hero");
+        let elsewhere = Scene::new(std::sync::Arc::new(moved)).unwrap();
+        let shifted = shots[0].camera(&elsewhere, 0.0).unwrap();
+        assert!((shifted.position - start.position - Vec3::X * 50.0).length() < 1e-3);
+        // A hand-held shot wanders, smoothly and repeatably.
+        let held = |local: f64| shots[1].camera(&scene, local).unwrap().position;
+        assert!(held(0.5) != held(1.0) && held(0.5).distance(held(0.52)) < 0.01);
+        assert_eq!(held(0.5), held(0.5));
+        let over = shots[2].camera(&scene, 1.0).unwrap();
+        assert!(over.position.z > 8.4, "behind the listener: {}", over.position);
+        let missing = Story::from_json(&text.replace("\"hero\", \"size\"", "\"nobody\", \"size\"")).unwrap();
+        assert_eq!(
+            missing.shots().next().unwrap().camera(&scene, 0.0).unwrap_err(),
+            "shot `push`: the scene has nothing in the group `nobody` to frame"
+        );
     }
 
     #[test]

@@ -1,0 +1,36 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "rock/outcrop",
+    "name": "Rock outcrop",
+    "category": "rock",
+    "tags": ["rock", "outcrop", "stone", "boulders", "natural", "landscape"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: superquadric blocks joined by the `boolean` node's smooth union.",
+    "description": "A knuckle of bedrock breaking the ground: three blocks melted into one mass by a smooth voxel union and roughened by ridged noise.",
+    "preview": {"camera": {"name": "preview", "position": [3.4, 2.28, 4.64], "target": [0.18, 0.46, 0.04], "fov": 35}},
+    "bounds": {"min": [-1.07, -0.38, -0.98], "max": [1.43, 1.29, 1.06]}
+  },
+  "params": [
+    {"name": "size", "type": "float", "default": 2.5, "min": 0.5, "max": 12, "doc": "Width in metres."},
+    {"name": "color", "type": "color", "default": [0.1981, 0.1779, 0.147], "doc": "Colour of the stone."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."}
+  ],
+  "nodes": {
+    "join_b": {"type": "boolean", "inputs": {"a": "lump_a", "b": "lump_b"}, "params": {"voxel": 0.045, "smooth": 0.08}},
+    "join_c": {"type": "boolean", "inputs": {"a": "join_b", "b": "lump_c"}, "params": {"voxel": 0.045, "smooth": 0.08}},
+    "lump_a": {"type": "transform", "inputs": {"in": "lump_a0"}, "params": {"translate": [0, 0.22, 0], "rotate": ["=0 + rand(ch(\"../seed\") + 97) * 30", "=0 + rand(ch(\"../seed\") + 104) * 90", 8]}},
+    "lump_a0": {"type": "superquadric", "params": {"size": [1.0, 0.7, 0.8], "roundness_side": 0.55, "roundness_top": 0.5, "columns": 20, "rows": 10}},
+    "lump_b": {"type": "transform", "inputs": {"in": "lump_b0"}, "params": {"translate": [0.5, 0.15, 0.25], "rotate": ["=10 + rand(ch(\"../seed\") + 98) * 30", "=40 + rand(ch(\"../seed\") + 105) * 90", -12]}},
+    "lump_b0": {"type": "superquadric", "params": {"size": [0.7, 0.55, 0.6], "roundness_side": 0.55, "roundness_top": 0.5, "columns": 20, "rows": 10}},
+    "lump_c": {"type": "transform", "inputs": {"in": "lump_c0"}, "params": {"translate": [-0.3, 0.3, -0.25], "rotate": ["=-8 + rand(ch(\"../seed\") + 99) * 30", "=70 + rand(ch(\"../seed\") + 106) * 90", 14]}},
+    "lump_c0": {"type": "superquadric", "params": {"size": [0.6, 0.9, 0.5], "roundness_side": 0.55, "roundness_top": 0.5, "columns": 20, "rows": 10}},
+    "out": {"type": "surface", "inputs": {"in": "shade"}, "params": {"name": "rock/outcrop/stone-*", "base_color": "=ch(\"../color\")", "roughness": 0.9, "pattern": "noise", "pattern_scale": "=ch(\"../size\") * 0.12", "pattern_color": "=ch(\"../color\") * 0.45", "pattern_seed": "=ch(\"../seed\")"}},
+    "rough": {"type": "noise_displace", "inputs": {"in": "join_c"}, "params": {"amplitude": 0.07, "frequency": 2.2, "octaves": 4, "ridged": true, "seed": "=ch(\"../seed\")"}},
+    "shade": {"type": "normals", "inputs": {"in": "sized"}, "params": {"crease": 70}},
+    "sized": {"type": "transform", "inputs": {"in": "rough"}, "params": {"uniform_scale": "=ch(\"../size\") / 1.55"}}
+  },
+  "output": "out"
+}

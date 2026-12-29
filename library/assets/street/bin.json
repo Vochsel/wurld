@@ -1,0 +1,39 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "street/bin",
+    "name": "Litter bin",
+    "category": "street",
+    "tags": ["bin", "rubbish", "litter", "street furniture", "park"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A round slatted litter bin with a domed rain hood on three posts.",
+    "preview": {"camera": {"name": "preview", "position": [1.08, 1.08, 1.86], "target": [0.0, 0.55, 0.0], "fov": 35}},
+    "bounds": {"min": [-0.29, 0.0, -0.29], "max": [0.29, 1.09, 0.29]}
+  },
+  "params": [
+    {"name": "color", "type": "color", "default": [0.0252, 0.0685, 0.0423], "doc": "Colour of the slats."}
+  ],
+  "nodes": {
+    "all": {"type": "merge", "inputs": {"in": ["drum", "metal", "liner"]}},
+    "drum": {"type": "surface", "inputs": {"in": "drum0"}, "params": {"name": "street/bin/slat-*", "base_color": "=ch(\"../color\")", "roughness": 0.5, "pattern": "boards", "pattern_scale": 0.07, "pattern_direction": [1, 0, 0], "pattern_color": [0.0037, 0.0037, 0.0037]}},
+    "drum0": {"type": "tube", "params": {"radius": 0.27, "inner_radius": 0.255, "to": [0, 0.86, 0], "sides": 28, "from": [0, 0.08, 0]}},
+    "foot0": {"type": "torus", "params": {"radius": 0.262, "section": 0.018, "centre": [0, 0.09, 0], "segments": 28, "sides": 8}},
+    "leg0": {"type": "cylinder", "params": {"radius": 0.02, "to": [0.2, 0.09, 0.0], "sides": 6, "from": [0.2, 0, 0.0]}},
+    "leg1": {"type": "cylinder", "params": {"radius": 0.02, "to": [-0.1, 0.09, 0.17320000000000002], "sides": 6, "from": [-0.1, 0, 0.17320000000000002]}},
+    "leg2": {"type": "cylinder", "params": {"radius": 0.02, "to": [-0.1, 0.09, -0.17320000000000002], "sides": 6, "from": [-0.1, 0, -0.17320000000000002]}},
+    "lid0": {"type": "lathe", "params": {"points": "0.27,0.95 0.29,0.96 0.26,1.03 0.12,1.08 0,1.09", "sides": 28}},
+    "liner": {"type": "surface", "inputs": {"in": "liner0"}, "params": {"name": "street/bin/liner-*", "base_color": [0.0015, 0.0015, 0.0015], "roughness": 0.9}},
+    "liner0": {"type": "disc", "params": {"radius": 0.255, "centre": [0, 0.7, 0]}},
+    "metal": {"type": "surface", "inputs": {"in": "metal_parts"}, "params": {"name": "street/bin/metal-*", "base_color": [0.0116, 0.0137, 0.0152], "roughness": 0.4}},
+    "metal_parts": {"type": "merge", "inputs": {"in": ["rim0", "foot0", "lid0", "post0", "post1", "post2", "leg0", "leg1", "leg2"]}},
+    "out": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 40}},
+    "post0": {"type": "cylinder", "params": {"radius": 0.014, "to": [0.25, 0.96, 0.0], "sides": 6, "from": [0.25, 0.86, 0.0]}},
+    "post1": {"type": "cylinder", "params": {"radius": 0.014, "to": [-0.125, 0.96, 0.2165], "sides": 6, "from": [-0.125, 0.86, 0.2165]}},
+    "post2": {"type": "cylinder", "params": {"radius": 0.014, "to": [-0.125, 0.96, -0.2165], "sides": 6, "from": [-0.125, 0.86, -0.2165]}},
+    "rim0": {"type": "torus", "params": {"radius": 0.27, "section": 0.022, "centre": [0, 0.86, 0], "segments": 28, "sides": 8}}
+  },
+  "output": "out"
+}

@@ -7,8 +7,16 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-# Render tiles in parallel with rayon (to be added with the renderer). Leave off for wasm.
-parallel = []
+# Render rows in parallel with rayon. Leave off for wasm. Results are the same either way.
+parallel = ["dep:rayon"]
 
 [dependencies]
 wurld-core.workspace = true
+glam.workspace = true
+serde.workspace = true
+rayon = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+wurld-io.workspace = true
+rayon.workspace = true

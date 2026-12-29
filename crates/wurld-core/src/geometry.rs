@@ -158,6 +158,30 @@ pub struct FlatScene {
     pub instances: Vec<FlatInstance>,
 }
 
+/// What [`Geometry::flatten`] would produce, counted without building it:
+/// the distinct meshes and how many times each is placed. A forest of a
+/// million trees with ten thousand leaves each is counted in the time it
+/// takes to read one tree.
+#[derive(Clone, Debug, Default)]
+pub struct Census {
+    /// Each distinct mesh with its number of placements.
+    pub meshes: Vec<(Arc<Geometry>, u64)>,
+}
+
+impl Census {
+    /// Placements of all meshes: the length `flatten().instances` would have.
+    pub fn placements(&self) -> u64 {
+        self.meshes.iter().fold(0, |sum, (_, n)| sum.saturating_add(*n))
+    }
+
+    /// Primitives after instancing.
+    pub fn prims(&self) -> u64 {
+        self.meshes.iter().fold(0, |sum, (mesh, n)| {
+            sum.saturating_add(n.saturating_mul(mesh.num_prims() as u64))
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GeoStats {
     pub points: usize,
@@ -537,6 +561,57 @@ impl Geometry {
         out
     }
 
+    /// Counts what [`Geometry::flatten`] would produce without building it.
+    /// Shared prototypes are visited once, so the cost does not grow with the
+    /// number of placements.
+    pub fn census(self: &Arc<Self>) -> Census {
+        type Counts = Arc<Vec<(usize, u64)>>;
+        fn visit(
+            geo: &Arc<Geometry>,
+            meshes: &mut Vec<Arc<Geometry>>,
+            index: &mut HashMap<*const Geometry, usize>,
+            memo: &mut HashMap<*const Geometry, Counts>,
+        ) -> Counts {
+            let key = Arc::as_ptr(geo);
+            if let Some(known) = memo.get(&key) {
+                return known.clone();
+            }
+            let mut counts: BTreeMap<usize, u64> = BTreeMap::new();
+            if geo.num_points() > 0 {
+                let mesh = *index.entry(key).or_insert_with(|| {
+                    meshes.push(geo.clone());
+                    meshes.len() - 1
+                });
+                counts.insert(mesh, 1);
+            }
+            let mut uses = vec![0u64; geo.instances.prototypes.len()];
+            for id in geo.instances.prototype_ids.iter() {
+                uses[*id as usize] += 1;
+            }
+            for (prototype, uses) in geo.instances.prototypes.iter().zip(uses) {
+                if uses == 0 {
+                    continue;
+                }
+                for (mesh, n) in visit(prototype, meshes, index, memo).iter() {
+                    let total = counts.entry(*mesh).or_default();
+                    *total = total.saturating_add(uses.saturating_mul(*n));
+                }
+            }
+            let counts: Counts = Arc::new(counts.into_iter().collect());
+            memo.insert(key, counts.clone());
+            counts
+        }
+        let mut meshes = Vec::new();
+        let counts = visit(self, &mut meshes, &mut HashMap::new(), &mut HashMap::new());
+        let mut placed = vec![0; meshes.len()];
+        for (mesh, n) in counts.iter() {
+            placed[*mesh] = *n;
+        }
+        Census {
+            meshes: meshes.into_iter().zip(placed).collect(),
+        }
+    }
+
     /// Bakes every instance into real points and primitives. Use for export
     /// and tests; renderers should use [`Geometry::flatten`].
     pub fn realize(self: &Arc<Self>) -> Result<Geometry, GeometryError> {
@@ -789,6 +864,33 @@ mod tests {
         real.validate().unwrap();
         assert_eq!(real.num_prims(), 2001);
         assert_eq!(real.bounds(), world.bounds());
+    }
+
+    #[test]
+    fn census_counts_what_flatten_builds() {
+        let leaf = Arc::new(quad(0.1));
+        let mut tree = quad(1.0);
+        let id = tree.instances.add_prototype(leaf.clone());
+        tree.instances.extend((0..50).map(|_| (id, Mat4::IDENTITY)));
+        let tree = Arc::new(tree);
+        let mut forest = Geometry::new();
+        let id = forest.instances.add_prototype(tree.clone());
+        forest.instances.extend((0..300).map(|_| (id, Mat4::IDENTITY)));
+        // A prototype that nothing places is not counted.
+        forest.instances.add_prototype(Arc::new(quad(7.0)));
+        let forest = Arc::new(forest);
+
+        let census = forest.census();
+        let flat = forest.flatten();
+        assert_eq!(census.meshes.len(), flat.meshes.len());
+        assert_eq!(census.placements(), flat.instances.len() as u64);
+        assert_eq!(census.prims(), 300 + 300 * 50);
+        for (mesh, placed) in &census.meshes {
+            let index = flat.meshes.iter().position(|m| Arc::ptr_eq(m, mesh)).unwrap();
+            let built = flat.instances.iter().filter(|i| i.mesh as usize == index).count();
+            assert_eq!(*placed, built as u64);
+        }
+        assert_eq!(Arc::new(Geometry::new()).census().placements(), 0);
     }
 
     #[test]

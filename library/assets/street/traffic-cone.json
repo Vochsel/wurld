@@ -1,0 +1,32 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "street/traffic-cone",
+    "name": "Traffic cone",
+    "category": "street",
+    "tags": ["cone", "traffic", "roadworks", "witches hat", "safety"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "An orange traffic cone with a white reflective band on a square base.",
+    "preview": {"camera": {"name": "preview", "position": [0.68, 0.69, 1.18], "target": [0.0, 0.35, 0.0], "fov": 35}},
+    "bounds": {"min": [-0.18, 0.0, -0.18], "max": [0.18, 0.7, 0.18]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 0.7, "min": 0.3, "max": 1.0, "doc": "Height in metres."},
+    {"name": "color", "type": "color", "default": [0.807, 0.0823, 0.0037], "doc": "Colour of the cone."}
+  ],
+  "nodes": {
+    "all": {"type": "merge", "inputs": {"in": ["cone", "band"]}},
+    "all1": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 40}},
+    "band": {"type": "surface", "inputs": {"in": "band0"}, "params": {"name": "street/traffic-cone/band-*", "base_color": [0.9047, 0.9047, 0.8714], "roughness": 0.3}},
+    "band0": {"type": "lathe", "params": {"points": "0.098,0.3 0.0995,0.3 0.0705,0.48 0.069,0.48", "sides": 20}},
+    "base0": {"type": "box", "params": {"size": [0.36, 0.03, 0.36], "centre": [0, 0.015, 0]}},
+    "cone": {"type": "surface", "inputs": {"in": "cone_parts"}, "params": {"name": "street/traffic-cone/cone-*", "base_color": "=ch(\"../color\")", "roughness": 0.5}},
+    "cone0": {"type": "lathe", "params": {"points": "0.045,0.03 0.14,0.03 0.03,0.7 0.0,0.7", "sides": 20}},
+    "cone_parts": {"type": "merge", "inputs": {"in": ["cone0", "base0"]}},
+    "out": {"type": "transform", "inputs": {"in": "all1"}, "params": {"uniform_scale": "=ch(\"../height\") / 0.7"}}
+  },
+  "output": "out"
+}

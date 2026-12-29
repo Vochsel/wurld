@@ -1,0 +1,96 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "fx/campfire",
+    "name": "Campfire",
+    "category": "fx",
+    "tags": ["fire", "campfire", "flames", "embers", "camp", "light", "simulation"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: logs and a ring of boulders, with flames and embers as particle simulations.",
+    "description": "A small campfire: logs stacked in a cone inside a ring of stones, flames that lick upward and embers that drift off on the hot air. The flames give light of their own. For smoke above it, add a `smoke` node at the same place. It has been burning for a second when the film starts.",
+    "preview": { "camera": { "name": "preview", "position": [1.9, 0.9, 2.3], "target": [0, 0.4, 0], "fov": 35 } },
+    "bounds": { "min": [-0.75, -0.06, -0.8], "max": [0.75, 2.0, 1.0] }
+  },
+  "params": [
+    { "name": "size", "type": "float", "default": 1, "min": 0.3, "max": 4, "doc": "Scale of the whole fire: 1 is about a metre across its ring of stones." },
+    { "name": "heat", "type": "float", "default": 1, "min": 0, "max": 3, "doc": "How fiercely it burns: 0 is cold logs, 1 a steady fire, 2 a blaze." },
+    { "name": "seed", "type": "int", "default": 0, "doc": "Changes the stones, the flames and the embers." }
+  ],
+  "nodes": {
+    "log": { "type": "cylinder", "params": { "from": [0.34, 0.04, 0], "to": [-0.06, 0.46, 0], "radius": 0.05, "radius_top": 0.04, "sides": 8 } },
+    "stack": { "type": "array", "inputs": { "in": "log" }, "params": { "count": 5, "translate": [0, 0, 0], "rotate": [0, 72, 0] }, "note": "Five logs leaning together in a cone." },
+    "logs": {
+      "type": "surface",
+      "inputs": { "in": "stack" },
+      "params": { "name": "fx/campfire-log", "base_color": [0.07, 0.045, 0.03], "roughness": 0.9, "pattern": "noise", "pattern_scale": 0.05 }
+    },
+    "ring": { "type": "emitter", "params": { "shape": "ring", "radius": 0.56, "count": 9, "position": [0, -0.03, 0] } },
+    "upright": { "type": "wrangle", "inputs": { "in": "ring" }, "params": { "code": "@N = vec3(0, 1, 0); @pscale = 0.22 + 0.1 * rand(@elemnum + ch(\"../seed\") * 31);" } },
+    "boulder": { "type": "asset:rock/boulder", "params": { "seed": "=ch(\"../seed\")" } },
+    "stones": { "type": "copy_to_points", "inputs": { "geometry": ["boulder"], "points": "upright" }, "params": { "random_yaw": true, "seed": "=ch(\"../seed\")" } },
+    "hearth": { "type": "emitter", "params": { "shape": "disc", "radius": 0.2, "count": 64, "position": [0, 0.1, 0], "seed": "=ch(\"../seed\")" } },
+    "fire": {
+      "type": "material",
+      "params": { "name": "fx/campfire-flame", "base_color": [1, 0.5, 0.1], "emission": [1, 0.3, 0.04], "emission_strength": 2.2 }
+    },
+    "flames": {
+      "type": "particles",
+      "inputs": { "emitter": "hearth", "material": "fire" },
+      "params": {
+        "start_frame": -24,
+        "rate": "=1500 * ch(\"../heat\")",
+        "speed": "=0.5 + 0.4 * ch(\"../heat\")",
+        "speed_variation": 0.5,
+        "spread": 14,
+        "life": 0.42,
+        "life_variation": 0.7,
+        "gravity": [0, 1.2, 0],
+        "drag": 3,
+        "wind": [0, 0.7, 0],
+        "turbulence": 1.4,
+        "turbulence_size": 0.25,
+        "on_hit": "ignore",
+        "size": 0.028,
+        "size_variation": 0.5,
+        "shrink": 1,
+        "color": [1, 0.85, 0.45],
+        "color_end": [1, 0.2, 0.03],
+        "seed": "=ch(\"../seed\")"
+      },
+      "note": "Flames as glowing balls that rise, swirl and shrink away. The inward pull of the hot column is the upward wind."
+    },
+    "ember_glow": {
+      "type": "material",
+      "params": { "name": "fx/campfire-ember", "base_color": [1, 0.4, 0.1], "emission": [1, 0.35, 0.05], "emission_strength": 12 }
+    },
+    "embers": {
+      "type": "particles",
+      "inputs": { "emitter": "hearth", "material": "ember_glow" },
+      "params": {
+        "start_frame": -24,
+        "rate": "=22 * ch(\"../heat\")",
+        "speed": 1.8,
+        "speed_variation": 0.6,
+        "spread": 22,
+        "life": 1.5,
+        "life_variation": 0.5,
+        "gravity": [0, -0.6, 0],
+        "drag": 1.5,
+        "wind": [0, 1.6, 0],
+        "turbulence": 2.2,
+        "turbulence_size": 0.4,
+        "on_hit": "die",
+        "size": 0.004,
+        "shrink": 0.7,
+        "seed": "=ch(\"../seed\") + 7"
+      }
+    },
+    "ember_streaks": { "type": "streaks", "inputs": { "particles": "embers" }, "params": { "exposure": 0.03, "min_length": 0.01 } },
+    "flame_part": { "type": "pack", "inputs": { "in": "flames" }, "note": "Packed so the flames stay a cloud of points, which renderers draw as balls." },
+    "all": { "type": "merge", "inputs": { "in": ["logs", "stones", "flame_part", "ember_streaks"] } },
+    "out": { "type": "transform", "inputs": { "in": "all" }, "params": { "uniform_scale": "=ch(\"../size\")" } }
+  },
+  "output": "out"
+}

@@ -1,0 +1,50 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/park-bench",
+    "name": "Park bench",
+    "category": "furniture",
+    "tags": ["bench", "seat", "park", "street furniture", "garden", "timber"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A park bench of timber slats on dark cast-iron ends with armrests. Faces +Z.",
+    "preview": {"camera": {"name": "preview", "position": [1.74, 1.39, 2.74], "target": [0.0, 0.45, -0.04], "fov": 35}},
+    "bounds": {"min": [-0.9, 0.0, -0.34], "max": [0.9, 0.9, 0.26]}
+  },
+  "params": [
+    {"name": "length", "type": "float", "default": 1.8, "min": 1.0, "max": 3.0, "doc": "Length in metres."},
+    {"name": "color", "type": "color", "default": [0.2051, 0.1022, 0.0452], "doc": "Colour of the slats."}
+  ],
+  "nodes": {
+    "all": {"type": "merge", "inputs": {"in": ["slats", "iron"]}},
+    "arm0": {"type": "box", "params": {"size": [0.06, 0.035, 0.56], "centre": ["=-1 * (ch(\"../length\") / 2 - 0.12)", 0.66, -0.03]}},
+    "arm1": {"type": "box", "params": {"size": [0.06, 0.035, 0.56], "centre": ["=1 * (ch(\"../length\") / 2 - 0.12)", 0.66, -0.03]}},
+    "armpost0": {"type": "box", "params": {"size": [0.05, 0.24, 0.05], "centre": ["=-1 * (ch(\"../length\") / 2 - 0.12)", 0.54, 0.2]}},
+    "armpost1": {"type": "box", "params": {"size": [0.05, 0.24, 0.05], "centre": ["=1 * (ch(\"../length\") / 2 - 0.12)", 0.54, 0.2]}},
+    "back0": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.075, 0.028], "centre": [0, 0.56, -0.245]}},
+    "back1": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.075, 0.028], "centre": [0, 0.654, -0.267]}},
+    "back2": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.075, 0.028], "centre": [0, 0.748, -0.289]}},
+    "back3": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.075, 0.028], "centre": [0, 0.8420000000000001, -0.311]}},
+    "foot0": {"type": "box", "params": {"size": [0.07, 0.02, 0.6], "centre": ["=-1 * (ch(\"../length\") / 2 - 0.12)", 0.01, -0.04]}},
+    "foot1": {"type": "box", "params": {"size": [0.07, 0.02, 0.6], "centre": ["=1 * (ch(\"../length\") / 2 - 0.12)", 0.01, -0.04]}},
+    "iron": {"type": "surface", "inputs": {"in": "iron_parts"}, "params": {"name": "furniture/park-bench/iron-*", "base_color": [0.0123, 0.0176, 0.0144], "roughness": 0.45}},
+    "iron_parts": {"type": "merge", "inputs": {"in": ["legf0", "legb0", "rail0", "arm0", "armpost0", "foot0", "legf1", "legb1", "rail1", "arm1", "armpost1", "foot1"]}},
+    "legb0": {"type": "box", "params": {"size": [0.05, 0.9, 0.05], "centre": ["=-1 * (ch(\"../length\") / 2 - 0.12)", 0.45, -0.29]}},
+    "legb1": {"type": "box", "params": {"size": [0.05, 0.9, 0.05], "centre": ["=1 * (ch(\"../length\") / 2 - 0.12)", 0.45, -0.29]}},
+    "legf0": {"type": "box", "params": {"size": [0.05, 0.43, 0.05], "centre": ["=-1 * (ch(\"../length\") / 2 - 0.12)", 0.215, 0.2]}},
+    "legf1": {"type": "box", "params": {"size": [0.05, 0.43, 0.05], "centre": ["=1 * (ch(\"../length\") / 2 - 0.12)", 0.215, 0.2]}},
+    "out": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 40}},
+    "rail0": {"type": "box", "params": {"size": [0.05, 0.04, 0.5], "centre": ["=-1 * (ch(\"../length\") / 2 - 0.12)", 0.405, -0.04]}},
+    "rail1": {"type": "box", "params": {"size": [0.05, 0.04, 0.5], "centre": ["=1 * (ch(\"../length\") / 2 - 0.12)", 0.405, -0.04]}},
+    "seat0": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.03, 0.075], "centre": [0, 0.44, 0.2]}},
+    "seat1": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.03, 0.075], "centre": [0, 0.436, 0.10800000000000001]}},
+    "seat2": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.03, 0.075], "centre": [0, 0.432, 0.016000000000000014]}},
+    "seat3": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.03, 0.075], "centre": [0, 0.428, -0.07600000000000001]}},
+    "seat4": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.03, 0.075], "centre": [0, 0.424, -0.16799999999999998]}},
+    "slats": {"type": "surface", "inputs": {"in": "slats_parts"}, "params": {"name": "furniture/park-bench/slat-*", "base_color": "=ch(\"../color\")", "roughness": 0.7, "pattern": "grain", "pattern_scale": 0.02, "pattern_roughness": 0.85, "pattern_color": "=ch(\"../color\") * 0.5"}},
+    "slats_parts": {"type": "merge", "inputs": {"in": ["seat0", "seat1", "seat2", "seat3", "seat4", "back0", "back1", "back2", "back3"]}}
+  },
+  "output": "out"
+}

@@ -1,0 +1,31 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "structure/timber-fence",
+    "name": "Timber post and rail fence",
+    "category": "structure",
+    "tags": ["fence", "timber", "farm", "paddock", "rural", "boundary"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural, after the paddock fences of legacy/worlds/teven.",
+    "description": "A weathered hardwood post and rail fence, each post and rail a little out of true. Wire a curve to run it along a boundary.",
+    "preview": {"camera": {"name": "preview", "position": [4.99, 3.15, 10.7], "target": [0.0, 0.64, -0.01], "fov": 35}},
+    "bounds": {"min": [-3.65, -0.05, -0.07], "max": [3.65, 1.33, 0.06]}
+  },
+  "inputs": [
+    {"name": "curve", "type": "geometry", "doc": "Optional polyline to follow instead of a straight run. Posts stand at its corners and follow its heights."}
+  ],
+  "params": [
+    {"name": "length", "type": "float", "default": 7.2, "min": 2, "max": 200, "doc": "Length of the straight run in metres, when no curve is wired."},
+    {"name": "height", "type": "float", "default": 1.25, "min": 0.5, "max": 2.5, "doc": "Height in metres."},
+    {"name": "color", "type": "color", "default": [0.2664, 0.1981, 0.1384], "doc": "Colour of the timber or paint."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."}
+  ],
+  "nodes": {
+    "out": {"type": "fence", "inputs": {"curve": "path"}, "params": {"style": "post_rail", "height": "=ch(\"../height\")", "spacing": 2.4, "rails": 3, "color": "=ch(\"../color\")", "seed": "=ch(\"../seed\")", "materials": "structure/timber-fence"}},
+    "path": {"type": "input", "inputs": {"default": "run"}, "params": {"name": "curve"}},
+    "run": {"type": "line", "params": {"from": ["=-ch(\"../length\") / 2", 0, 0], "to": ["=ch(\"../length\") / 2", 0, 0]}}
+  },
+  "output": "out"
+}

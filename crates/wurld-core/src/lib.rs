@@ -20,7 +20,7 @@ pub mod volume;
 
 pub use attr::{AttribClass, AttribSet, AttribType, AttribValue, Column, StrColumn};
 pub use field::{Field, HeightField};
-pub use geometry::{FlatInstance, FlatScene, GeoStats, Geometry, GeometryError, Instances, PrimKind};
+pub use geometry::{Census, FlatInstance, FlatScene, GeoStats, Geometry, GeometryError, Instances, PrimKind};
 pub use hash::StableHasher;
 pub use image::Image;
 pub use material::{Material, Pattern, PatternSample, PatternSpace, Texture};

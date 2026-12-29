@@ -14,3 +14,4 @@ wurld-core.workspace = true
 wurld-graph.workspace = true
 wurld-anim.workspace = true
 wurld-fx.workspace = true
+wurld-io.workspace = true

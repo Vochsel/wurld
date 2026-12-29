@@ -58,6 +58,14 @@ pub enum Pattern {
     Checker {
         size: f32,
     },
+    /// Parallel bands across `direction`, repeating every `width` metres:
+    /// corrugated iron, boards with grooves, awning stripes. The mask is 1
+    /// for the first `duty` fraction of each band and 0 for the rest.
+    Stripes {
+        direction: Vec3,
+        width: f32,
+        duty: f32,
+    },
 }
 
 impl Pattern {
@@ -100,6 +108,13 @@ impl Pattern {
             Pattern::Checker { size } => {
                 let c = (p / size).floor();
                 (c.x + c.y + c.z).rem_euclid(2.0)
+            }
+            Pattern::Stripes { direction, width, duty } => {
+                let t = p.dot(direction.normalize_or(Vec3::X)) / width.max(1e-4);
+                let f = t - t.floor();
+                // Soft edges a twentieth of a band wide, so the bump has a slope.
+                let (duty, soft) = (duty.clamp(0.02, 0.98), 0.05);
+                smoothstep(0.0, soft, f) * (1.0 - smoothstep(duty, duty + soft, f))
             }
         }
     }
@@ -233,6 +248,11 @@ mod tests {
                 seed: 1,
             },
             Pattern::Checker { size: 0.5 },
+            Pattern::Stripes {
+                direction: Vec3::new(1.0, 0.0, 1.0),
+                width: 0.3,
+                duty: 0.5,
+            },
         ];
         for pattern in patterns {
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
@@ -255,6 +275,26 @@ mod tests {
         };
         assert_eq!(bricks.eval(Vec3::new(0.1, 0.05, 0.05)), 0.0);
         assert_eq!(bricks.eval(Vec3::new(0.1, 0.1, 0.05)), 1.0);
+    }
+
+    #[test]
+    fn stripes_repeat_across_their_direction() {
+        let stripes = Pattern::Stripes {
+            direction: Vec3::X,
+            width: 0.2,
+            duty: 0.5,
+        };
+        assert_eq!(stripes.eval(Vec3::new(0.05, 3.0, -7.0)), 1.0);
+        assert_eq!(stripes.eval(Vec3::new(0.15, 0.0, 0.0)), 0.0);
+        assert_eq!(
+            stripes.eval(Vec3::new(-0.15, 0.0, 0.0)),
+            1.0,
+            "bands continue below zero"
+        );
+        assert_eq!(
+            stripes.eval(Vec3::new(2.05, 9.0, 9.0)),
+            stripes.eval(Vec3::new(0.05, 0.0, 0.0))
+        );
     }
 
     #[test]

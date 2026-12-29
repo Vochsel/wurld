@@ -1,101 +1,26 @@
-//! WURLD in the browser. JavaScript talks to a [`Session`]: it adds assets,
-//! cooks graphs and (once the renderers land) draws them.
+//! WURLD in the browser. JavaScript talks to a [`Session`]: it loads library
+//! assets and places, opens a graph, edits parameters, cooks, plays stories
+//! and exports. A [`Viewport`] draws the session's scene on a canvas with
+//! `wurld-gpu`.
 //!
 //! Everything crosses the boundary as JSON strings, which keeps the API small
 //! and the same from any host. The logic is in [`Engine`], plain Rust that is
 //! tested natively; [`Session`] is the thin wasm-bindgen wrapper around it.
+//! Calls that can fail in ordinary use (a cook, a story frame) return
+//! `{"ok":false,"error":{...}}` instead of throwing, and the error names the
+//! node, parameter or input it is about.
+//!
+//! Cooking is one call that runs to completion. Hosts keep their interface
+//! live by running the session in a worker (`web/src/engine/worker.ts`) and
+//! drawing to an `OffscreenCanvas` from there; on the main thread a host can
+//! cook between frames instead.
 
-use std::sync::{Arc, RwLock};
+mod engine;
+pub mod preview;
+
+pub use engine::{Engine, error_json, scene_info, top_node};
 use wasm_bindgen::prelude::*;
-use wurld_graph::{AssetResolver, CookContext, Evaluator, Graph, GraphError, MemoryResolver, ParamSpec, Value};
-
-/// Assets that can be added while the evaluator holds the resolver.
-#[derive(Default)]
-struct SharedAssets(RwLock<MemoryResolver>);
-
-impl AssetResolver for SharedAssets {
-    fn resolve(&self, id: &str) -> Result<Arc<Graph>, GraphError> {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).resolve(id)
-    }
-
-    fn list(&self) -> Vec<String> {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).list()
-    }
-}
-
-/// The session logic, without the JavaScript types.
-pub struct Engine {
-    assets: Arc<SharedAssets>,
-    evaluator: Evaluator,
-    last: Option<Value>,
-}
-
-impl Default for Engine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Engine {
-    pub fn new() -> Self {
-        let assets = Arc::new(SharedAssets::default());
-        let evaluator = Evaluator::new(Arc::new(wurld_nodes::registry()), assets.clone());
-        Self {
-            assets,
-            evaluator,
-            last: None,
-        }
-    }
-
-    /// Adds or replaces a library asset from its file text. Returns its id.
-    pub fn add_asset(&mut self, json: &str) -> Result<String, String> {
-        self.assets
-            .0
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert_json(json)
-            .map_err(|e| e.to_string())
-    }
-
-    /// Cooks a graph file. `overrides` is a JSON object of graph parameters,
-    /// or an empty string. Returns the cook statistics as JSON, with the
-    /// result's summary under `output`.
-    pub fn cook(&mut self, graph_json: &str, frame: f64, seed: u32, overrides: &str) -> Result<String, String> {
-        let graph = Arc::new(Graph::from_json(graph_json).map_err(|e| e.to_string())?);
-        let overrides = match overrides.trim() {
-            "" => Default::default(),
-            text => serde_json::from_str::<std::collections::BTreeMap<String, ParamSpec>>(text)
-                .map_err(|e| format!("overrides: {e}"))?,
-        };
-        let context = CookContext {
-            frame,
-            seed,
-            overrides,
-            ..Default::default()
-        };
-        let cooked = self.evaluator.cook(&graph, &context).map_err(|e| e.to_string())?;
-        let mut stats = serde_json::to_value(&cooked.stats).map_err(|e| e.to_string())?;
-        stats["output"] = cooked.value.summary().into();
-        self.last = Some(cooked.value);
-        Ok(stats.to_string())
-    }
-
-    /// The value of the last successful cook.
-    pub fn last(&self) -> Option<&Value> {
-        self.last.as_ref()
-    }
-
-    /// The last cooked geometry or scene as OBJ text.
-    pub fn export_obj(&self) -> Result<String, String> {
-        let geometry = match &self.last {
-            Some(Value::Geometry(geometry)) => geometry.clone(),
-            Some(Value::Scene(scene)) => scene.root.clone(),
-            Some(other) => return Err(format!("cannot export a {:?}", other.ty())),
-            None => return Err("nothing has been cooked yet".into()),
-        };
-        wurld_io::obj::export_obj(&geometry).map_err(|e| e.to_string())
-    }
-}
+use wurld_graph::Value;
 
 /// The version of the engine.
 #[wasm_bindgen]
@@ -103,10 +28,19 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
-/// The schema of every node type, as JSON, for building editors.
+/// The schema of every node type, as JSON, for building editors: name,
+/// category, doc, inputs, output type and parameters with ranges and docs.
 #[wasm_bindgen]
 pub fn node_catalog() -> String {
     wurld_nodes::registry().catalog_json()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    /// `performance.now()`: milliseconds, in windows and workers alike.
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn performance_now() -> f64;
 }
 
 /// A cooking session. Results are cached between cooks, so changing one
@@ -122,41 +56,229 @@ impl Default for Session {
     }
 }
 
+fn js_error(message: String) -> JsError {
+    JsError::new(&message)
+}
+
 #[wasm_bindgen]
 impl Session {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Session {
+        #[cfg(target_arch = "wasm32")]
+        {
+            console_error_panic_hook::set_once();
+            // Cook times: the browser has the clock that wasm lacks.
+            wurld_graph::set_clock(|| performance_now() / 1000.0);
+        }
         Session { engine: Engine::new() }
     }
 
     /// Adds or replaces a library asset from its file text. Returns its id.
     #[wasm_bindgen(js_name = addAsset)]
     pub fn add_asset(&mut self, json: &str) -> Result<String, JsError> {
-        self.engine.add_asset(json).map_err(|e| JsError::new(&e))
+        self.engine.add_asset(json).map_err(js_error)
+    }
+
+    /// Adds a data file under its library path, such as `places/teven/survey/geo.bin`.
+    #[wasm_bindgen(js_name = addData)]
+    pub fn add_data(&mut self, path: &str, bytes: Vec<u8>) {
+        self.engine.add_data(path, bytes);
+    }
+
+    /// Adds or replaces a place that stories can shoot. Returns its id.
+    #[wasm_bindgen(js_name = addPlace)]
+    pub fn add_place(&mut self, json: &str) -> Result<String, JsError> {
+        self.engine.add_place(json).map_err(js_error)
+    }
+
+    /// The schema of the node type `asset:<id>`, as JSON.
+    #[wasm_bindgen(js_name = assetSchema)]
+    pub fn asset_schema(&self, id: &str) -> Result<String, JsError> {
+        self.engine.asset_schema(id).map_err(js_error)
+    }
+
+    /// Opens a graph; clears parameter overrides. Returns `{"ok":...}` JSON.
+    #[wasm_bindgen(js_name = setGraph)]
+    pub fn set_graph(&mut self, json: &str) -> String {
+        self.engine.set_graph(json)
+    }
+
+    /// Replaces the open graph after a structural edit, keeping overrides.
+    #[wasm_bindgen(js_name = updateGraph)]
+    pub fn update_graph(&mut self, json: &str) -> String {
+        self.engine.update_graph(json)
+    }
+
+    /// The open graph as file text.
+    #[wasm_bindgen(js_name = graphJson)]
+    pub fn graph_json(&self) -> Result<String, JsError> {
+        self.engine.graph_json().map_err(js_error)
+    }
+
+    /// Sets a node parameter from JSON; `null` restores the default.
+    #[wasm_bindgen(js_name = setParam)]
+    pub fn set_param(&mut self, node: &str, name: &str, value: &str) -> Result<(), JsError> {
+        self.engine.set_param(node, name, value).map_err(js_error)
+    }
+
+    /// Overrides a parameter of the graph itself; `null` clears it.
+    #[wasm_bindgen(js_name = setOverride)]
+    pub fn set_override(&mut self, name: &str, value: &str) -> Result<(), JsError> {
+        self.engine.set_override(name, value).map_err(js_error)
+    }
+
+    /// Checks the open graph without cooking. Returns `{"ok":...}` JSON.
+    pub fn check(&self, frame: f64, seed: u32) -> String {
+        self.engine.check(frame, seed)
+    }
+
+    /// Cooks the open graph, or the node `node` if it is not empty. Returns
+    /// `{"ok":true,"output":...,"stats":...,"scene":...}` or `{"ok":false,"error":...}`.
+    #[wasm_bindgen(js_name = cookOpen)]
+    pub fn cook_open(&mut self, frame: f64, fps: f64, seed: u32, node: &str) -> String {
+        self.engine.cook_open(frame, fps, seed, node)
     }
 
     /// Cooks a graph file and returns the cook statistics as JSON.
     pub fn cook(&mut self, graph_json: &str, frame: f64, seed: u32, overrides: &str) -> Result<String, JsError> {
-        self.engine
-            .cook(graph_json, frame, seed, overrides)
-            .map_err(|e| JsError::new(&e))
+        self.engine.cook(graph_json, frame, seed, overrides).map_err(js_error)
+    }
+
+    /// Opens a story. Returns its shots and length as JSON.
+    #[wasm_bindgen(js_name = loadStory)]
+    pub fn load_story(&mut self, json: &str) -> String {
+        self.engine.load_story(json)
+    }
+
+    #[wasm_bindgen(js_name = closeStory)]
+    pub fn close_story(&mut self) {
+        self.engine.close_story();
+    }
+
+    /// Cooks the open story's shot at `time` seconds. Returns the shot, its
+    /// camera, captions and fade as JSON.
+    #[wasm_bindgen(js_name = storyFrame)]
+    pub fn story_frame(&mut self, time: f64) -> String {
+        self.engine.story_frame(time)
     }
 
     /// The last cooked geometry or scene as OBJ text.
     #[wasm_bindgen(js_name = exportObj)]
     pub fn export_obj(&self) -> Result<String, JsError> {
-        self.engine.export_obj().map_err(|e| JsError::new(&e))
+        self.engine.export_obj().map_err(js_error)
     }
 
-    /// Path traces the last cooked scene to RGBA8 pixels. Not implemented yet.
-    pub fn render(&self, _width: u32, _height: u32, _samples: u32) -> Result<Vec<u8>, JsError> {
-        // Will call `wurld_render::render` and `Image::to_srgb8`; realtime
-        // drawing to a canvas will go through `wurld_gpu::Renderer`.
-        let _ = (
-            wurld_render::RenderSettings::default(),
-            wurld_gpu::GpuSettings::default(),
-        );
-        Err(JsError::new("rendering is not implemented yet"))
+    /// The scene on show as binary glTF.
+    #[wasm_bindgen(js_name = exportGlb)]
+    pub fn export_glb(&self) -> Result<Vec<u8>, JsError> {
+        self.engine.export_glb().map_err(js_error)
+    }
+
+    /// Path traces the scene on show to RGBA8 pixels. `camera` is JSON, or
+    /// empty for the scene's first camera.
+    pub fn render(&self, width: u32, height: u32, samples: u32, camera: &str, time: f32) -> Result<Vec<u8>, JsError> {
+        self.engine
+            .path_trace(width, height, samples, camera, time)
+            .map_err(js_error)
+    }
+}
+
+/// A canvas the session's scene is drawn on with the realtime renderer.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub struct Viewport {
+    renderer: wurld_gpu::Renderer,
+    /// The scene version last uploaded.
+    shown: u64,
+}
+
+/// Starts the realtime renderer on a canvas: an `HTMLCanvasElement`, or an
+/// `OffscreenCanvas` inside a worker. `webgl` forces WebGL2 where WebGPU
+/// would be used.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(js_name = createViewport)]
+pub async fn create_viewport(canvas: JsValue, width: u32, height: u32, webgl: bool) -> Result<Viewport, JsError> {
+    let settings = wurld_gpu::GpuSettings {
+        width,
+        height,
+        ..Default::default()
+    };
+    let renderer = if canvas.is_instance_of::<web_sys::OffscreenCanvas>() {
+        wurld_gpu::Renderer::new_offscreen_canvas(canvas.unchecked_into(), settings, !webgl).await
+    } else if canvas.is_instance_of::<web_sys::HtmlCanvasElement>() {
+        wurld_gpu::Renderer::new_html_canvas(canvas.unchecked_into(), settings, !webgl).await
+    } else {
+        return Err(JsError::new("expected a canvas or an offscreen canvas"));
+    };
+    Ok(Viewport {
+        renderer: renderer.map_err(|e| JsError::new(&e.to_string()))?,
+        shown: 0,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+impl Viewport {
+    /// `webgpu` or `webgl2`.
+    pub fn backend(&self) -> String {
+        self.renderer.backend().to_owned()
+    }
+
+    /// The graphics adapter's name.
+    pub fn adapter(&self) -> String {
+        self.renderer.adapter_name().to_owned()
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.renderer.resize(width, height);
+    }
+
+    /// Stops of exposure added to the scene's own.
+    #[wasm_bindgen(js_name = setExposure)]
+    pub fn set_exposure(&mut self, stops: f32) {
+        self.renderer.set_exposure(stops);
+    }
+
+    #[wasm_bindgen(js_name = setShadows)]
+    pub fn set_shadows(&mut self, on: bool) {
+        self.renderer.set_shadows(on);
+    }
+
+    /// Draws the session's scene through a camera given as JSON. Uploads the
+    /// scene first if it changed since the last frame; geometry that is still
+    /// the same is not uploaded again.
+    pub fn render(&mut self, session: &Session, camera: &str, time: f32) -> Result<(), JsError> {
+        let camera: wurld_core::Camera =
+            serde_json::from_str(camera).map_err(|e| JsError::new(&format!("camera: {e}")))?;
+        if let Some((scene, version)) = session.engine.scene()
+            && version != self.shown
+        {
+            self.renderer
+                .set_scene(scene)
+                .map_err(|e| JsError::new(&e.to_string()))?;
+            self.shown = version;
+        }
+        self.renderer
+            .render(&camera, time)
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    /// Counters of the last upload and frame, as JSON.
+    pub fn stats(&self) -> String {
+        let s = self.renderer.stats();
+        format!(
+            r#"{{"meshes":{},"meshes_uploaded":{},"materials":{},"instances":{},"placed":{},"visible_instances":{},"draw_calls":{},"triangles":{},"frames":{},"msaa":{}}}"#,
+            s.meshes,
+            s.meshes_uploaded,
+            s.materials,
+            s.instances,
+            s.placed,
+            s.visible_instances,
+            s.draw_calls,
+            s.triangles,
+            s.frames,
+            self.renderer.settings().msaa
+        )
     }
 }
 

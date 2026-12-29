@@ -1,12 +1,12 @@
 //! `wurld`: cook, check and (soon) render WURLD graphs from the command line.
 
 use clap::{Parser, Subcommand};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use wurld_anim::Story;
-use wurld_graph::{AssetResolver, CookContext, Cooked, Evaluator, FsResolver, Graph, ParamSpec, Value};
+use wurld_cli::shoot::{StillOptions, parse_size};
+use wurld_cli::{library_for, open, parse_overrides};
+use wurld_graph::{AssetResolver, CookContext, Cooked, FsResolver, Graph, Value};
 
 #[derive(Parser)]
 #[command(name = "wurld", version, about = "Build 3D worlds procedurally.")]
@@ -51,24 +51,149 @@ enum Command {
     },
     /// List the assets in the library.
     Assets,
-    /// Cook a graph and write it to a file: .obj now, .glb later.
+    /// Cook a graph and write it to a file: .glb (meshes, instances, materials, cameras) or .obj.
     Export {
         file: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
         #[command(flatten)]
         options: CookOptions,
+        /// In .glb, write a node for every placement instead of EXT_mesh_gpu_instancing.
+        #[arg(long)]
+        no_instancing: bool,
     },
-    /// Render a still of a place. Not implemented yet.
+    /// Render a still of a place, or of an asset in the studio, to .png or .exr.
     Render {
         file: PathBuf,
+        /// Where to write: .png is the graded picture, .exr the linear frame with all its layers.
+        #[arg(short, long, default_value = "render.png")]
+        output: PathBuf,
+        #[command(flatten)]
+        options: CookOptions,
+        #[command(flatten)]
+        look: LookOptions,
+    },
+    /// Render a story to a film (.mp4). Takes are cached, so a stopped run resumes.
+    Film {
+        story: PathBuf,
+        /// The film file. Without it, takes are rendered into the cache and nothing is encoded.
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Print the shot list and stop.
+        #[arg(long)]
+        list: bool,
+        /// Fast preview: half size, 8 samples, short paths, no motion blur.
+        #[arg(long)]
+        draft: bool,
+        /// Only this shot.
+        #[arg(long)]
+        shot: Option<String>,
+        /// Only these frames, as 0..48 (the end is not included) or one frame number.
+        #[arg(long)]
+        frames: Option<String>,
+        /// Takes to render at the same time.
+        #[arg(long, default_value_t = 1)]
+        jobs: usize,
+        /// Width and height in pixels, as 1280x720. The default is the story's.
+        #[arg(long)]
+        size: Option<String>,
+        /// Paths per pixel.
+        #[arg(long, default_value_t = 64)]
+        samples: u32,
+        /// Where takes are kept. The default is .wurld-cache beside the story.
+        #[arg(long)]
+        cache: Option<PathBuf>,
+        /// Also write every finished frame as a PNG into this folder.
+        #[arg(long)]
+        frames_dir: Option<PathBuf>,
+        /// Grades as a JSON file (see `wurld_cli::film::Look`). The default is <story>.look.json if it exists.
+        #[arg(long)]
+        look: Option<PathBuf>,
+        /// Show each beat's title over its first seconds.
+        #[arg(long)]
+        titles: bool,
+        /// Keep the render's noise instead of filtering it.
+        #[arg(long)]
+        no_denoise: bool,
+        /// Fraction of each frame the shutter is open (0 turns motion blur off).
+        #[arg(long, default_value_t = 0.5)]
+        shutter: f32,
     },
-    /// Render a story to frames. Prints the shot list; rendering is not implemented yet.
-    Film { story: PathBuf },
-    /// Render a thumbnail of every asset in the library. Not implemented yet.
-    Thumbs,
+    /// Render a thumbnail of every asset into library/thumbs, with a contact sheet.
+    Thumbs {
+        /// Only assets whose id contains this.
+        filter: Option<String>,
+        /// Edge of the thumbnails in pixels.
+        #[arg(long, default_value_t = 256)]
+        size: u32,
+        #[arg(long, default_value_t = 48)]
+        samples: u32,
+        /// Where to write. The default is thumbs/ in the library.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Render even what has not changed.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct LookOptions {
+    /// A camera of the scene by name. The default is its first camera.
+    #[arg(long)]
+    camera: Option<String>,
+    /// Width and height in pixels, as 960x540. Assets default to 640x640.
+    #[arg(long)]
+    size: Option<String>,
+    /// Paths per pixel.
+    #[arg(long, default_value_t = 64)]
+    samples: u32,
+    /// Keep the render's noise instead of filtering it.
+    #[arg(long)]
+    no_denoise: bool,
+    /// Stops of exposure to add.
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+    exposure: f32,
+    /// A grade as a JSON file (see `wurld_render::comp::Grade`).
+    #[arg(long)]
+    grade: Option<PathBuf>,
+    /// Seconds the shutter is open, for motion blur.
+    #[arg(long, default_value_t = 0.0)]
+    shutter: f32,
+    /// Longest path in bounces.
+    #[arg(long, default_value_t = 6)]
+    bounces: u32,
+}
+
+impl LookOptions {
+    fn still(&self, asset: bool) -> Result<(StillOptions, Option<wurld_render::comp::Lut>), String> {
+        let (width, height) = match &self.size {
+            Some(size) => parse_size(size)?,
+            None if asset => (640, 640),
+            None => (960, 540),
+        };
+        let (mut grade, mut lut) = (wurld_render::comp::Grade::still(), None);
+        if let Some(path) = &self.grade {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            grade = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            lut = wurld_cli::shoot::load_lut(&grade, path.parent().unwrap_or(Path::new(".")))?;
+        }
+        grade.exposure += self.exposure;
+        Ok((
+            StillOptions {
+                width,
+                height,
+                samples: self.samples,
+                camera: self.camera.clone(),
+                denoise: !self.no_denoise,
+                grade,
+                shutter: self.shutter,
+                max_bounces: self.bounces,
+                ..Default::default()
+            },
+            lut,
+        ))
+    }
 }
 
 #[derive(clap::Args)]
@@ -88,21 +213,11 @@ struct CookOptions {
 
 impl CookOptions {
     fn context(&self) -> Result<CookContext, String> {
-        let mut overrides = BTreeMap::new();
-        for item in &self.set {
-            let (name, value) = item
-                .split_once('=')
-                .ok_or_else(|| format!("`--set {item}` should look like NAME=VALUE"))?;
-            // Numbers, booleans and lists are read as JSON; anything else is a string.
-            let json = serde_json::from_str(value).unwrap_or_else(|_| serde_json::Value::String(value.to_owned()));
-            let spec: ParamSpec = serde_json::from_value(json).map_err(|e| format!("--set {name}: {e}"))?;
-            overrides.insert(name.to_owned(), spec);
-        }
         Ok(CookContext {
             frame: self.frame,
             fps: self.fps,
             seed: self.seed,
-            overrides,
+            overrides: parse_overrides(&self.set)?,
         })
     }
 }
@@ -118,20 +233,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Exit code for commands that are not implemented yet.
-const NOT_IMPLEMENTED: u8 = 2;
-
 fn run(cli: Cli) -> Result<ExitCode, String> {
-    let library = |beside: &Path| -> PathBuf {
-        let start = beside
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        cli.library
-            .clone()
-            .or_else(|| FsResolver::find_library(start))
-            .unwrap_or_else(|| PathBuf::from("library"))
-    };
+    let library = |beside: &Path| -> PathBuf { library_for(beside, cli.library.as_deref()) };
     match &cli.command {
         Command::New { kind, id } => new(&library(Path::new("./x")), kind, id)?,
         Command::Cook {
@@ -223,74 +326,145 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             println!("{} assets in {}", ids.len(), library.display());
         }
-        Command::Export { file, output, options } => {
+        Command::Export {
+            file,
+            output,
+            options,
+            no_instancing,
+        } => {
             let (graph, mut evaluator) = open(file, &library(file))?;
             let cooked = evaluator
                 .cook(&graph, &options.context()?)
                 .map_err(|e| format!("{}: {e}", file.display()))?;
-            let geometry = match &cooked.value {
-                Value::Geometry(geometry) => geometry.clone(),
-                Value::Scene(scene) => scene.root.clone(),
-                other => return Err(format!("cannot export a {:?}", other.ty())),
+            let written = wurld_cli::export(&cooked.value, output, !*no_instancing)?;
+            println!("wrote {} ({written} bytes)", output.display());
+        }
+        Command::Film {
+            story,
+            output,
+            list,
+            draft,
+            shot,
+            frames,
+            jobs,
+            size,
+            samples,
+            cache,
+            frames_dir,
+            look,
+            titles,
+            no_denoise,
+            shutter,
+        } => {
+            use wurld_cli::film::{FilmOptions, describe, film, parse_frames};
+            if *list {
+                let text =
+                    std::fs::read_to_string(story).map_err(|e| format!("cannot read {}: {e}", story.display()))?;
+                let parsed = Story::from_json(&text).map_err(|e| format!("{}: {e}", story.display()))?;
+                print!("{}", describe(&parsed));
+                return Ok(ExitCode::SUCCESS);
+            }
+            let look = match look {
+                Some(path) => {
+                    let text =
+                        std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                    Some(serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?)
+                }
+                None => None,
             };
-            match output.extension().and_then(|e| e.to_str()) {
-                Some("obj") => {
-                    let text = wurld_io::obj::export_obj(&geometry).map_err(|e| e.to_string())?;
-                    std::fs::write(output, text).map_err(|e| format!("cannot write {}: {e}", output.display()))?;
-                    println!("wrote {}", output.display());
-                }
-                _ => {
-                    eprintln!("wurld export: only .obj is implemented so far (.glb is the job of wurld-io)");
-                    return Ok(ExitCode::from(NOT_IMPLEMENTED));
-                }
-            }
-        }
-        Command::Film { story } => {
-            let text = std::fs::read_to_string(story).map_err(|e| format!("cannot read {}: {e}", story.display()))?;
-            let film = Story::from_json(&text).map_err(|e| format!("{}: {e}", story.display()))?;
+            let options = FilmOptions {
+                output: output.clone(),
+                cache: cache.clone(),
+                frames_dir: frames_dir.clone(),
+                size: size.as_deref().map(parse_size).transpose()?,
+                samples: *samples,
+                draft: *draft,
+                shot: shot.clone(),
+                frames: frames.as_deref().map(parse_frames).transpose()?,
+                jobs: *jobs,
+                denoise: !*no_denoise,
+                shutter: *shutter,
+                look,
+                titles: *titles,
+                ..Default::default()
+            };
+            let report = film(story, &library(story), &options, &|line| println!("{line}"))?;
             println!(
-                "{} — {:.1} s, {} frames at {} fps, {}x{}",
-                film.title,
-                film.duration(),
-                film.frames(),
-                film.fps,
-                film.resolution[0],
-                film.resolution[1]
+                "{} frames from {} takes ({} rendered, {} reused) in {:.1} s; takes are in {}",
+                report.frames,
+                report.rendered + report.reused,
+                report.rendered,
+                report.reused,
+                report.seconds,
+                report.cache.display()
             );
-            let mut start = 0.0;
-            for beat in &film.beats {
-                println!("  {} {}", beat.id, beat.title);
-                for shot in &beat.shots {
-                    println!(
-                        "    {start:>7.2} s  {:<16} {:>5.1} s  in {}",
-                        shot.id, shot.duration, shot.place
-                    );
-                    start += shot.duration;
-                }
+            if let Some(output) = &report.output {
+                println!("wrote {}", output.display());
             }
-            eprintln!("wurld film: rendering is not implemented yet (wurld-render, wurld-gpu)");
-            return Ok(ExitCode::from(NOT_IMPLEMENTED));
         }
-        Command::Render { .. } | Command::Thumbs => {
-            // The signatures exist so this compiles against them from day one.
-            let _ = (
-                wurld_render::RenderSettings::default(),
-                wurld_gpu::GpuSettings::default(),
+        Command::Render {
+            file,
+            output,
+            options,
+            look,
+        } => {
+            let (graph, mut evaluator) = open(file, &library(file))?;
+            let (still_options, lut) = look.still(graph.kind == wurld_graph::GraphKind::Asset)?;
+            let still = wurld_cli::shoot::shoot(
+                &graph,
+                &mut evaluator,
+                &options.context()?,
+                &still_options,
+                lut.as_ref(),
+            )
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+            wurld_cli::shoot::save(&still, output)?;
+            println!(
+                "wrote {} ({}x{}, {} spp; {} triangles in {} objects, {} instances; cook {:.2} s, render {:.2} s, finish {:.2} s)",
+                output.display(),
+                still.frame.width,
+                still.frame.height,
+                still_options.samples,
+                still.stats.triangles,
+                still.stats.objects,
+                still.stats.instances,
+                still.cook_seconds,
+                still.render_seconds,
+                still.finish_seconds
             );
-            eprintln!("wurld: this command is not implemented yet (wurld-render, wurld-gpu, wurld-io)");
-            return Ok(ExitCode::from(NOT_IMPLEMENTED));
+        }
+        Command::Thumbs {
+            filter,
+            size,
+            samples,
+            output,
+            force,
+        } => {
+            let options = wurld_cli::thumbs::ThumbOptions {
+                size: *size,
+                samples: *samples,
+                output: output.clone(),
+                filter: filter.clone(),
+                force: *force,
+                ..Default::default()
+            };
+            let report = wurld_cli::thumbs::thumbs(&library(Path::new("./x")), &options, &|line| println!("{line}"))?;
+            println!(
+                "{} rendered, {} up to date, {} failed, in {}",
+                report.rendered.len(),
+                report.kept.len(),
+                report.failed.len(),
+                report.folder.display()
+            );
+            if let Some(sheet) = &report.sheet {
+                println!("contact sheet: {}", sheet.display());
+            }
+            if !report.failed.is_empty() {
+                return Ok(ExitCode::FAILURE);
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// Loads a graph file and makes an evaluator over the node library and the asset library.
-fn open(file: &Path, library: &Path) -> Result<(Arc<Graph>, Evaluator), String> {
-    let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let graph = Graph::from_json(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    let mut evaluator = Evaluator::new(Arc::new(wurld_nodes::registry()), Arc::new(FsResolver::new(library)));
-    evaluator.validate = true;
-    Ok((Arc::new(graph), evaluator))
 }
 
 fn print_cook(file: &Path, graph: &Graph, cooked: &Cooked) {
@@ -430,6 +604,8 @@ const PLACE_TEMPLATE: &str = r#"{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use wurld_graph::{Evaluator, ParamSpec};
 
     #[test]
     fn templates_cook() {

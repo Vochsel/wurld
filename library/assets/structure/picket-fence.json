@@ -1,0 +1,31 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "structure/picket-fence",
+    "name": "Picket fence",
+    "category": "structure",
+    "tags": ["fence", "picket", "garden", "cottage", "white"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A painted picket fence with pointed pickets on two rails, for cottage gardens.",
+    "preview": {"camera": {"name": "preview", "position": [4.95, 2.95, 10.64], "target": [0.0, 0.45, 0.03], "fov": 35}},
+    "bounds": {"min": [-3.65, -0.05, -0.06], "max": [3.65, 0.96, 0.11]}
+  },
+  "inputs": [
+    {"name": "curve", "type": "geometry", "doc": "Optional polyline to follow instead of a straight run. Posts stand at its corners and follow its heights."}
+  ],
+  "params": [
+    {"name": "length", "type": "float", "default": 7.2, "min": 2, "max": 200, "doc": "Length of the straight run in metres, when no curve is wired."},
+    {"name": "height", "type": "float", "default": 1.0, "min": 0.5, "max": 2.5, "doc": "Height in metres."},
+    {"name": "color", "type": "color", "default": [0.855, 0.8228, 0.7454], "doc": "Colour of the timber or paint."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."}
+  ],
+  "nodes": {
+    "out": {"type": "fence", "inputs": {"curve": "path"}, "params": {"style": "picket", "height": "=ch(\"../height\")", "spacing": 2.4, "rails": 2, "color": "=ch(\"../color\")", "seed": "=ch(\"../seed\")", "materials": "structure/picket-fence"}},
+    "path": {"type": "input", "inputs": {"default": "run"}, "params": {"name": "curve"}},
+    "run": {"type": "line", "params": {"from": ["=-ch(\"../length\") / 2", 0, 0], "to": ["=ch(\"../length\") / 2", 0, 0]}}
+  },
+  "output": "out"
+}

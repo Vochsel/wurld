@@ -1,0 +1,178 @@
+// The studio's handle on the engine. Every call is asynchronous: the engine
+// usually runs in a worker and draws to the viewport canvas from there, so
+// the interface stays live while a place cooks.
+
+import type { HostEvent, Request } from './host'
+import type {
+  Camera,
+  CookResult,
+  EngineInfo,
+  NodeType,
+  StoryFrame,
+  StoryInfo,
+  ViewStats,
+} from './types'
+
+type Send = (request: Request, transfer?: Transferable[]) => Promise<unknown>
+
+export interface EngineOptions {
+  /** Use WebGL2 even where WebGPU is offered. */
+  webgl?: boolean
+  /** Run on the main thread even where a worker could be used. */
+  inline?: boolean
+}
+
+export class Engine {
+  info!: EngineInfo
+  onStats: (stats: ViewStats) => void = () => {}
+  onRenderError: (message: string) => void = () => {}
+
+  private send!: Send
+  private cooking = false
+  private queued: { start: () => void; cancel: () => void } | null = null
+
+  static async start(canvas: HTMLCanvasElement, options: EngineOptions = {}): Promise<Engine> {
+    const engine = new Engine()
+    const width = Math.max(1, canvas.width)
+    const height = Math.max(1, canvas.height)
+    const webgl = options.webgl || !('gpu' in navigator)
+    const threaded = !options.inline && typeof canvas.transferControlToOffscreen === 'function'
+    const event = (data: HostEvent) => {
+      if (data.event === 'stats') engine.onStats({ ...JSON.parse(data.stats), ms: data.ms })
+      else engine.onRenderError(data.message)
+    }
+    if (threaded) {
+      const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+      const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
+      let next = 1
+      worker.onmessage = (message) => {
+        const data = message.data
+        if (data.event) return event(data)
+        const entry = waiting.get(data.id)
+        if (!entry) return
+        waiting.delete(data.id)
+        if ('error' in data) entry.reject(new Error(data.error))
+        else entry.resolve(data.result)
+      }
+      worker.onerror = (error) => {
+        for (const entry of waiting.values()) entry.reject(new Error(error.message || 'the engine worker failed'))
+        waiting.clear()
+      }
+      engine.send = (request, transfer = []) =>
+        new Promise((resolve, reject) => {
+          const id = next++
+          waiting.set(id, { resolve, reject })
+          worker.postMessage({ id, request }, transfer)
+        })
+      const offscreen = canvas.transferControlToOffscreen()
+      const info = (await engine.send({ op: 'init', canvas: offscreen, width, height, webgl }, [offscreen])) as EngineInfo
+      engine.info = { ...info, threaded: true }
+    } else {
+      const { EngineHost } = await import('./host')
+      const host = new EngineHost(event)
+      engine.send = (request) => host.handle(request)
+      const info = (await engine.send({ op: 'init', canvas, width, height, webgl })) as EngineInfo
+      engine.info = { ...info, threaded: false }
+    }
+    return engine
+  }
+
+  addAssets(files: string[]) {
+    return this.send({ op: 'assets', files }) as Promise<({ ok: true; id: string } | { ok: false; message: string })[]>
+  }
+  addPlaces(files: string[]) {
+    return this.send({ op: 'places', files }) as Promise<({ ok: true; id: string } | { ok: false; message: string })[]>
+  }
+  addData(path: string, bytes: ArrayBuffer) {
+    return this.send({ op: 'data', path, bytes }, [bytes])
+  }
+  assetSchema(id: string) {
+    return this.send({ op: 'assetSchema', id }) as Promise<NodeType>
+  }
+  open(json: string) {
+    return this.send({ op: 'open', json }) as Promise<{ ok: boolean; error?: { text: string } }>
+  }
+  update(json: string) {
+    return this.send({ op: 'update', json }) as Promise<{ ok: boolean; error?: { text: string } }>
+  }
+  setOverride(name: string, value: unknown) {
+    return this.send({ op: 'override', name, value: JSON.stringify(value ?? null) })
+  }
+
+  /**
+   * Cooks the open graph. Only one cook runs at a time; while one runs, the
+   * newest request waits and older waiting ones are dropped (they resolve to
+   * null), so dragging a slider never queues up stale cooks.
+   */
+  cook(frame: number, fps: number, seed: number, node = ''): Promise<CookResult | null> {
+    return this.serial(() => this.send({ op: 'cook', frame, fps, seed, node }) as Promise<CookResult>)
+  }
+  /** Cooks the open story at `time` seconds; `useCamera` also looks through the shot's camera. */
+  storyFrame(time: number, useCamera: boolean): Promise<StoryFrame | null> {
+    return this.serial(() => this.send({ op: 'storyFrame', time, useCamera }) as Promise<StoryFrame>)
+  }
+  get busy() {
+    return this.cooking
+  }
+
+  private serial<T>(run: () => Promise<T>): Promise<T | null> {
+    return new Promise((resolve, reject) => {
+      const start = () => {
+        this.cooking = true
+        // The next request starts before this one's caller hears back, so
+        // `busy` is already right when they look.
+        const finish = () => {
+          const queued = this.queued
+          this.queued = null
+          this.cooking = false
+          queued?.start()
+        }
+        run().then(
+          (value) => {
+            finish()
+            resolve(value)
+          },
+          (error) => {
+            finish()
+            reject(error)
+          },
+        )
+      }
+      if (!this.cooking) return start()
+      // Whoever was waiting has been superseded.
+      this.queued?.cancel()
+      this.queued = { start, cancel: () => resolve(null) }
+    })
+  }
+
+  loadStory(json: string) {
+    return this.send({ op: 'loadStory', json }) as Promise<StoryInfo | { ok: false; error: { text: string } }>
+  }
+  closeStory() {
+    return this.send({ op: 'closeStory' })
+  }
+  setCamera(camera: Camera, time: number) {
+    void this.send({ op: 'camera', camera, time })
+  }
+  setAnimate(on: boolean) {
+    void this.send({ op: 'animate', on })
+  }
+  resize(width: number, height: number) {
+    void this.send({ op: 'resize', width, height })
+  }
+  setExposure(stops: number) {
+    void this.send({ op: 'exposure', stops })
+  }
+  setShadows(on: boolean) {
+    void this.send({ op: 'shadows', on })
+  }
+  exportObj() {
+    return this.send({ op: 'exportObj' }) as Promise<string>
+  }
+  exportGlb() {
+    return this.send({ op: 'exportGlb' }) as Promise<Uint8Array>
+  }
+  pathTrace(width: number, height: number, samples: number, camera: Camera, time: number) {
+    return this.send({ op: 'pathTrace', width, height, samples, camera, time }) as Promise<Uint8Array>
+  }
+}

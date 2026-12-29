@@ -1,0 +1,38 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "golf/flag",
+    "name": "Golf flag",
+    "category": "golf",
+    "tags": ["golf", "flag", "pin", "flagstick", "green", "hole", "cup"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A flagstick standing in the cup of a golf green: a banded stick, a pennant that carries `flex` for wind, and the white cup sunk 10 cm below the turf at the origin.",
+    "preview": {"camera": {"name": "preview", "position": [1.81, 1.54, 3.36], "target": [0.24, 1.01, 0.0], "fov": 35}},
+    "bounds": {"min": [-0.05, -0.1, -0.05], "max": [0.53, 2.13, 0.05]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 2.13, "min": 1, "max": 3, "doc": "Height of the stick above the green, in metres."},
+    {"name": "color", "type": "color", "default": [0.5776, 0.013, 0.013], "doc": "Colour of the flag."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the fold of the cloth."}
+  ],
+  "nodes": {
+    "all": {"type": "merge", "inputs": {"in": ["stick", "cloth", "cup", "ferrule"]}},
+    "cloth": {"type": "surface", "inputs": {"in": "cloth2"}, "params": {"name": "golf/flag/cloth-*", "base_color": "=ch(\"../color\")", "roughness": 0.75, "double_sided": true, "subsurface": 0.3}},
+    "cloth0": {"type": "grid", "params": {"size": [0.52, 0, 0.36], "centre": [0.27, 0, 0], "columns": 14, "rows": 6}},
+    "cloth1": {"type": "transform", "inputs": {"in": "cloth0"}, "params": {"rotate": [-90, 0, 0]}},
+    "cloth2": {"type": "wrangle", "inputs": {"in": "cloth1"}, "params": {"code": "u = @P.x / 0.52; @P.z = sin(u * 7 + ch(\"../seed\")) * 0.035 * u; @P.y = @P.y - u * u * 0.05 + ch(\"../height\") - 0.2; @flex = u;"}},
+    "cup": {"type": "surface", "inputs": {"in": "cup_parts"}, "params": {"name": "golf/flag/cup-*", "base_color": [0.855, 0.855, 0.8228], "roughness": 0.4}},
+    "cup0": {"type": "tube", "params": {"radius": 0.054, "inner_radius": 0.05, "to": [0, 0.004, 0], "sides": 24, "from": [0, -0.1, 0]}},
+    "cup_parts": {"type": "merge", "inputs": {"in": ["cup0", "floor0"]}},
+    "ferrule": {"type": "surface", "inputs": {"in": "ferrule0"}, "params": {"name": "golf/flag/ferrule-*", "base_color": [0.3231, 0.3372, 0.3515], "roughness": 0.3, "metallic": 1}},
+    "ferrule0": {"type": "cylinder", "params": {"radius": 0.016, "to": [0, 0.03, 0], "sides": 10, "from": [0, -0.1, 0]}},
+    "floor0": {"type": "disc", "params": {"radius": 0.05, "centre": [0, -0.1, 0]}},
+    "out": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 40}},
+    "stick": {"type": "surface", "inputs": {"in": "stick0"}, "params": {"name": "golf/flag/stick-*", "base_color": [0.8963, 0.8796, 0.7913], "roughness": 0.35, "pattern": "stripes", "pattern_scale": 0.6, "pattern_direction": [0, 1, 0], "pattern_color": [0.0116, 0.0116, 0.0116], "pattern_roughness": 0.35}},
+    "stick0": {"type": "cylinder", "params": {"radius": 0.009, "to": [0, "=ch(\"../height\")", 0], "sides": 8, "from": [0, -0.1, 0]}}
+  },
+  "output": "out"
+}

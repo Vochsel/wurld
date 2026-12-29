@@ -1,0 +1,38 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "street/road-sign",
+    "name": "Warning sign",
+    "category": "street",
+    "tags": ["sign", "road sign", "warning", "traffic", "street", "pole"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A diamond warning sign on a galvanised pole: yellow with a black border and an exclamation mark, facing +Z.",
+    "preview": {"camera": {"name": "preview", "position": [1.37, 1.78, 4.24], "target": [0.0, 1.31, 0.01], "fov": 35}},
+    "bounds": {"min": [-0.42, 0.0, -0.03], "max": [0.42, 2.62, 0.04]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 2.2, "min": 1, "max": 4, "doc": "Height of the middle of the sign in metres."},
+    {"name": "color", "type": "color", "default": [0.8879, 0.5395, 0.0], "doc": "Colour of the sign face."}
+  ],
+  "nodes": {
+    "all": {"type": "merge", "inputs": {"in": ["pole", "plate", "mark"]}},
+    "mark": {"type": "surface", "inputs": {"in": "mark_parts"}, "params": {"name": "street/road-sign/mark-*", "base_color": [0.0056, 0.0056, 0.0056], "roughness": 0.5}},
+    "mark0": {"type": "box", "params": {"size": [0.07, 0.26, 0.004], "centre": [0, "=ch(\"../height\") + 0.04", 0.039]}},
+    "mark1": {"type": "sphere", "params": {"radius": 0.04, "scale": [1, 1, 0.08], "centre": [0, "=ch(\"../height\") - 0.16", 0.039], "columns": 12, "rows": 6}},
+    "mark_parts": {"type": "merge", "inputs": {"in": ["mark0", "mark1"]}},
+    "out": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 40}},
+    "plate": {"type": "transform", "inputs": {"in": "plate5"}, "params": {"translate": [0, "=ch(\"../height\")", 0.034], "rotate": [0, 0, 45]}},
+    "plate0": {"type": "box", "params": {"size": [0.6, 0.6, 0.006], "centre": [0, 0, 0]}},
+    "plate1": {"type": "inset", "inputs": {"in": "plate0"}, "params": {"amount": 0.12, "depth": 0.0, "inner_group": "face"}},
+    "plate2": {"type": "group", "inputs": {"in": "plate1"}, "params": {"name": "back", "facing": [0, 0, -1], "angle": 20}},
+    "plate3": {"type": "surface", "inputs": {"in": "plate2"}, "params": {"name": "street/road-sign/border-*", "base_color": [0.0056, 0.0056, 0.0056], "roughness": 0.5}},
+    "plate4": {"type": "surface", "inputs": {"in": "plate3"}, "params": {"name": "street/road-sign/face-*", "base_color": "=ch(\"../color\")", "roughness": 0.45, "group": "face"}},
+    "plate5": {"type": "surface", "inputs": {"in": "plate4"}, "params": {"name": "street/road-sign/back-*", "base_color": [0.2664, 0.2831, 0.2961], "roughness": 0.4, "metallic": 1, "group": "back"}},
+    "pole": {"type": "surface", "inputs": {"in": "pole0"}, "params": {"name": "street/road-sign/pole-*", "base_color": [0.3968, 0.4179, 0.4342], "roughness": 0.35, "metallic": 1}},
+    "pole0": {"type": "cylinder", "params": {"radius": 0.03, "to": [0, "=ch(\"../height\") + 0.3", 0], "sides": 10, "from": [0, 0, 0]}}
+  },
+  "output": "out"
+}

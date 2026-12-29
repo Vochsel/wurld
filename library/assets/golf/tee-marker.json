@@ -1,0 +1,30 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "golf/tee-marker",
+    "name": "Tee marker",
+    "category": "golf",
+    "tags": ["golf", "tee", "marker", "tee box", "teeing ground"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A tee marker: a dimpled, oversized golf ball on a peg pushed into the turf. Set two across a tee box, about 4.5 m apart; blue, white, red or yellow says which tee.",
+    "preview": {"camera": {"name": "preview", "position": [0.18, 0.18, 0.49], "target": [0.0, 0.04, 0.0], "fov": 35}},
+    "bounds": {"min": [-0.07, -0.1, -0.07], "max": [0.07, 0.17, 0.07]}
+  },
+  "params": [
+    {"name": "color", "type": "color", "default": [0.0137, 0.0782, 0.3916], "doc": "Colour of the marker: the tee it marks."}
+  ],
+  "nodes": {
+    "all": {"type": "merge", "inputs": {"in": ["ball", "peg"]}},
+    "ball": {"type": "surface", "inputs": {"in": "ball0"}, "params": {"name": "golf/tee-marker/ball-*", "base_color": "=ch(\"../color\")", "roughness": 0.3, "pattern": "noise", "pattern_scale": 0.014, "pattern_color": "=ch(\"../color\") * 0.55", "pattern_bump": -0.003, "pattern_roughness": 0.45}},
+    "ball0": {"type": "sphere", "params": {"radius": 0.075, "centre": [0, 0.1, 0], "kind": "ico", "subdivisions": 3}},
+    "foot0": {"type": "lathe", "params": {"points": "0,0 0.055,0 0.05,0.014 0.022,0.026 0,0.026", "sides": 16}},
+    "out": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 40}},
+    "peg": {"type": "surface", "inputs": {"in": "peg_parts"}, "params": {"name": "golf/tee-marker/peg-*", "base_color": [0.0116, 0.0116, 0.0116], "roughness": 0.5}},
+    "peg0": {"type": "cylinder", "params": {"radius": 0.013, "to": [0, 0.04, 0], "sides": 8, "from": [0, -0.1, 0]}},
+    "peg_parts": {"type": "merge", "inputs": {"in": ["peg0", "foot0"]}}
+  },
+  "output": "out"
+}

@@ -174,7 +174,8 @@ impl Evaluator {
 
         let cook_start = now();
         for level in needed.chunk_by(|&a, &b| jobs[a].level == jobs[b].level) {
-            let run = |&i: &usize| run_job(&jobs[i], &self.cache, context, self.validate);
+            let resolver = &*self.resolver;
+            let run = |&i: &usize| run_job(&jobs[i], &self.cache, context, self.validate, resolver);
             #[cfg(feature = "parallel")]
             let results: Vec<_> = {
                 use rayon::prelude::*;
@@ -264,21 +265,43 @@ impl Evaluator {
     }
 }
 
-fn now() -> Option<std::time::Instant> {
-    // There is no clock on wasm32-unknown-unknown; times read as zero there.
-    #[cfg(target_arch = "wasm32")]
-    return None;
-    #[cfg(not(target_arch = "wasm32"))]
-    Some(std::time::Instant::now())
+static CLOCK: std::sync::OnceLock<fn() -> f64> = std::sync::OnceLock::new();
+
+/// Gives the evaluator a clock for cook times: a function that returns
+/// seconds from any fixed start. The standard library has no clock on
+/// wasm32-unknown-unknown, where times read as zero until a host sets one
+/// (the browser build passes `performance.now`). The first call wins.
+pub fn set_clock(clock: fn() -> f64) {
+    let _ = CLOCK.set(clock);
 }
 
-fn seconds_since(start: Option<std::time::Instant>) -> f64 {
-    start.map_or(0.0, |s| s.elapsed().as_secs_f64())
+/// Seconds from a fixed start.
+fn now() -> f64 {
+    if let Some(clock) = CLOCK.get() {
+        return clock();
+    }
+    #[cfg(target_arch = "wasm32")]
+    return 0.0;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    }
+}
+
+fn seconds_since(start: f64) -> f64 {
+    (now() - start).max(0.0)
 }
 
 type JobResult = Result<(Value, Option<State>, f64), GraphError>;
 
-fn run_job(job: &Job, cache: &HashMap<u64, Entry>, context: &CookContext, validate: bool) -> JobResult {
+fn run_job(
+    job: &Job,
+    cache: &HashMap<u64, Entry>,
+    context: &CookContext,
+    validate: bool,
+    resolver: &dyn AssetResolver,
+) -> JobResult {
     let start = now();
     let fetch = |hash: &u64| cache[hash].value.clone();
     let mut cook = Cook {
@@ -292,6 +315,7 @@ fn run_job(job: &Job, cache: &HashMap<u64, Entry>, context: &CookContext, valida
             .previous
             .map(|hash| (&cache[&hash].value, cache[&hash].state.as_ref())),
         next_state: None,
+        resolver,
     };
     let fail = |message: String| GraphError::Cook {
         node: job.path.clone(),

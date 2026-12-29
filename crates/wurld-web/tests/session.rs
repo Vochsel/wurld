@@ -1,0 +1,238 @@
+//! The session API against the real library: open a place, edit it, cook it,
+//! play its story and draw it.
+
+use serde_json::Value as Json;
+use std::path::{Path, PathBuf};
+use wurld_web::Engine;
+
+fn library() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library")
+}
+
+fn files(folder: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// An engine holding every asset, place and data file of the library.
+fn engine() -> Engine {
+    let mut engine = Engine::new();
+    let root = library();
+    let mut all = Vec::new();
+    files(&root, &mut all);
+    all.sort();
+    for path in all {
+        let relative = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let is_json = relative.ends_with(".json");
+        if relative.starts_with("assets/") && is_json {
+            engine.add_asset(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        } else if relative.ends_with("/place.json") {
+            engine.add_place(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        } else if !relative.ends_with(".story.json") {
+            engine.add_data(&relative, std::fs::read(&path).unwrap());
+        }
+    }
+    engine
+}
+
+fn parse(text: String) -> Json {
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn opens_edits_and_cooks_a_place() {
+    let mut engine = engine();
+    let place = std::fs::read_to_string(library().join("places/pebble-flat/place.json")).unwrap();
+    let opened = parse(engine.set_graph(&place));
+    assert_eq!(
+        (opened["ok"].as_bool(), opened["kind"].as_str()),
+        (Some(true), Some("place"))
+    );
+    assert!(opened["params"].as_array().unwrap().iter().any(|p| p["name"] == "hour"));
+    assert_eq!(parse(engine.check(0.0, 0))["ok"], true);
+
+    let cooked = parse(engine.cook_open(0.0, 24.0, 0, ""));
+    assert_eq!(cooked["ok"], true, "{cooked}");
+    assert_eq!(cooked["type"], "scene");
+    assert!(cooked["stats"]["nodes"].as_array().unwrap().len() > 3);
+    let scene = &cooked["scene"];
+    assert!(scene["instances"].as_u64().unwrap() > 10, "{scene}");
+    assert!(scene["bounds"]["max"][0].as_f64().unwrap() > 1.0);
+    assert_eq!(scene["cameras"][0]["name"], "main");
+    let (_, version) = engine.scene().unwrap();
+
+    // Cooking again is all cache.
+    let again = parse(engine.cook_open(0.0, 24.0, 0, ""));
+    assert_eq!(again["stats"]["nodes"].as_array().unwrap().len(), 0, "{again}");
+
+    // An override of a place parameter changes the result.
+    let before = scene["instances"].as_u64().unwrap();
+    engine.set_override("stones", "12").unwrap();
+    let fewer = parse(engine.cook_open(0.0, 24.0, 0, ""));
+    assert!(fewer["scene"]["instances"].as_u64().unwrap() < before);
+    assert!(engine.scene().unwrap().1 > version);
+    engine.set_override("stones", "null").unwrap();
+
+    // A node parameter with an error names the node and the parameter.
+    let graph: Json = serde_json::from_str(&engine.graph_json().unwrap()).unwrap();
+    let (name, _) = graph["nodes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, node)| node["type"] == "scatter")
+        .expect("the place scatters");
+    engine.set_param(name, "count", "\"=nonsense(\"").unwrap();
+    let failed = parse(engine.cook_open(0.0, 24.0, 0, ""));
+    assert_eq!(failed["ok"], false);
+    assert_eq!(
+        (failed["error"]["top"].as_str(), failed["error"]["param"].as_str()),
+        (Some(name.as_str()), Some("count"))
+    );
+    assert!(failed["error"]["text"].as_str().unwrap().contains(name.as_str()));
+    engine.set_param(name, "count", "40").unwrap();
+    let fixed = parse(engine.cook_open(0.0, 24.0, 0, ""));
+    assert_eq!(fixed["ok"], true, "{fixed}");
+
+    // Any node can be cooked and shown on its own.
+    let node = parse(engine.cook_open(0.0, 24.0, 0, name));
+    assert_eq!(
+        (node["ok"].as_bool(), node["type"].as_str()),
+        (Some(true), Some("geometry"))
+    );
+    assert!(parse(engine.cook_open(0.0, 24.0, 0, "no-such-node"))["error"]["text"].is_string());
+
+    // Structural errors come back as data too.
+    assert_eq!(parse(engine.update_graph("{ nonsense"))["ok"], false);
+    assert!(engine.set_param("no-such-node", "x", "1").is_err());
+    assert!(engine.export_obj().is_ok());
+}
+
+#[test]
+fn asset_schemas_and_previews() {
+    let mut engine = engine();
+    let schema = parse(engine.asset_schema("rock/boulder").unwrap());
+    assert_eq!(schema["name"], "asset:rock/boulder");
+    assert!(schema["params"].as_array().unwrap().iter().any(|p| p["name"] == "seed"));
+    assert!(schema["meta"]["description"].as_str().unwrap().len() > 10);
+    assert!(engine.asset_schema("rock/none").is_err());
+
+    // An asset on its own is shown under a default sky, framed.
+    let asset = std::fs::read_to_string(library().join("assets/rock/boulder.json")).unwrap();
+    assert_eq!(parse(engine.set_graph(&asset))["kind"], "asset");
+    let cooked = parse(engine.cook_open(0.0, 24.0, 0, ""));
+    assert_eq!(cooked["type"], "geometry", "{cooked}");
+    let framing = &cooked["scene"]["framing"];
+    assert!(framing["position"][1].as_f64().unwrap() > 0.0 && framing["fov"].as_f64().unwrap() > 10.0);
+
+    // A material is shown on a ball.
+    let material = r#"{ "wurld": 1, "output": "m", "nodes": { "m": { "type": "material", "params": { "name": "test/red", "base_color": [1, 0, 0] } } } }"#;
+    assert_eq!(parse(engine.set_graph(material))["ok"], true);
+    let cooked = parse(engine.cook_open(0.0, 24.0, 0, ""));
+    assert_eq!(cooked["type"], "material", "{cooked}");
+    assert!(cooked["scene"]["polygons"].as_u64().unwrap() > 1000);
+}
+
+#[test]
+fn plays_a_story() {
+    let mut engine = engine();
+    let story = std::fs::read_to_string(library().join("places/pebble-flat/morning.story.json")).unwrap();
+    let info = parse(engine.load_story(&story));
+    assert_eq!(info["ok"], true, "{info}");
+    let shots = info["shots"].as_array().unwrap();
+    assert!(shots.len() >= 2 && info["duration"].as_f64().unwrap() > 1.0);
+    assert_eq!(shots[1]["start"], shots[0]["duration"]);
+
+    let first = parse(engine.story_frame(1.5));
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["shot"]["id"], shots[0]["id"]);
+    assert!(first["camera"]["position"].is_array());
+    let later = parse(engine.story_frame(shots[1]["start"].as_f64().unwrap() + 0.1));
+    assert_eq!(later["shot"]["id"], shots[1]["id"]);
+    assert_ne!(first["camera"]["position"], later["camera"]["position"]);
+    assert_eq!(parse(engine.story_frame(1e6))["ok"], false);
+    engine.close_story();
+    assert_eq!(parse(engine.story_frame(0.0))["ok"], false);
+}
+
+/// Draws the library's places with the realtime renderer. Set
+/// `WURLD_TEST_IMAGES` to a folder to keep the frames as PPM files.
+#[test]
+fn draws_every_place() {
+    const LAVAPIPE: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
+    if std::env::var_os("VK_ICD_FILENAMES").is_none() && Path::new(LAVAPIPE).exists() {
+        // SAFETY: no other thread of this test binary reads or writes this variable.
+        unsafe { std::env::set_var("VK_ICD_FILENAMES", LAVAPIPE) };
+    }
+    let (width, height) = (640, 360);
+    let settings = wurld_gpu::GpuSettings {
+        width,
+        height,
+        ..Default::default()
+    };
+    let mut renderer = match pollster::block_on(wurld_gpu::Renderer::new_headless(settings)) {
+        Ok(renderer) => renderer,
+        Err(wurld_gpu::GpuError::NoAdapter(reason)) if std::env::var_os("WURLD_REQUIRE_GPU").is_none() => {
+            eprintln!("skipped: no graphics adapter ({reason})");
+            return;
+        }
+        Err(error) => panic!("{error}"),
+    };
+    let mut engine = engine();
+    let mut places = Vec::new();
+    files(&library().join("places"), &mut places);
+    places.sort();
+    let mut drawn = 0;
+    for path in places.iter().filter(|p| p.ends_with("place.json")) {
+        let id = path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            parse(engine.set_graph(&std::fs::read_to_string(path).unwrap()))["ok"],
+            true,
+            "{id}"
+        );
+        let cooked = parse(engine.cook_open(0.0, 24.0, 0, ""));
+        assert_eq!(cooked["ok"], true, "{id}: {cooked}");
+        eprintln!(
+            "{id}: {} instances of {} meshes, {} polygons",
+            cooked["scene"]["instances"], cooked["scene"]["meshes"], cooked["scene"]["polygons"]
+        );
+        let (scene, _) = engine.scene().unwrap();
+        let camera = scene
+            .cameras
+            .first()
+            .cloned()
+            .unwrap_or_else(|| serde_json::from_value(cooked["scene"]["framing"].clone()).unwrap());
+        renderer.set_scene(scene).unwrap();
+        renderer.render(&camera, 2.0).unwrap();
+        let pixels = pollster::block_on(renderer.read_rgba8()).unwrap();
+        // Something is in the picture: it is not one flat colour.
+        let first = &pixels[..3];
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[..3].iter().zip(first).any(|(a, b)| a.abs_diff(*b) > 24)),
+            "{id}"
+        );
+        if let Some(folder) = std::env::var_os("WURLD_TEST_IMAGES") {
+            let mut out = format!("P6\n{width} {height}\n255\n").into_bytes();
+            out.extend(pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(Path::new(&folder).join(format!("place-{id}.ppm")), out).unwrap();
+        }
+        drawn += 1;
+    }
+    assert!(drawn > 0);
+}

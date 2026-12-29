@@ -1,0 +1,247 @@
+{
+  "building/cottage": {
+    "file": "building/cottage.png",
+    "name": "Weatherboard cottage",
+    "hash": "7c796456b797f5c2"
+  },
+  "building/shed": {
+    "file": "building/shed.png",
+    "name": "Machinery shed",
+    "hash": "1ebde2eede3be414"
+  },
+  "building/shopfront": {
+    "file": "building/shopfront.png",
+    "name": "Main street shop",
+    "hash": "a9739c942fe31c13"
+  },
+  "building/terrace-house": {
+    "file": "building/terrace-house.png",
+    "name": "Terrace house",
+    "hash": "aadda8cb2a9ae2dc"
+  },
+  "building/tower-block": {
+    "file": "building/tower-block.png",
+    "name": "Tower block",
+    "hash": "d4ef8e95cd2b8cd0"
+  },
+  "furniture/chair": {
+    "file": "furniture/chair.png",
+    "name": "Timber chair",
+    "hash": "9748df4115b15726"
+  },
+  "furniture/park-bench": {
+    "file": "furniture/park-bench.png",
+    "name": "Park bench",
+    "hash": "4473533aa3be6f28"
+  },
+  "furniture/picnic-table": {
+    "file": "furniture/picnic-table.png",
+    "name": "Picnic table",
+    "hash": "e16a4db4fa70ffc3"
+  },
+  "furniture/table": {
+    "file": "furniture/table.png",
+    "name": "Timber table",
+    "hash": "3a854065458d8806"
+  },
+  "fx/campfire": {
+    "file": "fx/campfire.png",
+    "name": "Campfire",
+    "hash": "60a1e8fc4febe6f6"
+  },
+  "fx/flock": {
+    "file": "fx/flock.png",
+    "name": "Flock of birds",
+    "hash": "19b4786579da8a4c"
+  },
+  "fx/rain": {
+    "file": "fx/rain.png",
+    "name": "Rain",
+    "hash": "017c5afd088cfe4f"
+  },
+  "fx/smoke-plume": {
+    "file": "fx/smoke-plume.png",
+    "name": "Smoke plume",
+    "hash": "9ee74e433f770252"
+  },
+  "fx/sparks": {
+    "file": "fx/sparks.png",
+    "name": "Sparks",
+    "hash": "d9ba9351b2f2dbd3"
+  },
+  "golf/ball-washer": {
+    "file": "golf/ball-washer.png",
+    "name": "Ball washer",
+    "hash": "483f91ec0727894e"
+  },
+  "golf/flag": {
+    "file": "golf/flag.png",
+    "name": "Golf flag",
+    "hash": "120013d4b7120b4f"
+  },
+  "golf/tee-marker": {
+    "file": "golf/tee-marker.png",
+    "name": "Tee marker",
+    "hash": "bf351cb178373cc5"
+  },
+  "light/bollard-light": {
+    "file": "light/bollard-light.png",
+    "name": "Path light",
+    "hash": "ee5608e58b512a41"
+  },
+  "light/street-lamp": {
+    "file": "light/street-lamp.png",
+    "name": "Street lamp",
+    "hash": "541c9541604bd738"
+  },
+  "plant/bangalow-palm": {
+    "file": "plant/bangalow-palm.png",
+    "name": "Bangalow palm",
+    "hash": "eb4e359a73531423"
+  },
+  "plant/camphor": {
+    "file": "plant/camphor.png",
+    "name": "Camphor laurel",
+    "hash": "34e87546aa5aa8cc"
+  },
+  "plant/daisy": {
+    "file": "plant/daisy.png",
+    "name": "Daisies",
+    "hash": "e526a98cc1df7137"
+  },
+  "plant/fan-palm": {
+    "file": "plant/fan-palm.png",
+    "name": "Cabbage tree palm",
+    "hash": "6635c9f60b5c05dc"
+  },
+  "plant/fern": {
+    "file": "plant/fern.png",
+    "name": "Fern",
+    "hash": "55d7b713beadf3a9"
+  },
+  "plant/fig": {
+    "file": "plant/fig.png",
+    "name": "Fig tree",
+    "hash": "f3af2f33c3e8545c"
+  },
+  "plant/grass-tuft": {
+    "file": "plant/grass-tuft.png",
+    "name": "Grass tuft",
+    "hash": "e3172ebb592fbe7e"
+  },
+  "plant/gum": {
+    "file": "plant/gum.png",
+    "name": "Gum tree",
+    "hash": "dbb40c2c47eb7729"
+  },
+  "plant/pine": {
+    "file": "plant/pine.png",
+    "name": "Pine",
+    "hash": "d0fe2044a11438bc"
+  },
+  "plant/poinciana": {
+    "file": "plant/poinciana.png",
+    "name": "Poinciana",
+    "hash": "d05937f82ea6281e"
+  },
+  "plant/rainforest-tree": {
+    "file": "plant/rainforest-tree.png",
+    "name": "Rainforest tree",
+    "hash": "e9ccd6842ff7e920"
+  },
+  "plant/reed": {
+    "file": "plant/reed.png",
+    "name": "Reeds",
+    "hash": "c01605271dbb34b3"
+  },
+  "plant/shrub": {
+    "file": "plant/shrub.png",
+    "name": "Shrub",
+    "hash": "dea0ca6e965213e2"
+  },
+  "plant/tulip": {
+    "file": "plant/tulip.png",
+    "name": "Tulips",
+    "hash": "c9a1050cb8d90b08"
+  },
+  "plant/tussock": {
+    "file": "plant/tussock.png",
+    "name": "Tussock",
+    "hash": "515bbaa47e8164e6"
+  },
+  "prop/barrel": {
+    "file": "prop/barrel.png",
+    "name": "Oak barrel",
+    "hash": "a2d06cc9c03de51b"
+  },
+  "prop/crate": {
+    "file": "prop/crate.png",
+    "name": "Wooden crate",
+    "hash": "412640ae56848a9f"
+  },
+  "prop/potted-plant": {
+    "file": "prop/potted-plant.png",
+    "name": "Potted shrub",
+    "hash": "8d2d60c612330769"
+  },
+  "rock/boulder": {
+    "file": "rock/boulder.png",
+    "name": "Boulder",
+    "hash": "c4a4922dccfb6777"
+  },
+  "rock/outcrop": {
+    "file": "rock/outcrop.png",
+    "name": "Rock outcrop",
+    "hash": "9243bad33a02c4e3"
+  },
+  "street/bin": {
+    "file": "street/bin.png",
+    "name": "Litter bin",
+    "hash": "f76700c47ea71d71"
+  },
+  "street/bollard": {
+    "file": "street/bollard.png",
+    "name": "Bollard",
+    "hash": "cf196cfc844f3f47"
+  },
+  "street/road-sign": {
+    "file": "street/road-sign.png",
+    "name": "Warning sign",
+    "hash": "b2ff10ac05468520"
+  },
+  "street/traffic-cone": {
+    "file": "street/traffic-cone.png",
+    "name": "Traffic cone",
+    "hash": "b71be365527d7a16"
+  },
+  "structure/picket-fence": {
+    "file": "structure/picket-fence.png",
+    "name": "Picket fence",
+    "hash": "9eb10e72dfd6fc52"
+  },
+  "structure/stone-bridge": {
+    "file": "structure/stone-bridge.png",
+    "name": "Stone arch bridge",
+    "hash": "6a77dc98719643e8"
+  },
+  "structure/stone-wall": {
+    "file": "structure/stone-wall.png",
+    "name": "Dry stone wall",
+    "hash": "872b489d18d09f7e"
+  },
+  "structure/timber-fence": {
+    "file": "structure/timber-fence.png",
+    "name": "Timber post and rail fence",
+    "hash": "b76d8052518ba955"
+  },
+  "vehicle/car": {
+    "file": "vehicle/car.png",
+    "name": "Car",
+    "hash": "e23eed9c23f2549a"
+  },
+  "vehicle/golf-cart": {
+    "file": "vehicle/golf-cart.png",
+    "name": "Golf cart",
+    "hash": "b672f86ab5936946"
+  }
+}

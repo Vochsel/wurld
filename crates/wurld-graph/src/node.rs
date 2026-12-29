@@ -176,6 +176,7 @@ pub struct Cook<'a> {
     pub(crate) seed: u32,
     pub(crate) previous: Option<(&'a Value, Option<&'a State>)>,
     pub(crate) next_state: Option<State>,
+    pub(crate) resolver: &'a dyn crate::AssetResolver,
 }
 
 impl<'a> Cook<'a> {
@@ -244,6 +245,14 @@ impl<'a> Cook<'a> {
 
     pub fn fps(&self) -> f64 {
         self.fps
+    }
+
+    /// The bytes of a data file of the library, such as a survey. `path` is
+    /// relative to the library folder: `places/teven/survey/geo.bin`. It is
+    /// read through the evaluator's [`crate::AssetResolver`], so the same node
+    /// works natively (files) and in wasm (bytes the host put in memory).
+    pub fn data(&self, path: &str) -> Result<Arc<[u8]>, CookError> {
+        Ok(self.resolver.data(path)?)
     }
 
     fn port(&self, name: &str) -> &[Value] {

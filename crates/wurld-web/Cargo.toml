@@ -15,7 +15,19 @@ wurld-graph.workspace = true
 wurld-nodes.workspace = true
 wurld-anim.workspace = true
 wurld-render.workspace = true
-wurld-gpu.workspace = true
 wurld-io.workspace = true
 serde_json.workspace = true
-wasm-bindgen.workspace = true
+# The generated JavaScript must come from the same version of wasm-bindgen as
+# the command-line tool that `web/scripts/build-wasm.mjs` runs.
+wasm-bindgen = "=0.2.131"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wurld-gpu.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement", "OffscreenCanvas"] }
+console_error_panic_hook.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true
+wurld-gpu.workspace = true
