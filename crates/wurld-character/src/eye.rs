@@ -55,6 +55,11 @@ fn rings(angles: &[f32], at: impl Fn(f32, Vec2) -> Vec3) -> Geometry {
     geo
 }
 
+/// How far the cornea stands out at `t` iris radii from its middle, as a share of the eye's radius.
+pub fn cornea_bulge(t: f32) -> f32 {
+    0.055 * exp(-t * t * t * t * 0.9)
+}
+
 impl EyeLook {
     fn angles(&self) -> Vec<f32> {
         let iris = self.iris.to_radians();
@@ -130,8 +135,7 @@ impl EyeLook {
         let iris = self.iris.to_radians();
         rings(&self.angles(), |a, d| {
             let t = a / iris;
-            let bulge = 1.0 + 0.055 * exp(-t * t * t * t * 0.9);
-            let s = radius * bulge;
+            let s = radius * (1.0 + cornea_bulge(t));
             Vec3::new(d.x * s * sin(a), d.y * s * sin(a), s * cos(a))
         })
     }

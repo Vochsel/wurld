@@ -977,24 +977,44 @@ impl World {
             throughput *= sample.weight;
             if sample.entered {
                 let medium = Medium::new(base, material.scatter_radius);
-                let from = s.position - s.geometric_normal * 2e-5;
-                let out = walk(
-                    &medium,
-                    from,
-                    s.normal,
-                    128,
-                    || rng.f32(),
-                    |o, d, far| {
-                        self.accel
-                            .inside(self.root, &hit, s.material, o, d, far, time)
-                            .map(|h| (h.t, (h, o, d)))
-                    },
-                );
-                let Some((_, (h, from, along), weight)) = out else {
+                // Light that comes out where the skin rests on something, such as an eyelid on the
+                // eye, goes straight back in.
+                let touch = material.scatter_radius.max_element() * 0.5;
+                let mut enter = (s.position, s.geometric_normal, s.normal);
+                let mut out = None;
+                for _ in 0..12 {
+                    let Some((_, (h, from, along), weight)) = walk(
+                        &medium,
+                        enter.0 - enter.1 * 2e-5,
+                        enter.2,
+                        128,
+                        || rng.f32(),
+                        |o, d, far| {
+                            self.accel
+                                .inside(self.root, &hit, s.material, o, d, far, time)
+                                .map(|h| (h.t, (h, o, d)))
+                        },
+                    ) else {
+                        break;
+                    };
+                    throughput *= weight;
+                    let leaves = self.accel.surface(self.root, &h, from, along, time);
+                    let n = leaves.geometric_normal;
+                    let start = offset(leaves.position, n);
+                    let mut next = Hit::none(touch);
+                    let touching = self
+                        .accel
+                        .intersect(self.root, start, n, 0.0, time, 0, false, &mut next)
+                        && self.accel.surface(self.root, &next, start, n, time).curve.is_none();
+                    if !touching {
+                        out = Some(leaves);
+                        break;
+                    }
+                    enter = (leaves.position, n, leaves.normal);
+                }
+                let Some(s) = out else {
                     break;
                 };
-                throughput *= weight;
-                let s = self.accel.surface(self.root, &h, from, along, time);
                 let frame = Frame::new(s.normal);
                 let bsdf = Bsdf::default();
                 let vertex = Vertex::Surface {

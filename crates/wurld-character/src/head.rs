@@ -651,7 +651,7 @@ impl Complexion {
     }
 }
 
-fn libm_asin(x: f32) -> f32 {
+pub(crate) fn libm_asin(x: f32) -> f32 {
     let x = x.clamp(-1.0, 1.0);
     atan2(x, (1.0 - x * x).sqrt())
 }
