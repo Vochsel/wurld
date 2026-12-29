@@ -1,0 +1,29 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "structure/stone-bridge",
+    "name": "Stone arch bridge",
+    "category": "structure",
+    "tags": ["bridge", "arch", "stone", "masonry", "road", "creek", "crossing"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural, after legacy/worlds/teven/crossing.js and legacy/src/engine/masonry.js.",
+    "description": "A masonry road bridge: round arches of cut voussoirs, coursed spandrel walls, a string course, stone parapets with coping and a sealed road. It runs along X and stands on y = 0, the water or ground level.",
+    "preview": {"camera": {"name": "preview", "position": [16.09, 10.14, 30.27], "target": [0.0, 2.85, 0.0], "fov": 35}},
+    "bounds": {"min": [-10.01, 0.0, -2.82], "max": [10.01, 5.7, 2.82]}
+  },
+  "params": [
+    {"name": "span", "type": "float", "default": 7, "min": 3, "max": 25, "doc": "Clear span of each arch in metres."},
+    {"name": "rise", "type": "float", "default": 2.8, "min": 1, "max": 12, "doc": "Height of each arch from springing to crown, in metres."},
+    {"name": "width", "type": "float", "default": 5.5, "min": 2.5, "max": 14, "doc": "Width across the road in metres."},
+    {"name": "arches", "type": "int", "default": 2, "min": 1, "max": 8, "doc": "Number of arches."},
+    {"name": "springing", "type": "float", "default": 0.9, "min": 0, "max": 8, "doc": "Height at which the arches spring above the water, in metres."},
+    {"name": "stone_color", "type": "color", "default": [0.4508, 0.3712, 0.2623], "doc": "Colour of the stone."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."}
+  ],
+  "nodes": {
+    "out": {"type": "arch_bridge", "params": {"span": "=ch(\"../span\")", "rise": "=ch(\"../rise\")", "width": "=ch(\"../width\")", "arches": "=ch(\"../arches\")", "pier": "=ch(\"../span\") * 0.16", "abutment": "=ch(\"../span\") * 0.35", "springing": "=ch(\"../springing\")", "deck": 0.7, "parapet": 1.0, "color": "=ch(\"../stone_color\")", "seed": "=ch(\"../seed\")", "materials": "structure/stone-bridge"}}
+  },
+  "output": "out"
+}

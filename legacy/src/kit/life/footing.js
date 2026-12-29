@@ -1,9 +1,12 @@
 // Shoe dimensions differ even on actors using the same animation. Measure
 // the *skinned* plantar surface, including vertices shared by shin, ankle
 // and toes. The same inverse binds and 8-bit weights drive the GPU.
-import { Matrix4, Quaternion } from 'three'
+import { Matrix4, Quaternion, Vector3 } from 'three'
 
 const rotation = new Quaternion()
+const tilt = new Quaternion()
+const vertical = new Vector3(0, 1, 0)
+const normal = new Vector3()
 const plane = new Float64Array(16)
 
 function restOrientation(m, b) {
@@ -88,8 +91,11 @@ export function plant(m, X, W, q, moveFoot, sit, high, walk, size, width, ground
       dx = 0,
       dz = 0
     if (ground) {
-      const x = X[a] * width,
-        z = (X[a + 2] + 0.052) * width
+      // The initial IK pass can fall short when the downhill leg is
+      // straight. Sample the intended contact before lowering the pelvis.
+      const anchor = planted?.[anchors.length]
+      const x = (anchor?.[0] ?? X[a]) * width,
+        z = ((anchor?.[1] ?? X[a + 2]) + 0.052) * width
       const h = ground(x, z),
         front = ground(x, z + 0.158 * width),
         back = ground(x, z - 0.158 * width)
@@ -105,11 +111,24 @@ export function plant(m, X, W, q, moveFoot, sit, high, walk, size, width, ground
         d = ground(x + w, z - f)
       const top = Math.max(h, front, back, side, other, a0, b0, c, d)
       const bottom = Math.min(h, front, back, side, other, a0, b0, c, d)
-      // For a stair use the higher tread, never a ramp through the riser.
-      if (top - bottom > 0.043) floor = top / size
+      // A continuous bank can rise several centimetres across one shoe.
+      // Only use the upper tread if the corners disagree with the slope.
+      const riseX = (side - other) / 0.126
+      const riseZ = (front - back) / 0.316
+      const across = riseX * 0.109,
+        along = riseZ * 0.184
+      const step =
+        top - bottom > 0.043 &&
+        Math.max(
+          Math.abs(a0 - h + across - along),
+          Math.abs(b0 - h - across - along),
+          Math.abs(c - h + across + along),
+          Math.abs(d - h - across + along),
+        ) > 0.012
+      if (step) floor = top / size
       else {
-        dx = (side - other) / (0.126 * size)
-        dz = (front - back) / (0.316 * size)
+        dx = riseX / size
+        dz = riseZ / size
         floor =
           Math.max(
             h,
@@ -119,8 +138,22 @@ export function plant(m, X, W, q, moveFoot, sit, high, walk, size, width, ground
             other + dx * 0.063 * size,
           ) /
             size -
-          dx * X[a] -
-          dz * (X[a + 2] + 0.052)
+          dx * (x / width) -
+          dz * (z / width)
+        // Keep the recorded heel lift and toe angle relative to the
+        // supporting surface on the steep shoulders of a tiered green.
+        if (planted) {
+          const amount = Math.min(1, Math.max(0, (Math.hypot(dx, dz) - 0.09) / 0.08))
+          if (amount) {
+            const i = (b + 2) * 4
+            normal.set(-dx, 1, -dz).normalize()
+            tilt.setFromUnitVectors(vertical, normal)
+            rotation.fromArray(W, i)
+            tilt.multiply(rotation)
+            rotation.slerp(tilt, amount * amount * (3 - 2 * amount)).toArray(W, i)
+            moveFoot(b, X[a], X[a + 1], X[a + 2], 0, true)
+          }
+        }
       }
     }
     if (seated > 0.001) {

@@ -1,6 +1,6 @@
 [package]
 name = "wurld-fx"
-description = "WURLD effects: particles, smoke, ribbons and debris as deterministic simulations."
+description = "WURLD effects: particles, weather, smoke, trails, debris, flocks, water and cloth as deterministic simulations."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,8 @@ publish.workspace = true
 [dependencies]
 wurld-core.workspace = true
 wurld-graph.workspace = true
+# For the ground under things and paths to follow.
+wurld-anim.workspace = true
+
+[dev-dependencies]
+wurld-nodes.workspace = true

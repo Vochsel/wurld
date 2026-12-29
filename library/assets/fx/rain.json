@@ -1,0 +1,45 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "fx/rain",
+    "name": "Rain",
+    "category": "fx",
+    "tags": ["rain", "weather", "storm", "drizzle", "water"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: a function of time, with no simulation.",
+    "description": "A box of falling rain, slanted by the wind, with small splashes where drops land on the floor. Place the box round the camera or over the part of the place a shot sees. Any frame cooks on its own.",
+    "preview": { "camera": { "name": "preview", "position": [9, 2.2, 13], "target": [0, 3, 0], "fov": 40 } },
+    "bounds": { "min": [-8, 0, -8], "max": [8, 8, 8] }
+  },
+  "params": [
+    { "name": "size", "type": "vec3", "default": [16, 8, 16], "doc": "Extent of the box of rain in metres." },
+    { "name": "heaviness", "type": "float", "default": 1, "min": 0.05, "max": 10, "doc": "How hard it rains: 0.2 is drizzle, 1 steady rain, 4 a downpour." },
+    { "name": "wind", "type": "vec3", "default": [1.5, 0, 0.5], "doc": "Sideways velocity of the air in metres per second." },
+    { "name": "floor", "type": "float", "default": 0, "doc": "Height of the ground the rain lands on, in metres." },
+    { "name": "seed", "type": "int", "default": 0, "doc": "Changes where the drops fall." }
+  ],
+  "nodes": {
+    "water": {
+      "type": "material",
+      "params": { "name": "fx/rain", "base_color": [0.8, 0.85, 0.9], "roughness": 0.1, "emission": [0.75, 0.8, 0.85], "emission_strength": 0.25 },
+      "note": "A little light of its own stands in for the sky that real drops refract."
+    },
+    "out": {
+      "type": "rain",
+      "inputs": { "material": "water" },
+      "params": {
+        "count": "=ch(\"../size\").x * ch(\"../size\").y * ch(\"../size\").z * 1.5 * ch(\"../heaviness\")",
+        "size": "=ch(\"../size\")",
+        "centre": "=vec3(0, ch(\"../floor\") + ch(\"../size\").y * 0.5, 0)",
+        "floor": "=ch(\"../floor\")",
+        "speed": "=6 + 2 * min(ch(\"../heaviness\"), 2)",
+        "wind": "=ch(\"../wind\")",
+        "width": 0.003,
+        "seed": "=ch(\"../seed\")"
+      }
+    }
+  },
+  "output": "out"
+}

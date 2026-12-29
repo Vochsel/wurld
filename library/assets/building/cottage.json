@@ -1,0 +1,44 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/cottage",
+    "name": "Weatherboard cottage",
+    "category": "building",
+    "tags": ["house", "cottage", "weatherboard", "verandah", "rural", "dwelling", "australia"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural, after legacy/worlds/teven/cottages.js.",
+    "description": "A small weatherboard cottage with a corrugated iron gable roof, a front verandah on posts, sash windows, a panelled door and a brick chimney. The front faces +Z.",
+    "preview": {"camera": {"name": "preview", "position": [12.4, 9.51, 20.69], "target": [0.0, 2.8, 0.85], "fov": 35}},
+    "bounds": {"min": [-5.25, 0.0, -3.7], "max": [5.25, 5.6, 5.4]}
+  },
+  "params": [
+    {"name": "width", "type": "float", "default": 9.6, "min": 6, "max": 16, "doc": "Width of the front in metres."},
+    {"name": "depth", "type": "float", "default": 6.5, "min": 4, "max": 12, "doc": "Depth from front to back in metres."},
+    {"name": "wall_color", "type": "color", "default": [0.7913, 0.7379, 0.6038], "doc": "Colour of the weatherboards."},
+    {"name": "roof_color", "type": "color", "default": [0.2016, 0.0437, 0.0343], "doc": "Colour of the roof iron."},
+    {"name": "door_color", "type": "color", "default": [0.0284, 0.0685, 0.1022], "doc": "Colour of the doors."}
+  ],
+  "nodes": {
+    "all": {"type": "merge", "inputs": {"in": ["house", "veranda_roof_at", "deck", "posts", "chimney", "cap"]}},
+    "beam": {"type": "box", "params": {"size": ["=ch(\"../width\") * 0.98", 0.14, 0.08], "centre": [0, 2.38, "=ch(\"../depth\") / 2 + 1.9"]}},
+    "cap": {"type": "surface", "inputs": {"in": "cap0"}, "params": {"name": "building/cottage/chimney-cap-*", "base_color": [0.147, 0.1221, 0.0976], "roughness": 0.8}},
+    "cap0": {"type": "box", "params": {"size": [0.82, 0.1, 0.67], "centre": ["=-ch(\"../width\") * 0.28", 5.55, "=-ch(\"../depth\") * 0.12"]}},
+    "chimney": {"type": "surface", "inputs": {"in": "chimney0"}, "params": {"name": "building/cottage/chimney-*", "base_color": [0.2623, 0.0685, 0.0369], "pattern": "bricks", "pattern_scale": 0.23, "pattern_color": [0.5841, 0.5271, 0.4342], "roughness": 0.85}},
+    "chimney0": {"type": "box", "params": {"size": [0.7, 2.6, 0.55], "centre": ["=-ch(\"../width\") * 0.28", 4.2, "=-ch(\"../depth\") * 0.12"]}},
+    "deck": {"type": "surface", "inputs": {"in": "deck0"}, "params": {"name": "building/cottage/deck-*", "base_color": [0.2542, 0.1779, 0.117], "pattern": "boards", "pattern_scale": 0.12, "pattern_color": [0.0423, 0.0296, 0.0203], "pattern_direction": [1, 0, 0], "roughness": 0.8}},
+    "deck0": {"type": "box", "params": {"size": ["=ch(\"../width\")", 0.18, 2.0], "centre": [0, 0.09, "=ch(\"../depth\") / 2 + 1.0"]}},
+    "house": {"type": "building", "params": {"materials": "building/cottage", "width": "=ch(\"../width\")", "depth": "=ch(\"../depth\")", "floors": 1, "ground_height": 2.75, "bay_width": 2.4, "window_width": 0.42, "window_height": 0.48, "ground": "entrance", "sides": "windows", "bands": false, "cornice": 0, "awning": false, "finish": "weatherboard", "color": "=ch(\"../wall_color\")", "trim_color": [0.8879, 0.8632, 0.7913], "door_color": "=ch(\"../door_color\")", "roof": "gable", "pitch": 32, "overhang": 0.45, "roof_finish": "corrugated", "roof_color": "=ch(\"../roof_color\")", "panes": 2}},
+    "out": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 30}},
+    "post0": {"type": "box", "params": {"size": [0.1, 2.3, 0.1], "centre": ["=ch(\"../width\") * -0.48", 1.3, "=ch(\"../depth\") / 2 + 1.9"]}},
+    "post1": {"type": "box", "params": {"size": [0.1, 2.3, 0.1], "centre": ["=ch(\"../width\") * -0.16", 1.3, "=ch(\"../depth\") / 2 + 1.9"]}},
+    "post2": {"type": "box", "params": {"size": [0.1, 2.3, 0.1], "centre": ["=ch(\"../width\") * 0.16", 1.3, "=ch(\"../depth\") / 2 + 1.9"]}},
+    "post3": {"type": "box", "params": {"size": [0.1, 2.3, 0.1], "centre": ["=ch(\"../width\") * 0.48", 1.3, "=ch(\"../depth\") / 2 + 1.9"]}},
+    "posts": {"type": "surface", "inputs": {"in": "posts_parts"}, "params": {"name": "building/cottage/veranda-post-*", "base_color": [0.8879, 0.8632, 0.7913], "roughness": 0.5}},
+    "posts_parts": {"type": "merge", "inputs": {"in": ["post0", "post1", "post2", "post3", "beam"]}},
+    "veranda_roof": {"type": "roof", "params": {"roof": "skillion", "width": "=ch(\"../width\")", "depth": 2.0, "pitch": 9, "overhang": 0.15, "roof_finish": "corrugated", "roof_color": "=ch(\"../roof_color\")", "trim_color": [0.8879, 0.8632, 0.7913], "gable_infill": false, "materials": "building/cottage"}},
+    "veranda_roof_at": {"type": "transform", "inputs": {"in": "veranda_roof"}, "params": {"translate": [0, 2.42, "=ch(\"../depth\") / 2 + 1.0"]}}
+  },
+  "output": "out"
+}

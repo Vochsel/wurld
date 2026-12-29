@@ -12,7 +12,7 @@
     "dub": "node tools/dub.mjs",
     "preview": "vite preview",
     "test": "node --test tests/*.test.mjs",
-    "test:browser": "npm run build && node tools/test-viewer.mjs",
+    "test:browser": "npm run build && node tools/test-viewer.mjs && node tools/test-venue.mjs",
     "test:all": "npm test && npm run test:browser",
     "check:film": "node tools/check-film.mjs"
   },

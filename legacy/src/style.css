@@ -120,6 +120,7 @@ a {
 }
 #stage,
 #still,
+#venue,
 #ui,
 #hud,
 #veil {
@@ -138,6 +139,15 @@ a {
   cursor: grabbing;
 }
 #still {
+  pointer-events: none;
+  opacity: 0;
+}
+/* The kit holds the last picture here while the next one fades in. */
+#venue .veil {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
   pointer-events: none;
   opacity: 0;
 }

@@ -65,6 +65,11 @@ await browserTest(
           if (a.key) {
             const entry = [...window.views.places, ...window.views.stops].find((s) => s.key === a.key)
             if (!entry) throw new Error('Unknown view in ' + W.id + ' ' + a.key)
+            if (W.kind === 'venue') {
+              W.show(entry)
+              W.frame(0)
+              return
+            }
             const { eye, aim, fov } = entry.pose
             W.cam.position.copy(eye)
             W.cam.fov = fov
@@ -93,7 +98,7 @@ await browserTest(
             pixel = new Uint8Array(4)
           const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
           if (W.crowd?.failed?.length) throw new Error('Missing people ' + W.crowd.failed.join(', '))
-          W.post.forget()
+          W.post?.forget()
           // Freeze the simulation. Projection jitter still samples the pixel area.
           await window.settleFrame(frames)
           const image = W.rd.domElement.toDataURL('image/jpeg', 0.96)

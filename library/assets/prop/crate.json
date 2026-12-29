@@ -1,0 +1,49 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "prop/crate",
+    "name": "Wooden crate",
+    "category": "prop",
+    "tags": ["crate", "box", "wood", "cargo", "storage", "prop"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A slatted timber packing crate with corner posts, rails and diagonal braces.",
+    "preview": {"camera": {"name": "preview", "position": [1.23, 1.1, 1.75], "target": [0.0, 0.4, 0.0], "fov": 35}},
+    "bounds": {"min": [-0.4, 0.0, -0.4], "max": [0.4, 0.8, 0.4]}
+  },
+  "params": [
+    {"name": "size", "type": "float", "default": 0.8, "min": 0.3, "max": 2, "doc": "Edge length in metres."},
+    {"name": "color", "type": "color", "default": [0.3968, 0.2346, 0.0976], "doc": "Colour of the timber."}
+  ],
+  "nodes": {
+    "all": {"type": "merge", "inputs": {"in": ["body", "frame"]}},
+    "body": {"type": "surface", "inputs": {"in": "body0"}, "params": {"name": "prop/crate/board-*", "base_color": "=ch(\"../color\")", "roughness": 0.8, "pattern": "boards", "pattern_scale": "=ch(\"../size\") / 6", "pattern_direction": [0, 1, 0], "pattern_color": "=ch(\"../color\") * 0.3"}},
+    "body0": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.94", "=ch(\"../size\") * 0.94", "=ch(\"../size\") * 0.94"], "centre": [0, "=ch(\"../size\") / 2", 0]}},
+    "brace0": {"type": "box", "params": {"size": ["=ch(\"../size\") * 1.12", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.1 * 0.4"], "centre": [0, 0, 0]}},
+    "brace1": {"type": "box", "params": {"size": ["=ch(\"../size\") * 1.12", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.1 * 0.4"], "centre": [0, 0, 0]}},
+    "brace_at0": {"type": "transform", "inputs": {"in": "brace0"}, "params": {"translate": [0, "=ch(\"../size\") / 2", "=-1 * ch(\"../size\") * 0.478"], "rotate": [0, 0, -45]}},
+    "brace_at1": {"type": "transform", "inputs": {"in": "brace1"}, "params": {"translate": [0, "=ch(\"../size\") / 2", "=1 * ch(\"../size\") * 0.478"], "rotate": [0, 0, 45]}},
+    "bracex0": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1 * 0.4", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 1.12"], "centre": [0, 0, 0]}},
+    "bracex1": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1 * 0.4", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 1.12"], "centre": [0, 0, 0]}},
+    "bracex_at0": {"type": "transform", "inputs": {"in": "bracex0"}, "params": {"translate": ["=-1 * ch(\"../size\") * 0.478", "=ch(\"../size\") / 2", 0], "rotate": [-45, 0, 0]}},
+    "bracex_at1": {"type": "transform", "inputs": {"in": "bracex1"}, "params": {"translate": ["=1 * ch(\"../size\") * 0.478", "=ch(\"../size\") / 2", 0], "rotate": [45, 0, 0]}},
+    "frame": {"type": "surface", "inputs": {"in": "frame_parts"}, "params": {"name": "prop/crate/frame-*", "base_color": "=ch(\"../color\") * 0.8", "roughness": 0.7, "pattern": "grain", "pattern_scale": 0.02, "pattern_roughness": 0.85, "pattern_color": "=ch(\"../color\") * 0.4"}},
+    "frame_parts": {"type": "merge", "inputs": {"in": ["post0", "post1", "post2", "post3", "rx00", "rz00", "rx01", "rz01", "rx10", "rz10", "rx11", "rz11", "brace_at0", "bracex_at0", "brace_at1", "bracex_at1"]}},
+    "out": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 40}},
+    "post0": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1", "=ch(\"../size\")", "=ch(\"../size\") * 0.1"], "centre": ["=-1 * ch(\"../size\") * 0.45", "=ch(\"../size\") / 2", "=-1 * ch(\"../size\") * 0.45"]}},
+    "post1": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1", "=ch(\"../size\")", "=ch(\"../size\") * 0.1"], "centre": ["=1 * ch(\"../size\") * 0.45", "=ch(\"../size\") / 2", "=-1 * ch(\"../size\") * 0.45"]}},
+    "post2": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1", "=ch(\"../size\")", "=ch(\"../size\") * 0.1"], "centre": ["=-1 * ch(\"../size\") * 0.45", "=ch(\"../size\") / 2", "=1 * ch(\"../size\") * 0.45"]}},
+    "post3": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1", "=ch(\"../size\")", "=ch(\"../size\") * 0.1"], "centre": ["=1 * ch(\"../size\") * 0.45", "=ch(\"../size\") / 2", "=1 * ch(\"../size\") * 0.45"]}},
+    "rx00": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.8", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.1 * 0.5"], "centre": [0, "=ch(\"../size\") * 0.05", "=-1 * ch(\"../size\") * 0.475"]}},
+    "rx01": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.8", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.1 * 0.5"], "centre": [0, "=ch(\"../size\") * 0.05", "=1 * ch(\"../size\") * 0.475"]}},
+    "rx10": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.8", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.1 * 0.5"], "centre": [0, "=ch(\"../size\") * 0.95", "=-1 * ch(\"../size\") * 0.475"]}},
+    "rx11": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.8", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.1 * 0.5"], "centre": [0, "=ch(\"../size\") * 0.95", "=1 * ch(\"../size\") * 0.475"]}},
+    "rz00": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1 * 0.5", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.8"], "centre": ["=-1 * ch(\"../size\") * 0.475", "=ch(\"../size\") * 0.05", 0]}},
+    "rz01": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1 * 0.5", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.8"], "centre": ["=1 * ch(\"../size\") * 0.475", "=ch(\"../size\") * 0.05", 0]}},
+    "rz10": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1 * 0.5", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.8"], "centre": ["=-1 * ch(\"../size\") * 0.475", "=ch(\"../size\") * 0.95", 0]}},
+    "rz11": {"type": "box", "params": {"size": ["=ch(\"../size\") * 0.1 * 0.5", "=ch(\"../size\") * 0.1", "=ch(\"../size\") * 0.8"], "centre": ["=1 * ch(\"../size\") * 0.475", "=ch(\"../size\") * 0.95", 0]}}
+  },
+  "output": "out"
+}

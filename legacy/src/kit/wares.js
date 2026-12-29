@@ -20,10 +20,11 @@ export function painted(sh, air, solid) {
 export const SHEEN = (most, base, edge, extra = '') => `float graze = 1. - abs(dot(normal, normalize(vViewPosition))); diffuseColor.a = min(${most}, ${base} + ${edge} * pow(graze, 3.) ${extra} + .3 * dot(reflectedLight.directSpecular + reflectedLight.indirectSpecular, vec3(.33)));\n#include <opaque_fragment>`
 
 const HIDE = 'if ((modelMatrix * vec4(instanceMatrix[3].xyz, 1.)).y > high - .03) transformed *= 0.;'
-function materials(keep, air, plane, pantry = air?.film?.pantry) {
+// plane: what hides or slices the things in a room; roof: what slices the poles of a building that has nothing else to hide
+function materials(keep, air, plane, roof, pantry = air?.film?.pantry) {
   const high = { get value() { return plane ? plane.constant : 1e5 } }, made = {}
   const make = (kind) => {
-    const clear = kind === 'clear' || kind === 'clearcut', cut = kind === 'cut' || kind === 'clearcut', mt = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: clear ? 0.06 : 0.82, side: THREE.DoubleSide, ...(clear ? { transparent: true, depthWrite: false } : {}), ...(cut && plane ? { clippingPlanes: [plane], clipShadows: true } : {}) })); if (!air) mt.defines.MOVING = ''
+    const clear = kind === 'clear' || kind === 'clearcut', cut = kind === 'cut' || kind === 'clearcut' || kind === 'sliced', at = kind === 'sliced' ? roof : plane, mt = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: clear ? 0.06 : 0.82, side: THREE.DoubleSide, ...(clear ? { transparent: true, depthWrite: false } : {}), ...(cut && at ? { clippingPlanes: [at], clipShadows: true } : {}) })); if (!air) mt.defines.MOVING = ''
     mt.onBeforeCompile = (sh) => { sh.uniforms.high = high; sh.vertexShader = TINTS.decl + 'varying vec2 vSt; varying vec3 vWo; uniform float high;\n' + sh.vertexShader.replace('#include <color_vertex>', TINTS.color).replace('#include <begin_vertex>', `#include <begin_vertex>\nvSt = vec2(0.); ${cut || !plane ? '' : HIDE} vWo = (modelMatrix * instanceMatrix * vec4(transformed, 1.)).xyz;`)
       painted(sh, air, cut && !clear ? '#6b5f52' : null)
       if (clear) {
@@ -46,8 +47,8 @@ const tint = (a, i, o) => a.setXYZW(i, o.c.r, o.c.g, o.c.b, o.m)
 
 export const place = (p, out = M) => out.compose(P.set(p.u, p.y, -p.v), Q.setFromEuler(E.set(p.tilt || 0, p.r, p.roll || 0)), S.set(...p.s))
 // kit.props -> meshes in g
-export function stock(props, g, plane, keep, air) {
-  const by = new Map(); for (const p of props) { const k = p.name; (by.get(k) || by.set(k, []).get(k)).push(p); p.at = [] } const mat = materials(keep, air, plane), all = []
+export function stock(props, g, plane, keep, air, roof = plane) {
+  const by = new Map(); for (const p of props) { const k = p.name; (by.get(k) || by.set(k, []).get(k)).push(p); p.at = [] } const mat = materials(keep, air, plane, roof), all = []
   const pantry = air?.film?.pantry
   pantry?.ground(props, g, keep, plane)
   if (air?.film?.interactive && (by.has('treadmill') || by.has('bike'))) {
@@ -55,7 +56,7 @@ export function stock(props, g, plane, keep, air) {
     if (machines.length) dashboards(machines,g,plane,keep,place)
   }
   for (const [name, L] of by) for (const part of Object.keys(model(name, pantry?.recipes[name]))) {
-    const cut = SLICED.has(name), clear = part === 'clear', m = copies(name, part, L.length, mat(clear ? (cut ? 'clearcut' : 'clear') : cut ? 'cut' : 'solid'), keep, false, pantry?.recipes[name]); L.forEach((p, i) => { m.setMatrixAt(i, place(p)); tint(m.geometry.attributes.tintA, i, p.A); tint(m.geometry.attributes.tintB, i, p.B); p.at.push([m, i]) })
+    const cut = SLICED.has(name), clear = part === 'clear', m = copies(name, part, L.length, mat(clear ? (cut ? 'clearcut' : 'clear') : name === 'rod_cut' ? 'sliced' : cut ? 'cut' : 'solid'), keep, false, pantry?.recipes[name]); L.forEach((p, i) => { m.setMatrixAt(i, place(p)); tint(m.geometry.attributes.tintA, i, p.A); tint(m.geometry.attributes.tintB, i, p.B); p.at.push([m, i]) })
     m.computeBoundingSphere(); if (m.boundingSphere) m.boundingSphere.radius += 0.6; m.receiveShadow = !clear; m.castShadow = !clear && !SMALL.has(name); if (!cut && m.castShadow) m.customDepthMaterial = mat('shade'); m.name = name; m.userData.small = SMALL.has(name); g.add(m); all.push(m)
     air?.film?.batches?.props(m)
   }

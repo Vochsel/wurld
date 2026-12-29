@@ -1,6 +1,5 @@
-// See figures/capture.py. The body targets and club share a timeline.
-// The renderer samples at its own frame rate with no resampling of the
-// source clock during the recorded action.
+// See figures/capture.py and figures/fairway.py. The body targets and
+// club share a timeline. The renderer samples at its own frame rate.
 import { Vector3, Quaternion, Euler } from 'three'
 import raw from './captures.json' with { type: 'json' }
 import round from './round.json' with { type: 'json' }
@@ -285,9 +284,15 @@ export function strokeClock(time, take, phase, action) {
   if (!action || action.take !== take) return phase
   // An interactive replay can pause or seek while the weather, trees
   // and other groups keep moving on the world's own clock.
-  const clock = action.clock ?? time - action.zero
-  const t = action.elapsed ? IMPACT + action.elapsed(clock - IMPACT) : clock
+  const t = action.clock ?? time - action.zero
   return t >= -0.36 ? t : -0.36 + 2.37 * Math.expm1((t + 0.36) / 2.37)
+}
+
+// Only the airborne ball uses the director's speed ramp. The golfer
+// swings through impact in real time, even when seeking the live replay.
+export function ballAge(t, take, action) {
+  const seconds = t - IMPACT
+  return seconds > 0 && action?.take === take && action?.flight ? action.flight(seconds) : seconds
 }
 
 // Share the phase of the looping approach shot with the film's edit list.

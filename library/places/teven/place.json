@@ -1,0 +1,540 @@
+{
+  "wurld": 1,
+  "kind": "place",
+  "meta": {
+    "id": "teven",
+    "name": "Teven Golf Course",
+    "category": "landscape",
+    "tags": ["golf course", "survey", "creek", "new south wales", "legacy port"],
+    "licence": "ODbL-1.0 (map features), CC-BY-4.0 (elevation and canopy)",
+    "author": "WURLD",
+    "source": "Ported from legacy/worlds/teven. The survey (survey/geo.json, survey/geo.bin) is the legacy one unchanged: measured ground, canopy heights, tree tops and OpenStreetMap features around 28.80635 S, 153.4839 E.",
+    "description": "A nine-hole golf course on Maguires Creek, built from a survey rather than invented. Ported: the measured ground (1 m cells on the course, 8 m to 1.6 km out); greens, tees, bunkers, fairways, cart paths, roads, the pond, Maguires Creek and the two burns, shaped into the ground and coloured; flags on the nine pins; every surveyed tree within 780 m at its measured height, with the legacy rule for kinds (rainforest trees by the water, gums elsewhere); the views overview (`main`), creek, grass, entrance, aerial and putting, a view behind each tee (`hole-1` to `hole-9`), and the nine measured drone flights as routes of the same names. Simplified: greens are one raised pad each with a gentle roll (the legacy three tiers on the ninth and the high seventh are not modelled); bunkers are plain bowls; the mapped buildings are blank blocks; flights clear the ground but not the tree crowns, which the legacy rail also dodged; the white-tee flights are left out. Not ported: the clubhouse with its rooms, verandah, terrace and glazing; the cottages; the stone bridge and creek crossing; the arrival road, car park and Eltham Road detail; power lines and poles; planted beds, garden islands and the hand-placed trees, including the poinciana; tee markers, signs and furniture; golfers, walkers and birds; the film, the scorecard and the walks; grass blades and ground cover; the views that depend on those (bridge, poinciana, clubhouse, pro shop, bar, terrace, tee shot, pitch, walking the fourth)."
+  },
+  "params": [
+    {"name": "hour", "type": "float", "default": 7.3, "min": 0, "max": 24, "doc": "Local hour of day on 28 December. Sets where the sun stands."},
+    {"name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "coastal", "mist", "overcast", "rain", "golden_hour", "night"], "doc": "The sky: clear, scattered coastal cloud, valley mist, overcast, rain, a low evening sun, or moonlight."},
+    {"name": "tree_lod", "type": "int", "default": 1, "min": 0, "max": 2, "doc": "Level of detail of the trees: 0 full, 1 about half, 2 distant stand-ins."}
+  ],
+  "nodes": {
+    "assembled": {
+      "type": "scene_output",
+      "inputs": {"geometry": ["course", "country", "trees", "reeds", "flags", "building_paint"], "water": ["creek_water", "burn_water", "pond_water"]}
+    },
+    "building_blocks": {
+      "type": "extrude",
+      "inputs": {"in": "building_plans"},
+      "params": {"distance": 3.4},
+      "note": "Stand-ins: the legacy clubhouse, terrace and cottages are not ported."
+    },
+    "building_floors": {"type": "hf_project", "inputs": {"points": "buildings", "terrain": "ground"}},
+    "building_paint": {"type": "wrangle", "inputs": {"in": "building_blocks"}, "params": {"code": "@Cd = vec3(0.62, 0.58, 0.5);"}},
+    "building_plans": {"type": "curve_fill", "inputs": {"curve": "building_floors"}, "params": {"flatten": true}},
+    "buildings": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "building", "shape": "outlines"}},
+    "bunker_bowls": {
+      "type": "hf_flatten",
+      "inputs": {"in": "green_pads", "shapes": "bunkers_smooth"},
+      "params": {"level": "mean", "lift": -0.5, "falloff": 1.2, "inset": 1.6}
+    },
+    "bunkers": {
+      "type": "survey_features",
+      "params": {"path": "places/teven/survey", "where": "golf=bunker, !id=1137333692", "shape": "outlines"},
+      "note": "One mapped bunker (1137333692) is a planted bed on the ground, so it is left out."
+    },
+    "bunkers_smooth": {"type": "curve_chaikin", "inputs": {"curve": "bunkers"}, "params": {"iterations": 2}},
+    "burn_a": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "id=1137321457", "shape": "lines", "clip": 392}},
+    "burn_b": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "id=1137320699|1137370616", "shape": "lines", "clip": 392}},
+    "burn_bed_a": {
+      "type": "hf_carve",
+      "inputs": {"in": "creek_bed", "curves": "burn_a"},
+      "params": {
+        "half_width": 1.15,
+        "falloff": 1.6,
+        "elevation": "downhill",
+        "offset": -0.55,
+        "depth": 0.2,
+        "smooth": 8,
+        "spacing": 2,
+        "mask": "wet"
+      }
+    },
+    "burn_bed_b": {
+      "type": "hf_carve",
+      "inputs": {"in": "burn_bed_a", "curves": "burn_b"},
+      "params": {
+        "half_width": 0.75,
+        "falloff": 1.4,
+        "elevation": "downhill",
+        "offset": -0.55,
+        "depth": 0.15,
+        "smooth": 8,
+        "spacing": 2,
+        "mask": "wet"
+      }
+    },
+    "burn_water": {
+      "type": "water_river",
+      "inputs": {"curve": "burn_a", "terrain": "ground"},
+      "params": {
+        "width": 2.3,
+        "depth": 0.22,
+        "margin": 0.5,
+        "spacing": 2,
+        "speed": 0.25,
+        "name": "burn",
+        "color": [0.06, 0.085, 0.05],
+        "clarity": 0.9,
+        "wave_height": 0.012,
+        "wave_length": 0.5
+      }
+    },
+    "camphor": {"type": "asset:plant/camphor", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "camphors": {"type": "foreach", "inputs": {"body": "camphor"}, "params": {"count": 3, "mode": "pack"}},
+    "cloth": {"type": "box", "params": {"size": [0.5, 0.33, 0.012], "centre": [0.264, 1.95, 0]}},
+    "cloth_paint": {"type": "wrangle", "inputs": {"in": "cloth"}, "params": {"code": "@Cd = vec3(0.75, 0.04, 0.03);"}},
+    "country": {"type": "material_assign", "inputs": {"in": "wide_paint", "material": "turf"}},
+    "course": {"type": "material_assign", "inputs": {"in": "ground_paint", "material": "turf"}},
+    "creek": {
+      "type": "survey_features",
+      "params": {"path": "places/teven/survey", "where": "id=916172411", "shape": "lines", "clip": 392},
+      "note": "Maguires Creek, the only stream wide enough to hold water all year."
+    },
+    "creek_bed": {
+      "type": "hf_carve",
+      "inputs": {"in": "pond_bowl", "curves": "creek"},
+      "params": {
+        "half_width": 4.6,
+        "falloff": 4,
+        "elevation": "downhill",
+        "offset": -0.25,
+        "depth": 0.8,
+        "smooth": 10,
+        "spacing": 3,
+        "mask": "wet"
+      }
+    },
+    "creek_water": {
+      "type": "water_river",
+      "inputs": {"curve": "creek", "terrain": "ground"},
+      "params": {
+        "width": 9.2,
+        "depth": 0.6,
+        "margin": 1.2,
+        "spacing": 3,
+        "speed": 0.35,
+        "name": "maguires-creek",
+        "color": [0.06, 0.085, 0.05],
+        "clarity": 0.9,
+        "wave_height": 0.012,
+        "wave_length": 0.5
+      }
+    },
+    "fairways": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "golf=fairway", "shape": "outlines"}},
+    "fairways_smooth": {"type": "curve_chaikin", "inputs": {"curve": "fairways"}, "params": {"iterations": 2}},
+    "fig": {"type": "asset:plant/fig", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "figs": {"type": "foreach", "inputs": {"body": "fig"}, "params": {"count": 3, "mode": "pack"}},
+    "flag": {"type": "merge", "inputs": {"in": ["stick_paint", "cloth_paint"]}},
+    "flags": {"type": "copy_to_points", "inputs": {"geometry": "flag", "points": "pin_points"}, "params": {"random_yaw": true, "seed": 4}},
+    "flight_1": {
+      "type": "scene_route",
+      "inputs": {"scene": "view_hole_9", "terrain": "ground"},
+      "params": {
+        "name": "hole-1",
+        "points": "-78.79 41.28 52.1, -80.65 41.15 54.24, -86.7 40.45 60.62, -94.02 39.59 68.39, -101.75 38.21 76.64, -110.27 36.6 85.73, -119.2 34.39 95.29, -129.31 31.61 105.59, -139.65 29.06 116.28, -149.82 26.92 126.82, -159.67 25.19 137.12, -168.94 23.92 146.96, -177.74 23.34 156.46, -187.11 22.27 166.15, -195.6 21.13 175.44, -202.76 20.35 183.5, -207.44 19.85 188.77",
+        "aim": "target",
+        "target": [-212.89, 1.1, 197.63],
+        "target_above_ground": true,
+        "clearance": 4.65,
+        "speed": 11
+      },
+      "note": "The measured drone line of hole 1 (legacy flights.json), ending on its pin."
+    },
+    "flight_2": {
+      "type": "scene_route",
+      "inputs": {"scene": "flight_1", "terrain": "ground"},
+      "params": {
+        "name": "hole-2",
+        "points": "-228.17 18.72 228.62, -223.84 18.75 227.17, -215.67 18.87 224.41, -204.53 20.63 220.47, -190.09 21.44 215.06, -172.4 21.98 208.16, -148.32 21.2 199.07, -125.77 19.93 190.21, -107.24 18.67 182.38, -89.48 17.74 174.48, -73.32 17.6 167.34, -57.75 17.4 160.5, -41.29 16.23 153.13, -26.04 14.98 146.25, -13.53 14.07 140.54, -4.46 13.57 136.23, 1.58 13.59 133.3",
+        "aim": "target",
+        "target": [17.43, 1.1, 122.46],
+        "target_above_ground": true,
+        "clearance": 4.65,
+        "speed": 11
+      },
+      "note": "The measured drone line of hole 2 (legacy flights.json), ending on its pin."
+    },
+    "flight_3": {
+      "type": "scene_route",
+      "inputs": {"scene": "flight_2", "terrain": "ground"},
+      "params": {
+        "name": "hole-3",
+        "points": "-29.2 17.26 180.79, -25.24 17.29 179.89, -17.61 17.41 178.1, -8.56 17.3 176.03, 0.42 15.99 173.72, 9.18 14.68 171.23, 17.8 14.09 168.72, 27 13.28 166, 36.02 12.4 163.11, 44.2 12.02 160.28, 51.25 11.96 157.89, 57.6 12.03 155.74, 62.81 11.86 153.92, 67.93 11.43 152.16, 73.29 11.11 150.34, 78.93 11 148.57, 84.28 11.1 146.78",
+        "aim": "target",
+        "target": [91.35, 1.1, 140.14],
+        "target_above_ground": true,
+        "clearance": 4.65,
+        "speed": 11
+      },
+      "note": "The measured drone line of hole 3 (legacy flights.json), ending on its pin."
+    },
+    "flight_4": {
+      "type": "scene_route",
+      "inputs": {"scene": "flight_3", "terrain": "ground"},
+      "params": {
+        "name": "hole-4",
+        "points": "151.02 14.61 65.11, 149.24 14.58 62.26, 143.02 14.6 52.2, 133.66 14.88 36.9, 122.68 15.65 19.25, 111.58 16.69 2.19, 99.98 17.68 -14.32, 88.16 18.27 -29.99, 77.11 18.4 -43.44, 68.2 17.34 -53.3, 61.02 15.71 -60.7, 53.52 14.36 -68.73, 45 13.32 -78.16, 35.94 12.76 -88.18, 26.53 12.18 -98.28, 17.48 11.53 -107.36, 10.61 11.29 -113.73",
+        "aim": "target",
+        "target": [7.96, 1.1, -117.69],
+        "target_above_ground": true,
+        "clearance": 4.65,
+        "speed": 11
+      },
+      "note": "The measured drone line of hole 4 (legacy flights.json), ending on its pin."
+    },
+    "flight_5": {
+      "type": "scene_route",
+      "inputs": {"scene": "flight_4", "terrain": "ground"},
+      "params": {
+        "name": "hole-5",
+        "points": "-18.62 14.83 -120.67, -20.01 14.81 -122.51, -23.45 14.8 -126.87, -27.64 14.81 -132.13, -32.5 14.85 -138.18, -38.41 14.95 -145.61, -45.05 15.05 -153.88, -51.97 14.92 -162.13, -58.7 14.5 -169.8, -65.57 13.84 -177.41, -72.71 13.07 -185.35, -79.7 12.57 -193.21, -86.26 12.13 -200.61, -91.99 11.64 -206.93, -96.7 11.22 -211.83, -100.31 10.89 -215.51, -102.72 10.7 -217.98",
+        "aim": "target",
+        "target": [-109.13, 1.1, -223.97],
+        "target_above_ground": true,
+        "clearance": 4.65,
+        "speed": 11
+      },
+      "note": "The measured drone line of hole 5 (legacy flights.json), ending on its pin."
+    },
+    "flight_6": {
+      "type": "scene_route",
+      "inputs": {"scene": "flight_5", "terrain": "ground"},
+      "params": {
+        "name": "hole-6",
+        "points": "-84.2 27.73 -247.29, -79.2 27.67 -243.38, -69.94 27.51 -236.14, -58.55 27.33 -227.28, -46.38 26.51 -217.82, -33.95 24.93 -208.3, -20.32 23.39 -198.32, -6.35 22.27 -188.36, 7.67 21.86 -178.54, 21.49 20.31 -168.85, 36.22 18.12 -158.72, 51.37 16.98 -148.79, 66.38 15.84 -139.51, 79.7 14.38 -131.73, 89.1 12.45 -126.83, 96.18 10.61 -123.61, 101.75 9.6 -121.09",
+        "aim": "target",
+        "target": [115.87, 1.1, -111.29],
+        "target_above_ground": true,
+        "clearance": 4.65,
+        "speed": 11
+      },
+      "note": "The measured drone line of hole 6 (legacy flights.json), ending on its pin."
+    },
+    "flight_7": {
+      "type": "scene_route",
+      "inputs": {"scene": "flight_6", "terrain": "ground"},
+      "params": {
+        "name": "hole-7",
+        "points": "60.84 20.74 -104.53, 66.8 20.62 -97.41, 75.46 20.45 -86.54, 84.8 20.39 -74.85, 94.83 20.41 -62.46, 105.93 20.57 -48.67, 117.68 20.71 -34.34, 129.94 20.71 -19.89, 141.99 20.49 -6.07, 153.31 19.86 6.55, 163.89 18.73 17.64, 174.29 17.76 27.48, 184.43 16.53 36.58, 194.01 15.22 44.8, 202.59 14.06 52.07, 210.05 13.41 58.33, 215.02 13.1 62.62",
+        "aim": "target",
+        "target": [228.71, 1.1, 80.87],
+        "target_above_ground": true,
+        "clearance": 4.65,
+        "speed": 11
+      },
+      "note": "The measured drone line of hole 7 (legacy flights.json), ending on its pin."
+    },
+    "flight_8": {
+      "type": "scene_route",
+      "inputs": {"scene": "flight_7", "terrain": "ground"},
+      "params": {
+        "name": "hole-8",
+        "points": "217.97 8.02 106.64, 217.34 8.05 106.6, 215.63 8.12 106.39, 213.15 8.2 106.04, 210.14 8.22 105.61, 206.31 8.07 105.14, 201.64 7.91 104.67, 196.48 7.8 104.33, 191.13 7.71 104.2, 185.76 7.63 104.26, 180.57 7.53 104.42, 175.74 7.43 104.7, 170.86 7.32 105.01, 165.63 7.25 105.32, 160.04 7.41 105.7, 154.19 7.81 106.16, 148.93 8.44 106.65",
+        "aim": "target",
+        "target": [146.81, 1.1, 99.17],
+        "target_above_ground": true,
+        "clearance": 5.6,
+        "speed": 11
+      },
+      "note": "The measured drone line of hole 8 (legacy flights.json), ending on its pin."
+    },
+    "flight_9": {
+      "type": "scene_route",
+      "inputs": {"scene": "flight_8", "terrain": "ground"},
+      "params": {
+        "name": "hole-9",
+        "points": "87.57 11.56 95.55, 85.68 11.56 95.11, 81.76 11.59 94.19, 76.74 11.62 93.04, 70.73 11.64 91.62, 63.77 11.66 90.01, 56.01 11.64 88.2, 47.56 11.95 86.27, 38.56 13.82 84.18, 29.18 16.23 81.99, 20.21 17.96 80.05, 10.48 19.19 77.8, 0.31 19.83 75.26, -8.96 20.11 72.68, -17.19 20.25 70.28, -24.38 20.32 68.11, -29.88 20.31 66.28",
+        "aim": "target",
+        "target": [-39.62, 1.1, 53.36],
+        "target_above_ground": true,
+        "clearance": 4.65,
+        "speed": 11
+      },
+      "note": "The measured drone line of hole 9, dipped 0.4 m near x = 52 as in the legacy views, ending on its pin."
+    },
+    "green_pads": {
+      "type": "hf_flatten",
+      "inputs": {"in": "tee_pads", "shapes": "greens_smooth"},
+      "params": {"level": "mean", "lift": 0.55, "falloff": 6, "inset": 1, "strength": 0.88},
+      "note": "Greens stand 0.55 m proud of their surrounds and keep a little of the land's roll."
+    },
+    "greens": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "golf=green", "shape": "outlines"}},
+    "greens_smooth": {"type": "curve_chaikin", "inputs": {"curve": "greens"}, "params": {"iterations": 2}},
+    "ground": {
+      "type": "hf_wrangle",
+      "inputs": {"in": "water_near"},
+      "params": {
+        "code": "@height += @green * 0.07 * (sin(0.31 * @P.x + 1.3) * cos(0.27 * @P.z + 2.6) + 0.5 * sin(0.5 * (@P.x + @P.z))); @reedy = smoothstep(0.05, 0.4, @wet) * smoothstep(0.95, 0.55, @wet) * (1 - @green) * (1 - @tee);"
+      },
+      "note": "A gentle roll on the greens (after the legacy recipe), and `reedy`: the rim of the creek where reeds stand."
+    },
+    "ground_mesh": {
+      "type": "hf_mesh",
+      "inputs": {"in": "ground"},
+      "params": {"lod": "clipmap", "inner": 270, "levels": 2, "layers": "fairway road path tee green collar bunker pond wet"}
+    },
+    "ground_paint": {
+      "type": "wrangle",
+      "inputs": {"in": "ground_mesh"},
+      "params": {
+        "code": "n = fbm(@P * 0.06, 3) * 0.5 + 0.5; rough = lerp(vec3(0.1, 0.17, 0.04), vec3(0.19, 0.25, 0.07), n); stripe = 0.94 + 0.12 * smoothstep(-0.2, 0.2, sin((@P.x * 0.6 + @P.z * 0.8) * 1.0472)); fine = 0.96 + 0.08 * smoothstep(-0.2, 0.2, sin((@P.x * 0.8 - @P.z * 0.6) * 4.1888)); c = lerp(rough, vec3(0.17, 0.3, 0.07) * stripe, @fairway); c = lerp(c, vec3(0.19, 0.33, 0.08), @collar); c = lerp(c, vec3(0.2, 0.36, 0.09) * fine, @tee); c = lerp(c, vec3(0.23, 0.42, 0.12) * fine, @green); c = lerp(c, vec3(0.74, 0.65, 0.45), @bunker); c = lerp(c, vec3(0.2, 0.2, 0.205), @road); c = lerp(c, vec3(0.5, 0.45, 0.37), @path); c = lerp(c, vec3(0.2, 0.17, 0.11), max(smoothstep(0.3, 0.9, @wet), @pond)); @Cd = c;"
+      },
+      "note": "Colours by layer. Fairways are mown in 6 m stripes, greens in 1.5 m stripes."
+    },
+    "gum": {"type": "asset:plant/gum", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "gums": {"type": "foreach", "inputs": {"body": "gum"}, "params": {"count": 3, "mode": "pack"}},
+    "land": {
+      "type": "survey_terrain",
+      "params": {"path": "places/teven/survey", "span": 800, "cell": 1, "blend": 90},
+      "note": "The course itself at 1 m cells. The survey measures every 4 m; the finer cells are for the edges of greens, bunkers and paths."
+    },
+    "mask_bunker": {"type": "hf_mask_shapes", "inputs": {"in": "mask_collar", "shapes": "bunkers_smooth"}, "params": {"layer": "bunker", "feather": 0.7}},
+    "mask_collar": {"type": "hf_mask_shapes", "inputs": {"in": "mask_green", "shapes": "greens_smooth"}, "params": {"layer": "collar", "grow": 2.2, "feather": 1.5}},
+    "mask_fairway": {"type": "hf_mask_shapes", "inputs": {"in": "burn_bed_b", "shapes": "fairways_smooth"}, "params": {"layer": "fairway", "feather": 2.5}},
+    "mask_green": {"type": "hf_mask_shapes", "inputs": {"in": "mask_tee", "shapes": "greens_smooth"}, "params": {"layer": "green", "feather": 0.9}},
+    "mask_path": {"type": "hf_mask_shapes", "inputs": {"in": "mask_road", "shapes": "paths"}, "params": {"layer": "path", "half_width": 1.15, "feather": 0.6}},
+    "mask_pond": {"type": "hf_mask_shapes", "inputs": {"in": "mask_bunker", "shapes": "pond_smooth"}, "params": {"layer": "pond", "feather": 1.5}},
+    "mask_road": {"type": "hf_mask_shapes", "inputs": {"in": "mask_fairway", "shapes": "roads"}, "params": {"layer": "road", "half_width": 3.05, "feather": 0.8}},
+    "mask_tee": {"type": "hf_mask_shapes", "inputs": {"in": "mask_path", "shapes": "tees_smooth"}, "params": {"layer": "tee", "feather": 0.8}},
+    "out": {"type": "scene_merge", "inputs": {"scenes": ["flight_9"]}},
+    "palm": {"type": "asset:plant/bangalow-palm", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "palms": {"type": "foreach", "inputs": {"body": "palm"}, "params": {"count": 3, "mode": "pack"}},
+    "path_bed": {
+      "type": "hf_carve",
+      "inputs": {"in": "road_bed", "curves": "paths"},
+      "params": {"half_width": 1.15, "falloff": 1.5, "elevation": "terrain", "smooth": 4, "spacing": 2}
+    },
+    "paths": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "golf=cartpath", "shape": "lines", "clip": 392}},
+    "pin_points": {"type": "hf_project", "inputs": {"points": "pins", "terrain": "ground"}},
+    "pins": {
+      "type": "curve",
+      "params": {
+        "points": "-212.89 197.63, 17.43 122.46, 91.35 140.14, 7.96 -117.69, -109.13 -223.97, 115.87 -111.29, 228.71 80.87, 146.81 99.17, -39.62 53.36"
+      },
+      "note": "The pins of holes 1 to 9, from the far ends of the survey's hole lines. The ninth is where the legacy recipe put it."
+    },
+    "played": {"type": "merge", "inputs": {"in": ["greens_smooth", "tees_smooth", "bunkers_smooth", "pond_smooth", "roads", "paths", "buildings"]}},
+    "pond": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "golf=water_hazard", "shape": "outlines"}},
+    "pond_bowl": {
+      "type": "hf_flatten",
+      "inputs": {"in": "bunker_bowls", "shapes": "pond_smooth"},
+      "params": {"level": "min", "lift": -0.7, "falloff": 2.5, "inset": 1}
+    },
+    "pond_smooth": {"type": "curve_chaikin", "inputs": {"curve": "pond"}, "params": {"iterations": 2}},
+    "pond_water": {
+      "type": "water_lake",
+      "inputs": {"outline": "pond_smooth", "terrain": "ground"},
+      "params": {"level_from": "terrain", "depth": 0.55, "name": "pond", "color": [0.05, 0.08, 0.06], "clarity": 1.2}
+    },
+    "rain": {"type": "asset:plant/rainforest-tree", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "rains": {"type": "foreach", "inputs": {"body": "rain"}, "params": {"count": 3, "mode": "pack"}},
+    "reach": {"type": "curve", "params": {"points": "-392 -392, 392 -392, 392 392, -392 392", "closed": true}},
+    "reed": {"type": "asset:plant/reed", "params": {"seed": "=$ITER", "lod": 1}},
+    "reed_kinds": {"type": "foreach", "inputs": {"body": "reed"}, "params": {"count": 3, "mode": "pack"}},
+    "reed_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "reed_spots"},
+      "params": {
+        "code": "i@variant = floor(rand(@id) * 3); @pscale = 0.55 + 0.6 * rand(@id, 1); @Cd = lerp(vec3(0.85, 0.9, 0.8), vec3(1.1, 1.05, 0.9), rand(@id, 2));"
+      }
+    },
+    "reed_spots": {
+      "type": "scatter_poisson",
+      "inputs": {"terrain": "ground", "region": "reach"},
+      "params": {"spacing": 1.5, "density": "reedy", "density_scale": 0.45, "seed": 23}
+    },
+    "reeds": {"type": "copy_to_points", "inputs": {"geometry": "reed_kinds", "points": "reed_sizes"}, "params": {"random_yaw": true}},
+    "road_bed": {
+      "type": "hf_carve",
+      "inputs": {"in": "land", "curves": "roads"},
+      "params": {"half_width": 3.05, "falloff": 3, "elevation": "terrain", "smooth": 6, "spacing": 4}
+    },
+    "roads": {
+      "type": "survey_features",
+      "params": {
+        "path": "places/teven/survey",
+        "where": "highway=secondary|tertiary|unclassified|residential|service",
+        "shape": "lines",
+        "clip": 392
+      }
+    },
+    "sky": {
+      "type": "scene_environment",
+      "inputs": {"scene": "assembled"},
+      "params": {
+        "weather": "=ch(\"../weather\")",
+        "hour": "=ch(\"../hour\")",
+        "latitude": -28.80635,
+        "longitude": 153.4839,
+        "month": 12,
+        "day": 28,
+        "utc_offset": 11
+      },
+      "note": "Teven, New South Wales, on 28 December (daylight saving, UTC+11)."
+    },
+    "stick": {"type": "sweep", "inputs": {"curve": "stick_line"}, "params": {"radius": 0.014, "sides": 6}},
+    "stick_line": {"type": "line", "params": {"from": [0, 0, 0], "to": [0, 2.13, 0], "points": 2}},
+    "stick_paint": {"type": "wrangle", "inputs": {"in": "stick"}, "params": {"code": "@Cd = vec3(0.9, 0.9, 0.86);"}},
+    "streams": {"type": "merge", "inputs": {"in": ["creek", "burn_a", "burn_b"]}},
+    "tee_pads": {"type": "hf_flatten", "inputs": {"in": "path_bed", "shapes": "tees_smooth"}, "params": {"level": "mean", "lift": 0.3, "falloff": 2.2}},
+    "tees": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "golf=tee", "shape": "outlines"}},
+    "tees_smooth": {"type": "curve_chaikin", "inputs": {"curve": "tees"}, "params": {"iterations": 2}},
+    "tree_feet": {"type": "hf_project", "inputs": {"points": "tree_tops", "terrain": "wide"}},
+    "tree_feet_near": {
+      "type": "hf_project",
+      "inputs": {"points": "tree_feet", "terrain": "ground"},
+      "params": {"layers": "to_water"},
+      "note": "Inside the course the shaped ground decides; outside its 800 m square the points keep the wide ground."
+    },
+    "tree_kinds": {
+      "type": "wrangle",
+      "inputs": {"in": "trees_off_fairway"},
+      "params": {
+        "code": "r = rand(@id); h = @height; wet = @to_water < 14 && abs(@P.x) < 400 && abs(@P.z) < 400; k = wet ? (r < 0.3 ? 3 : r < 0.62 ? 2 : r < 0.82 ? 4 : 1) : (h > 13 ? (r < 0.78 ? 0 : 3) : (r < 0.3 ? 0 : r < 0.8 ? 3 : 4)); base = k == 0 ? 22 : k == 1 ? 12 : k == 2 ? 24 : k == 3 ? 15 : 19; i@variant = k * 3 + floor(rand(@id, 1) * 3); @pscale = h / base; @Cd = lerp(vec3(0.82, 0.86, 0.8), vec3(1.08, 1.05, 0.95), rand(@id, 3));"
+      },
+      "note": "The legacy rule: rainforest kinds within 14 m of water, gums elsewhere by height, camphors and figs among the short ones."
+    },
+    "tree_tops": {"type": "survey_trees", "params": {"path": "places/teven/survey", "radius": 780, "min_height": 3}},
+    "trees": {
+      "type": "copy_to_points",
+      "inputs": {"geometry": ["gums", "palms", "rains", "camphors", "figs"], "points": "tree_kinds"},
+      "params": {"random_yaw": true}
+    },
+    "trees_clear": {"type": "scatter_exclude", "inputs": {"points": "tree_feet_near", "shapes": "played"}, "params": {"half_width": 3, "margin": 2.5}},
+    "trees_off_fairway": {
+      "type": "scatter_exclude",
+      "inputs": {"points": "trees_clear", "shapes": "fairways_smooth"},
+      "params": {"margin": -3},
+      "note": "Crowns may lean over a fairway's edge, trunks may not stand in it."
+    },
+    "turf": {
+      "type": "material",
+      "params": {
+        "name": "teven/ground",
+        "base_color": [1, 1, 1],
+        "roughness": 0.92,
+        "pattern": "noise",
+        "pattern_space": "world",
+        "pattern_scale": 0.35,
+        "pattern_color": [0.8, 0.8, 0.76],
+        "pattern_bump": 0.012
+      }
+    },
+    "view_aerial": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_entrance", "terrain": "ground"},
+      "params": {"name": "aerial", "position": [111, 65, 233], "target": [6, 0, 12], "above_ground": true, "fov": 49},
+      "note": "From above."
+    },
+    "view_creek": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_main", "terrain": "ground"},
+      "params": {"name": "creek", "position": [72.15, 1.05, 147.22], "target": [65, 0.85, 139], "above_ground": true, "fov": 57},
+      "note": "Water level."
+    },
+    "view_entrance": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_grass", "terrain": "ground"},
+      "params": {"name": "entrance", "position": [48.85, 3.1, 9.3], "target": [32.05, 0.6, 28.76], "above_ground": true, "fov": 43},
+      "note": "Entrance."
+    },
+    "view_grass": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_creek", "terrain": "ground"},
+      "params": {"name": "grass", "position": [-28, 0.6, -122], "target": [-30, 0.5, -124], "above_ground": true, "fov": 48},
+      "note": "In the rough. The legacy view sat 0.19 m up among grass blades that are not ported, so this one stands a little higher."
+    },
+    "view_hole_1": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_putting", "terrain": "ground"},
+      "params": {"name": "hole-1", "position": [-80, 10, 59], "target": [-165, 1, 154], "above_ground": true, "fov": 44},
+      "note": "Hole 1 from behind its tee."
+    },
+    "view_hole_2": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_hole_1", "terrain": "ground"},
+      "params": {"name": "hole-2", "position": [-226, 5.6, 229], "target": [17, 2, 122], "above_ground": true, "fov": 40},
+      "note": "Hole 2 from behind its tee."
+    },
+    "view_hole_3": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_hole_2", "terrain": "ground"},
+      "params": {"name": "hole-3", "position": [-41.57, 6.3, 179.44], "target": [91.35, 1.5, 140.14], "above_ground": true, "fov": 42},
+      "note": "Hole 3 from behind its tee."
+    },
+    "view_hole_4": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_hole_3", "terrain": "ground"},
+      "params": {"name": "hole-4", "position": [154.96, 6.3, 73.89], "target": [7.96, 1.5, -117.69], "above_ground": true, "fov": 42},
+      "note": "Hole 4 from behind its tee."
+    },
+    "view_hole_5": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_hole_4", "terrain": "ground"},
+      "params": {"name": "hole-5", "position": [-19, 6, -122], "target": [-109, 2, -223], "above_ground": true, "fov": 40},
+      "note": "Hole 5 from behind its tee."
+    },
+    "view_hole_6": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_hole_5", "terrain": "ground"},
+      "params": {"name": "hole-6", "position": [-87, 16, -241], "target": [75, 0, -131], "above_ground": true, "fov": 44},
+      "note": "Hole 6 from behind its tee."
+    },
+    "view_hole_7": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_hole_6", "terrain": "ground"},
+      "params": {"name": "hole-7", "position": [52.21, 6.3, -117.98], "target": [228.71, 1.5, 80.87], "above_ground": true, "fov": 42},
+      "note": "Hole 7 from behind its tee."
+    },
+    "view_hole_8": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_hole_7", "terrain": "ground"},
+      "params": {"name": "hole-8", "position": [240.74, 6.3, 108.62], "target": [146.81, 1.5, 99.17], "above_ground": true, "fov": 42},
+      "note": "Hole 8 from behind its tee."
+    },
+    "view_hole_9": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_hole_8", "terrain": "ground"},
+      "params": {"name": "hole-9", "position": [95, 5.8, 96], "target": [-60, 6, 58], "above_ground": true, "fov": 42},
+      "note": "Hole 9 from behind its tee."
+    },
+    "view_main": {
+      "type": "scene_camera",
+      "inputs": {"scene": "sky", "terrain": "ground"},
+      "params": {"name": "main", "position": [-57, 14, 141], "target": [52, 0.5, 138], "above_ground": true, "fov": 35},
+      "note": "Course overview."
+    },
+    "view_putting": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_aerial", "terrain": "ground"},
+      "params": {"name": "putting", "position": [-32.57, 1.33, 56.57], "target": [-41.57, 0.94, 52.57], "above_ground": true, "fov": 34},
+      "note": "On the ninth green."
+    },
+    "water_near": {"type": "hf_distance", "inputs": {"in": "mask_pond", "shapes": "streams"}, "params": {"layer": "to_water", "max_distance": 30}},
+    "wide": {"type": "survey_terrain", "params": {"path": "places/teven/survey", "span": 3200, "cell": 8, "blend": 90}},
+    "wide_cut": {
+      "type": "blast",
+      "inputs": {"in": "wide_mesh"},
+      "params": {"where": "@blast = abs(@P.x) < 390 && abs(@P.z) < 390;"},
+      "note": "Leaves a hole for the course; the two meshes overlap by a few metres."
+    },
+    "wide_mesh": {"type": "hf_mesh", "inputs": {"in": "wide"}, "params": {"layers": "canopy"}},
+    "wide_paint": {
+      "type": "wrangle",
+      "inputs": {"in": "wide_cut"},
+      "params": {
+        "code": "n = fbm(@P * 0.02, 3) * 0.5 + 0.5; @Cd = lerp(lerp(vec3(0.1, 0.17, 0.04), vec3(0.19, 0.25, 0.07), n), vec3(0.07, 0.11, 0.035), smoothstep(3, 12, @canopy)); @P.y -= 0.12;"
+      }
+    }
+  },
+  "output": "out"
+}

@@ -1,0 +1,40 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "light/street-lamp",
+    "name": "Street lamp",
+    "category": "light",
+    "tags": ["street light", "lamp", "lamp post", "road", "lighting", "night", "pole"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A steel street light: a tapered pole on a flanged base, a curved outreach arm over the road along +X and a flat lantern whose lens glows.",
+    "preview": {"camera": {"name": "preview", "position": [5.72, 5.47, 12.81], "target": [1.06, 4.04, 0.0], "fov": 35}},
+    "bounds": {"min": [-0.16, 0.0, -0.16], "max": [2.28, 8.07, 0.16]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 8, "min": 4, "max": 14, "doc": "Height of the lantern in metres."},
+    {"name": "reach", "type": "float", "default": 1.6, "min": 0.8, "max": 4, "doc": "How far the arm reaches over the road, in metres."},
+    {"name": "color", "type": "color", "default": [0.2016, 0.227, 0.2462], "doc": "Colour of the pole."},
+    {"name": "light_color", "type": "color", "default": [1.0, 0.6939, 0.3515], "doc": "Colour of the light."},
+    {"name": "brightness", "type": "float", "default": 12, "min": 0, "max": 100, "doc": "Strength of the lens's glow."}
+  ],
+  "nodes": {
+    "all": {"type": "merge", "inputs": {"in": ["pole", "head", "lens"]}},
+    "arm0": {"type": "torus", "params": {"radius": 0.6, "section": 0.04, "segments": 12, "sides": 10, "arc": 90}},
+    "arm1": {"type": "transform", "inputs": {"in": "arm0"}, "params": {"translate": [0, 0, 0], "rotate": [90, 0, 0]}},
+    "arm2": {"type": "transform", "inputs": {"in": "arm1"}, "params": {"translate": [0.6, "=ch(\"../height\") - 0.6", 0]}},
+    "arm3": {"type": "cylinder", "params": {"radius": 0.04, "to": ["=ch(\"../reach\")", "=ch(\"../height\")", 0], "sides": 10, "from": [0.6, "=ch(\"../height\")", 0]}},
+    "base0": {"type": "lathe", "params": {"points": "0,0 0.16,0 0.16,0.05 0.11,0.09 0.11,0.55 0.085,0.62 0,0.62", "sides": 14}},
+    "head": {"type": "surface", "inputs": {"in": "head0"}, "params": {"name": "light/street-lamp/head-*", "base_color": [0.0423, 0.0467, 0.0513], "roughness": 0.4, "metallic": 0.6}},
+    "head0": {"type": "superquadric", "params": {"size": [0.75, 0.13, 0.3], "centre": ["=ch(\"../reach\") + 0.3", "=ch(\"../height\") + 0.01", 0], "roundness_side": 0.6, "roundness_top": 0.6, "columns": 24, "rows": 8}},
+    "lens": {"type": "surface", "inputs": {"in": "lens0"}, "params": {"name": "light/street-lamp/lens-*", "base_color": [1.0, 0.8963, 0.6724], "roughness": 0.3, "emission": "=ch(\"../light_color\")", "emission_strength": "=ch(\"../brightness\")"}},
+    "lens0": {"type": "superquadric", "params": {"size": [0.5, 0.05, 0.22], "centre": ["=ch(\"../reach\") + 0.33", "=ch(\"../height\") - 0.05", 0], "roundness_side": 0.7, "roundness_top": 0.8, "columns": 20, "rows": 6}},
+    "out": {"type": "normals", "inputs": {"in": "all"}, "params": {"crease": 40}},
+    "pole": {"type": "surface", "inputs": {"in": "pole_parts"}, "params": {"name": "light/street-lamp/pole-*", "base_color": "=ch(\"../color\")", "roughness": 0.4, "metallic": 0.6}},
+    "pole0": {"type": "cylinder", "params": {"radius": 0.085, "to": [0, "=ch(\"../height\") - 0.6", 0], "sides": 14, "from": [0, 0, 0], "radius_top": 0.05}},
+    "pole_parts": {"type": "merge", "inputs": {"in": ["pole0", "base0", "arm2", "arm3"]}}
+  },
+  "output": "out"
+}

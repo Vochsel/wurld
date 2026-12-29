@@ -1,0 +1,27 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/terrace-house",
+    "name": "Terrace house",
+    "category": "building",
+    "tags": ["house", "terrace", "townhouse", "row house", "city", "render", "dwelling"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A rendered terrace house: a front door and tall windows with iron guard rails, string courses, a cornice and a slate roof. Blank party walls let them stand in a row.",
+    "preview": {"camera": {"name": "preview", "position": [13.89, 12.98, 26.12], "target": [0.0, 6.7, 0.0], "fov": 35}},
+    "bounds": {"min": [-2.95, 0.0, -5.75], "max": [2.95, 13.39, 5.75]}
+  },
+  "params": [
+    {"name": "floors", "type": "int", "default": 3, "min": 2, "max": 5, "doc": "Storeys."},
+    {"name": "width", "type": "float", "default": 5.4, "min": 4, "max": 12, "doc": "Width of the front in metres."},
+    {"name": "depth", "type": "float", "default": 11, "min": 6, "max": 20, "doc": "Depth in metres."},
+    {"name": "wall_color", "type": "color", "default": [0.6939, 0.5841, 0.3916], "doc": "Colour of the render."},
+    {"name": "door_color", "type": "color", "default": [0.1559, 0.0176, 0.0144], "doc": "Colour of the front door."}
+  ],
+  "nodes": {
+    "out": {"type": "building", "params": {"materials": "building/terrace-house", "width": "=ch(\"../width\")", "depth": "=ch(\"../depth\")", "floors": "=ch(\"../floors\")", "ground_height": 3.3, "floor_height": 3.1, "bay_width": 2.7, "window_width": 0.4, "window_height": 0.6, "ground": "entrance", "sides": "blank", "balconies": "juliet", "bands": true, "cornice": 0.25, "awning": false, "finish": "render", "color": "=ch(\"../wall_color\")", "trim_color": [0.8796, 0.8469, 0.7605], "door_color": "=ch(\"../door_color\")", "roof": "gable", "ridge": "x", "pitch": 35, "overhang": 0.1, "roof_finish": "slate", "roof_color": [0.0685, 0.0762, 0.0953], "panes": 2}}
+  },
+  "output": "out"
+}

@@ -1,0 +1,51 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "fx/smoke-plume",
+    "name": "Smoke plume",
+    "category": "fx",
+    "tags": ["smoke", "plume", "chimney", "fire", "volume", "simulation"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: a stable-fluids simulation, shown as the skin of its volume.",
+    "description": "A column of smoke rising from the origin, curling and leaning with the wind. As an asset it gives the skin of the smoke as a mesh, which every renderer can draw; for true volumetric smoke use the `smoke` node with these settings and `scene_volume`. It has been burning for six seconds when the film starts.",
+    "preview": { "camera": { "name": "preview", "position": [5.5, 2.2, 7.5], "target": [0.2, 2.2, 0], "fov": 35 } },
+    "bounds": { "min": [-0.4, 0, -0.5], "max": [0.7, 3.4, 0.5] }
+  },
+  "params": [
+    { "name": "width", "type": "float", "default": 0.3, "min": 0.05, "max": 5, "doc": "Radius of the source of the smoke in metres." },
+    { "name": "height", "type": "float", "default": 5, "min": 1, "max": 60, "doc": "Height of the box the smoke rises in, in metres. Smoke that reaches the top is gone." },
+    { "name": "wind", "type": "vec3", "default": [0.25, 0, 0], "doc": "Velocity of the air in metres per second." },
+    { "name": "detail", "type": "float", "default": 1, "min": 0.3, "max": 3, "doc": "Fineness of the simulation: 2 has voxels half the size and costs eight times as much." },
+    { "name": "seed", "type": "int", "default": 0, "doc": "Changes the flicker of the source." }
+  ],
+  "nodes": {
+    "sim": {
+      "type": "smoke",
+      "params": {
+        "start_frame": -150,
+        "size": "=vec3(ch(\"../height\") * 0.7, ch(\"../height\"), ch(\"../height\") * 0.7)",
+        "centre": "=vec3(0, ch(\"../height\") * 0.5, 0)",
+        "voxel": "=ch(\"../height\") / 50 / ch(\"../detail\")",
+        "source_position": "=vec3(0, ch(\"../width\") * 0.8, 0)",
+        "source_radius": "=ch(\"../width\")",
+        "source_velocity": [0, 1.5, 0],
+        "density": 5,
+        "buoyancy": 9,
+        "cooling": 0.25,
+        "dissipation": 0.3,
+        "vorticity": 6,
+        "wind": "=ch(\"../wind\")",
+        "seed": "=ch(\"../seed\")"
+      }
+    },
+    "skin": { "type": "volume_surface", "inputs": { "volume": "sim" }, "params": { "threshold": 0.12, "color": [0.33, 0.33, 0.35] } },
+    "out": {
+      "type": "surface",
+      "inputs": { "in": "skin" },
+      "params": { "name": "fx/smoke", "base_color": [0.35, 0.35, 0.37], "roughness": 1 }
+    }
+  },
+  "output": "out"
+}

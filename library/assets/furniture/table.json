@@ -1,0 +1,37 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/table",
+    "name": "Timber table",
+    "category": "furniture",
+    "tags": ["table", "dining", "timber", "cafe", "indoor", "desk"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A timber dining table for six: a rounded top on four tapered legs joined by aprons.",
+    "preview": {"camera": {"name": "preview", "position": [1.76, 1.37, 2.51], "target": [0.0, 0.38, 0.0], "fov": 35}},
+    "bounds": {"min": [-0.8, 0.0, -0.45], "max": [0.8, 0.75, 0.45]}
+  },
+  "params": [
+    {"name": "length", "type": "float", "default": 1.6, "min": 0.6, "max": 3.5, "doc": "Length of the top in metres."},
+    {"name": "width", "type": "float", "default": 0.9, "min": 0.5, "max": 1.5, "doc": "Width of the top in metres."},
+    {"name": "height", "type": "float", "default": 0.75, "min": 0.4, "max": 1.1, "doc": "Height of the top in metres."},
+    {"name": "color", "type": "color", "default": [0.2542, 0.1022, 0.0369], "doc": "Colour of the timber."}
+  ],
+  "nodes": {
+    "apron_l0": {"type": "box", "params": {"size": ["=ch(\"../length\") - 0.22", 0.09, 0.022], "centre": [0, "=ch(\"../height\") - 0.085", "=-1 * (ch(\"../width\") / 2 - 0.09)"]}},
+    "apron_l1": {"type": "box", "params": {"size": ["=ch(\"../length\") - 0.22", 0.09, 0.022], "centre": [0, "=ch(\"../height\") - 0.085", "=1 * (ch(\"../width\") / 2 - 0.09)"]}},
+    "apron_w0": {"type": "box", "params": {"size": [0.022, 0.09, "=ch(\"../width\") - 0.22"], "centre": ["=-1 * (ch(\"../length\") / 2 - 0.09)", "=ch(\"../height\") - 0.085", 0]}},
+    "apron_w1": {"type": "box", "params": {"size": [0.022, 0.09, "=ch(\"../width\") - 0.22"], "centre": ["=1 * (ch(\"../length\") / 2 - 0.09)", "=ch(\"../height\") - 0.085", 0]}},
+    "leg0": {"type": "cylinder", "params": {"radius": 0.024, "to": ["=-1 * (ch(\"../length\") / 2 - 0.09)", "=ch(\"../height\") - 0.04", "=-1 * (ch(\"../width\") / 2 - 0.09)"], "sides": 12, "from": ["=-1 * (ch(\"../length\") / 2 - 0.09)", 0, "=-1 * (ch(\"../width\") / 2 - 0.09)"], "radius_top": 0.035}},
+    "leg1": {"type": "cylinder", "params": {"radius": 0.024, "to": ["=1 * (ch(\"../length\") / 2 - 0.09)", "=ch(\"../height\") - 0.04", "=-1 * (ch(\"../width\") / 2 - 0.09)"], "sides": 12, "from": ["=1 * (ch(\"../length\") / 2 - 0.09)", 0, "=-1 * (ch(\"../width\") / 2 - 0.09)"], "radius_top": 0.035}},
+    "leg2": {"type": "cylinder", "params": {"radius": 0.024, "to": ["=-1 * (ch(\"../length\") / 2 - 0.09)", "=ch(\"../height\") - 0.04", "=1 * (ch(\"../width\") / 2 - 0.09)"], "sides": 12, "from": ["=-1 * (ch(\"../length\") / 2 - 0.09)", 0, "=1 * (ch(\"../width\") / 2 - 0.09)"], "radius_top": 0.035}},
+    "leg3": {"type": "cylinder", "params": {"radius": 0.024, "to": ["=1 * (ch(\"../length\") / 2 - 0.09)", "=ch(\"../height\") - 0.04", "=1 * (ch(\"../width\") / 2 - 0.09)"], "sides": 12, "from": ["=1 * (ch(\"../length\") / 2 - 0.09)", 0, "=1 * (ch(\"../width\") / 2 - 0.09)"], "radius_top": 0.035}},
+    "out": {"type": "normals", "inputs": {"in": "wood"}, "params": {"crease": 40}},
+    "top": {"type": "superquadric", "params": {"size": ["=ch(\"../length\")", 0.04, "=ch(\"../width\")"], "centre": [0, "=ch(\"../height\") - 0.02", 0], "roundness_side": 0.06, "roundness_top": 0.3, "columns": 32, "rows": 6}},
+    "wood": {"type": "surface", "inputs": {"in": "wood_parts"}, "params": {"name": "furniture/table/wood-*", "base_color": "=ch(\"../color\")", "roughness": 0.7, "pattern": "grain", "pattern_scale": 0.02, "pattern_roughness": 0.85, "pattern_color": "=ch(\"../color\") * 0.55"}},
+    "wood_parts": {"type": "merge", "inputs": {"in": ["top", "leg0", "leg1", "leg2", "leg3", "apron_l0", "apron_l1", "apron_w0", "apron_w1"]}}
+  },
+  "output": "out"
+}

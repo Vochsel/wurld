@@ -20,7 +20,7 @@ mod wrangle;
 pub use asset::FsResolver;
 pub use asset::{AssetResolver, MemoryResolver};
 pub use error::GraphError;
-pub use eval::{CookContext, CookStats, Cooked, Evaluator, NodeStat};
+pub use eval::{CookContext, CookStats, Cooked, Evaluator, NodeStat, set_clock};
 pub use expr::{Expr, ExprError, ExprValue, Program};
 pub use graph::{FORMAT_VERSION, Graph, GraphInput, GraphKind, Meta, Node, PlaceInfo, Preview, Wire};
 pub use node::{Cook, CookError, CookResult, InputDef, InputKind, NodeDef, Registry, Stamps};

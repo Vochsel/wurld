@@ -112,7 +112,10 @@ if (audio) {
 }
 check(!issues.length, issues.join('\n'))
 console.log('Decoded to the end without unexpected black frames, holds or silence.')
-if (process.argv.includes('--drive')) {
-  const { checkDrive } = await import('./check-drive.mjs')
-  checkDrive(file, { edit, fps, video })
+const drive = process.argv.includes('--drive')
+const pitch = process.argv.includes('--pitch')
+if (drive || pitch) {
+  const { checkDrive, checkPitch } = await import('./check-drive.mjs')
+  if (drive) checkDrive(file, { edit, fps, video, audio })
+  if (pitch) checkPitch(file, { edit, fps, video, audio })
 }

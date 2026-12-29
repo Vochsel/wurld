@@ -1,0 +1,33 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "prop/potted-plant",
+    "name": "Potted shrub",
+    "category": "prop",
+    "tags": ["pot", "planter", "terracotta", "shrub", "garden", "patio"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A shrub in a terracotta pot, built from the plant/shrub asset: for doorways, patios and shop fronts.",
+    "preview": {"camera": {"name": "preview", "position": [2.58, 2.24, 4.44], "target": [0.04, 0.97, 0.05], "fov": 35}},
+    "bounds": {"min": [-0.87, 0.0, -0.84], "max": [0.96, 1.95, 0.94]}
+  },
+  "params": [
+    {"name": "size", "type": "float", "default": 1.0, "min": 0.4, "max": 2.5, "doc": "Scale: the pot is 57 cm tall at 1."},
+    {"name": "pot_color", "type": "color", "default": [0.3763, 0.0865, 0.0284], "doc": "Colour of the pot."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."}
+  ],
+  "nodes": {
+    "out": {"type": "merge", "inputs": {"in": ["pot2", "plant1"]}},
+    "plant": {"type": "asset:plant/shrub", "params": {"height": "=ch(\"../size\") * 1.0", "seed": "=ch(\"../seed\")"}},
+    "plant1": {"type": "transform", "inputs": {"in": "plant"}, "params": {"translate": [0, "=ch(\"../size\") * 0.5", 0]}},
+    "pot": {"type": "surface", "inputs": {"in": "pot0"}, "params": {"name": "prop/potted-plant/terracotta-*", "base_color": "=ch(\"../pot_color\")", "roughness": 0.85, "pattern": "noise", "pattern_scale": 0.05, "pattern_color": "=ch(\"../pot_color\") * 0.7"}},
+    "pot0": {"type": "lathe", "params": {"points": "0,0 0.17,0 0.25,0.36 0.27,0.36 0.27,0.42 0.235,0.42 0.225,0.37 0,0.37", "sides": 24, "crease": 40}},
+    "pot1": {"type": "merge", "inputs": {"in": ["pot", "soil"]}},
+    "pot2": {"type": "transform", "inputs": {"in": "pot1"}, "params": {"uniform_scale": "=ch(\"../size\") * 1.35"}},
+    "soil": {"type": "surface", "inputs": {"in": "soil0"}, "params": {"name": "prop/potted-plant/soil-*", "base_color": [0.0232, 0.0137, 0.0086], "roughness": 1.0}},
+    "soil0": {"type": "disc", "params": {"radius": 0.23, "centre": [0, 0.385, 0]}}
+  },
+  "output": "out"
+}

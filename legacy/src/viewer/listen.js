@@ -4,14 +4,32 @@ import { icon } from './icons.js'
 // First clean second, end, crossfade, high-pass Hz and trim dB.
 import beds from '../../sound/loops.json' with { type: 'json' }
 import repairs from '../../sound/repairs.json' with { type: 'json' }
+import drive from '../../sound/drive.json' with { type: 'json' }
 
 const amplitude = (db) => 10 ** (db / 20)
 // Offset of contact in the golf effects recording, lead, tail, trim dB.
 const cues = {
-  drive: [1.955, 0.265, 1.22, -4],
+  drive: [drive.contact, drive.lead, 1.22, -4],
   chip: [6.008, 0.23, 0.8, -7.5],
   putt: [9.765, 0.103, 0.46, 7.1],
   cup: [11.625, 0.126, 0.85, 7.15],
+}
+
+// Move the separately recorded swish into the final part of the downswing.
+// Bake it into the decoded buffer once so seeking still fires just one cue.
+export function driveSwish(buffer) {
+  const hz = buffer.sampleRate
+  const first = Math.round(drive.swish * hz)
+  const start = Math.round((drive.contact - drive.lead) * hz)
+  const count = Math.round(drive.duration * hz)
+  const level = amplitude(drive.swishDb - drive.strikeDb)
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    const samples = buffer.getChannelData(channel)
+    for (let i = 0; i < count; i++) {
+      const fade = Math.min(1, i / (hz * drive.attack), (count - i) / (hz * drive.release))
+      samples[start + i] += level * Math.sin((fade * Math.PI) / 2) * samples[first + i]
+    }
+  }
 }
 
 export function loop(context, raw, start, end, crossfade, ticks = []) {
@@ -65,6 +83,7 @@ export async function soundscape(ctx, W, signal) {
     const raw = await ctx.decodeAudioData(await response.arrayBuffer())
     signal.throwIfAborted()
     if (name === 'golf') {
+      driveSwish(raw)
       golf = raw
       return
     }

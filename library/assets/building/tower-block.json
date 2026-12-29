@@ -1,0 +1,27 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/tower-block",
+    "name": "Tower block",
+    "category": "building",
+    "tags": ["tower", "apartment", "office", "high-rise", "city", "concrete", "urban"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A slab-sided residential tower: repeated bays of windows and balconies over a taller ground floor, with a parapet and plant on a flat roof. Any number of floors.",
+    "preview": {"camera": {"name": "preview", "position": [47.06, 39.18, 75.31], "target": [0.0, 23.52, 0.0], "fov": 35}},
+    "bounds": {"min": [-12.05, 0.0, -8.45], "max": [12.05, 47.04, 8.45]}
+  },
+  "params": [
+    {"name": "floors", "type": "int", "default": 14, "min": 3, "max": 60, "doc": "Storeys, counting the ground floor."},
+    {"name": "width", "type": "float", "default": 21.6, "min": 8, "max": 80, "doc": "Width of the front in metres."},
+    {"name": "depth", "type": "float", "default": 14.4, "min": 8, "max": 60, "doc": "Depth in metres."},
+    {"name": "balconies", "type": "enum", "default": "slab", "choices": ["slab", "juliet", "none"], "doc": "Balconies on the upper floors."},
+    {"name": "wall_color", "type": "color", "default": [0.4851, 0.4621, 0.4125], "doc": "Colour of the walls."}
+  ],
+  "nodes": {
+    "out": {"type": "building", "params": {"materials": "building/tower-block", "width": "=ch(\"../width\")", "depth": "=ch(\"../depth\")", "floors": "=ch(\"../floors\")", "ground_height": 4.2, "floor_height": 3.1, "bay_width": 3.6, "window_width": 0.6, "window_height": 0.55, "ground": "entrance", "sides": "same", "balconies": "=ch(\"../balconies\")", "bands": true, "cornice": 0.0, "awning": false, "finish": "concrete", "color": "=ch(\"../wall_color\")", "trim_color": [0.6939, 0.6724, 0.624], "door_color": [0.0296, 0.0343, 0.0423], "roof": "flat", "parapet": 1.1, "roof_finish": "membrane", "roof_color": [0.0908, 0.0931, 0.1022], "rooftop": true, "panes": 2}}
+  },
+  "output": "out"
+}

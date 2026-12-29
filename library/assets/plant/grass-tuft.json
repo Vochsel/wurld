@@ -1,0 +1,25 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/grass-tuft",
+    "name": "Grass tuft",
+    "category": "plant",
+    "tags": ["grass", "ground cover", "tussock", "rough"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A tuft of long grass with a few seed heads, for rough ground and verges.",
+    "preview": {"camera": {"name": "preview", "position": [0.96, 0.78, 1.41], "target": [-0.02, 0.34, -0.01], "fov": 35}},
+    "bounds": {"min": [-0.31, -0.0, -0.32], "max": [0.26, 0.69, 0.31]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 0.45, "min": 0.05, "max": 2, "doc": "Length of the longest blades in metres."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
+    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+  ],
+  "nodes": {
+    "out": {"type": "grass_tuft", "params": {"height": "=ch(\"../height\")", "blades": 46, "width": "=ch(\"../height\") * 0.028", "spread": "=ch(\"../height\") * 0.2", "droop": 0.5, "seed_heads": 3, "color": [0.0782, 0.1559, 0.0273], "color2": [0.3663, 0.3231, 0.0844], "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/grass-tuft"}}
+  },
+  "output": "out"
+}

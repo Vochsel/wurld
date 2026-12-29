@@ -1,5 +1,6 @@
 // Shared by the renderer and browser tests. One fresh browser per run, with
 // no access to existing tabs or the user's Chrome profile.
+import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import puppeteer from 'puppeteer-core'
@@ -77,4 +78,54 @@ export async function browserTest(test, { width = 1280, height = 720 } = {}) {
   } finally {
     await browser.close()
   }
+}
+
+// The page drew something, with no WebGL error and nobody missing.
+export async function drawn(page) {
+  const result = await page.evaluate(() => {
+    // A venue clears its picture once it's on the screen, so draw one to read.
+    if (W.kind === 'venue') W.frame(0)
+    const gl = W.rd.getContext()
+    const image = new Uint8Array(4 * 20)
+    gl.readPixels(
+      gl.drawingBufferWidth / 2,
+      gl.drawingBufferHeight / 2,
+      20,
+      1,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      image,
+    )
+    return {
+      err: window.loadError ?? null,
+      gl: gl.getError(),
+      lost: gl.isContextLost(),
+      bad: W.crowd?.failed || [],
+      black: image.every((x, i) => i % 4 === 3 || !x),
+    }
+  })
+  assert.deepEqual(result, { err: null, gl: 0, lost: false, bad: [], black: false })
+}
+
+// The controls fit the window, and no two pins on the map overlap.
+export async function fits(page) {
+  const issues = await page.evaluate(() => {
+    const rect = (el) => el.getBoundingClientRect()
+    const problem = []
+    for (const el of document.querySelectorAll(
+      '#bar button,#actions button,#map,#transport button,#credits',
+    )) {
+      const { width, left, top, right, bottom } = rect(el)
+      if (width && (left < -0.5 || top < -0.5 || right > innerWidth + 0.5 || bottom > innerHeight + 0.5))
+        problem.push(el.id + ' outside viewport')
+    }
+    const pins = [...document.querySelectorAll('#map-pins button')].map(rect).filter((r) => r.width > 0)
+    for (const [i, a] of pins.entries())
+      for (const b of pins.slice(i + 1)) {
+        if (Math.hypot(a.x - b.x, a.y - b.y) < a.width - 1) problem.push('overlapping pins')
+      }
+    if (document.documentElement.scrollWidth > innerWidth) problem.push('page overflow')
+    return problem
+  })
+  assert.deepEqual(issues, [])
 }

@@ -1,0 +1,61 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "fx/sparks",
+    "name": "Sparks",
+    "category": "fx",
+    "tags": ["sparks", "fire", "welding", "grinder", "impact", "glow", "simulation"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: a particle simulation with trails.",
+    "description": "A fountain of glowing sparks that arc, bounce on the ground and die out, each drawing a short bright trail. For welding, grinding, a short circuit or a fuse. It starts half a second before frame 0 so the first frame is already alive.",
+    "preview": { "camera": { "name": "preview", "position": [1.9, 0.9, 2.4], "target": [0.1, 0.45, 0], "fov": 35 } },
+    "bounds": { "min": [-1.3, 0, -1.3], "max": [1.3, 1.4, 1.3] }
+  },
+  "params": [
+    { "name": "rate", "type": "float", "default": 260, "min": 0, "max": 5000, "doc": "Sparks thrown per second." },
+    { "name": "speed", "type": "float", "default": 4, "min": 0.1, "max": 40, "doc": "Speed the sparks leave at, in metres per second." },
+    { "name": "spread", "type": "float", "default": 38, "min": 0, "max": 180, "doc": "Half-angle in degrees of the cone the sparks are thrown into." },
+    { "name": "direction", "type": "vec3", "default": [0, 1, 0], "doc": "Direction the sparks are thrown in." },
+    { "name": "life", "type": "float", "default": 0.8, "min": 0.05, "max": 10, "doc": "Seconds a spark glows." },
+    { "name": "seed", "type": "int", "default": 0, "doc": "Changes every spark." }
+  ],
+  "nodes": {
+    "source": { "type": "emitter", "params": { "position": [0, 0.05, 0] } },
+    "glow": {
+      "type": "material",
+      "params": { "name": "fx/sparks", "base_color": [1, 0.55, 0.15], "emission": [1, 0.45, 0.1], "emission_strength": 14 },
+      "note": "The light comes from the material; the trail's point colours tint it from white-hot to red."
+    },
+    "sparks": {
+      "type": "particles",
+      "inputs": { "emitter": "source" },
+      "params": {
+        "start_frame": -14,
+        "rate": "=ch(\"../rate\")",
+        "speed": "=ch(\"../speed\")",
+        "speed_variation": 0.5,
+        "spread": "=ch(\"../spread\")",
+        "direction": "=ch(\"../direction\")",
+        "life": "=ch(\"../life\")",
+        "life_variation": 0.5,
+        "bounce": 0.35,
+        "friction": 0.4,
+        "drag": 0.4,
+        "size": 0.0025,
+        "shrink": 0.8,
+        "color": [1, 0.9, 0.6],
+        "color_end": [1, 0.15, 0.02],
+        "substeps": 2,
+        "seed": "=ch(\"../seed\")"
+      }
+    },
+    "out": {
+      "type": "trails",
+      "inputs": { "particles": "sparks", "material": "glow" },
+      "params": { "start_frame": -14, "length": 4, "width": 1, "fade": 0.3 }
+    }
+  },
+  "output": "out"
+}

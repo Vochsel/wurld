@@ -1,0 +1,25 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/poinciana",
+    "name": "Poinciana",
+    "category": "plant",
+    "tags": ["tree", "umbrella", "flowering", "street tree", "shade"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural, after the habit table of legacy/src/engine/plants/grow.js.",
+    "description": "A poinciana: a short trunk under a wide, flat-topped umbrella of fine foliage.",
+    "preview": {"camera": {"name": "preview", "position": [19.56, 13.85, 29.29], "target": [-0.73, 5.03, 0.31], "fov": 35}},
+    "bounds": {"min": [-6.88, -0.16, -7.51], "max": [5.41, 10.22, 8.13]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 9, "min": 2.7, "max": 14.4, "doc": "Height in metres. The trunk thickens with it."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
+    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+  ],
+  "nodes": {
+    "out": {"type": "tree", "params": {"height": "=ch(\"../height\")", "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/poinciana", "crown_width": 1.65, "crown_base": 0.3, "crown_shape": "umbrella", "trunk_radius": "=0.26 * ch(\"../height\") / 9", "fork_height": 0.3, "forks": 4, "branches": 20, "children": 4, "levels": 3, "branch_angle": 70, "gravity": 0.05, "gnarl": 0.55, "leaf_shape": "lance", "leaf_length": 0.1, "leaf_width": 0.03, "leaf_droop": 0.2, "spray_length": 0.6, "spray_leaves": 16, "spray_twigs": 4, "density": 3.2, "bark_color": [0.2159, 0.162, 0.117], "bark_color2": [0.0887, 0.0648, 0.0452], "leaf_color": [0.1441, 0.1981, 0.0578], "leaf_color2": [0.4621, 0.4735, 0.0802], "leaf_gloss": 0.3}}
+  },
+  "output": "out"
+}

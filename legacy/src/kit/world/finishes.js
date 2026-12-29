@@ -1,6 +1,8 @@
 // Interpret zones that use a map-derived floor plan. Related rooms share a
 // material family, with different joinery and lighting for different uses.
 // These choices are illustrative. The measured shells remain untouched.
+import { numberOf } from '../geo.js'
+
 const walnut = '#583924|wood', oak = '#b48c60|wood', bronze = '#a57945|brass'
 const ivory = '#ede1cc|marble', dark = '#282525|steel'
 const panels = [, 'panel', , 'panel'], battens = [, 'batten', , 'batten']
@@ -86,7 +88,7 @@ const salons = {
 export function finishes(r, m, zone) {
   const id = m.id.slice(0,8), name = zone.name || ''
   if (r.type === 'salon') {
-    Object.assign(r,salons[id],{ seed:parseInt(id.slice(0,4),16) })
+    Object.assign(r,salons[id],{ seed:numberOf(id,4) })
     if (salons[id]) r.wordmark = 'BLOW BAR CO'
     if (id==='4f47a018') r.wordmark = 'TONI&GUY'
     return
@@ -97,15 +99,12 @@ export function finishes(r, m, zone) {
     return
   }
   if (r.out || !r.note) return
-  const base = [oakRoom, club, stone, garden][parseInt(m.id.slice(0,6),16) % 4]
+  const base = [oakRoom, club, stone, garden][numberOf(m.id,6) % 4]
   let palette = base
   if (id === '61801528') palette = shell(name)
   if (id === 'f247e911') palette = osaka(name)
   if (id === '53089cf4') palette = { ...garden, floor: '#966643|parquet', lamp: 'drop', lights: ivory, bench: '#45634d|velvet', wood: walnut, linen: true }
   if (id === '54249787') palette = { ...stone, feature: oak, sofa: '#7c8468', seat: '#89734c', scatter: ['#7b8567','#856236'], hang: 'globe', buffet: r.type === 'lounge', clad: panels, cladCol: oak }
-  if (id === '6b4b5084') palette = /teddy/i.test(name) ?
-    { ...club, type: 'bar', floor: '#926549', plank: .15, walls: '#dac6ac', lamp: 'drop', beams: walnut, lights: ivory, seat: '#5b6554', face: '#784636|wood' } :
-    { ...oakRoom, walls: '#b48263|brick', stool: 'stool_back', face: '#495b51|tile', lamp: 'cone', lights: dark }
   if (id === 'a894a74f') palette = {
     ...club, walls: '#ceaa7d|sandstone', tone: '#ad865b|sandstone', beams: '#4e3322',
     floor: '#935932', plank: .14, chairs: 'chair_pad', cellar: true, lamp: 'cone',

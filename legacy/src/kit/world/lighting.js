@@ -145,6 +145,11 @@ export function lighting({ rd, scene, cam, keep, air, night, fit, suit, glint, G
         area(window,point(13,4.12,105.8),21.4,4,glow,4.7*dark,down,0)
         area(counter,point(13,3.23,92.5),16.2,3.7,'#ffbd76',3.84*dark,down,0)
         lamps.forEach((l,i) => bulb(l,point(3+i*20,2.86,108.08),glow,14*dark,12))
+      } else if (suit?.evening) {
+        // the venue says where its own lights hang: two soft panels facing down, two bulbs
+        const { panels, bulbs } = suit.evening, put = ({ at: [x,y], h }) => new THREE.Vector3(x,G+h,-y)
+        panels.forEach((p,i) => area([window,counter][i],put(p),p.w,p.d,p.tint || glow,p.power*dark,down,THREE.MathUtils.degToRad(p.turn)))
+        bulbs.forEach((p,i) => lamps[i] && bulb(lamps[i],put(p),p.tint || glow,p.power*dark,p.reach))
       } else if (front) {
         const {at,turn,w,d,door} = front.r, a = THREE.MathUtils.degToRad(turn)
         const threshold = new THREE.Vector3(at[0],G+front.y,-at[1])
@@ -176,8 +181,9 @@ export function lighting({ rd, scene, cam, keep, air, night, fit, suit, glint, G
     const h = q?.r.H ?? (cafe ? 2.62 : 3.2)
     if (whole) floor = centre.y
     const inside = whole || (fit ? n > 0 : !!q)
-    const strength = whole ? 1 : inside ? .4 + .42*dark : .24 + .6*dark
-    const sun = (1-dark) * (bar ? .4 : 2.06)
+    // lit: a room we know to be brighter than most of its kind
+    const lit = q?.r.lit || 1, strength = (whole ? 1 : inside ? .4 + .42*dark : .24 + .6*dark) * lit
+    const sun = (1-dark) * (bar ? .4 : 2.06) * lit
     if (cafe) {
       // Top Shop has a glazed return and side hatch beside the pastry case.
       area(window,point(3.95,1.4,-.63),3.42,1.56,'#fff4dc',.14+sun*1.66,0,T+Math.PI/2)

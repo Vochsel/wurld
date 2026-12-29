@@ -1,0 +1,217 @@
+// The engine's host: owns the wasm session and the viewport, and answers
+// requests. It runs inside a worker (worker.ts) so that a long cook never
+// freezes the interface, or on the main thread where a canvas cannot be
+// handed to a worker.
+
+import init, { Session, Viewport, createViewport, node_catalog, version } from './pkg/wurld.js'
+import type { Camera } from './types'
+
+export type Request =
+  | { op: 'init'; canvas: OffscreenCanvas | HTMLCanvasElement; width: number; height: number; webgl: boolean }
+  | { op: 'assets'; files: string[] }
+  | { op: 'places'; files: string[] }
+  | { op: 'data'; path: string; bytes: ArrayBuffer }
+  | { op: 'assetSchema'; id: string }
+  | { op: 'open'; json: string }
+  | { op: 'update'; json: string }
+  | { op: 'override'; name: string; value: string }
+  | { op: 'cook'; frame: number; fps: number; seed: number; node: string }
+  | { op: 'loadStory'; json: string }
+  | { op: 'closeStory' }
+  | { op: 'storyFrame'; time: number; useCamera: boolean }
+  | { op: 'camera'; camera: Camera; time: number }
+  | { op: 'animate'; on: boolean }
+  | { op: 'resize'; width: number; height: number }
+  | { op: 'exposure'; stops: number }
+  | { op: 'shadows'; on: boolean }
+  | { op: 'exportObj' }
+  | { op: 'exportGlb' }
+  | { op: 'pathTrace'; width: number; height: number; samples: number; camera: Camera; time: number }
+
+export type HostEvent = { event: 'stats'; stats: string; ms: number } | { event: 'renderError'; message: string }
+
+const now = () => performance.now()
+
+export class EngineHost {
+  private session: Session | null = null
+  private viewport: Viewport | null = null
+  private camera = ''
+  private time = 0
+  private dirty = false
+  private animate = false
+  private scheduled = false
+  private clock = 0
+  private lastStats = 0
+  private failed = ''
+  private ready = false
+  private statsTimer: ReturnType<typeof setTimeout> | undefined
+  private canvas: OffscreenCanvas | HTMLCanvasElement | null = null
+
+  constructor(private emit: (event: HostEvent) => void) {}
+
+  async handle(request: Request): Promise<unknown> {
+    switch (request.op) {
+      case 'init': {
+        await init()
+        this.session = new Session()
+        let viewport: Viewport
+        try {
+          viewport = await createViewport(request.canvas, request.width, request.height, request.webgl)
+        } catch (error) {
+          if (request.webgl) throw error
+          // WebGPU is advertised but would not start: fall back to WebGL2.
+          viewport = await createViewport(request.canvas, request.width, request.height, true)
+        }
+        this.viewport = viewport
+        this.canvas = request.canvas
+        return {
+          version: version(),
+          backend: viewport.backend(),
+          adapter: viewport.adapter(),
+          catalog: JSON.parse(node_catalog()),
+        }
+      }
+      case 'assets':
+        return request.files.map((json) => this.attempt(() => this.need().addAsset(json)))
+      case 'places':
+        return request.files.map((json) => this.attempt(() => this.need().addPlace(json)))
+      case 'data':
+        this.need().addData(request.path, new Uint8Array(request.bytes))
+        return null
+      case 'assetSchema':
+        return JSON.parse(this.need().assetSchema(request.id))
+      case 'open':
+        return JSON.parse(this.need().setGraph(request.json))
+      case 'update':
+        return JSON.parse(this.need().updateGraph(request.json))
+      case 'override':
+        this.need().setOverride(request.name, request.value)
+        return null
+      case 'cook': {
+        const start = now()
+        const result = JSON.parse(this.need().cookOpen(request.frame, request.fps, request.seed, request.node))
+        result.ms = now() - start
+        // No frame is asked for here: the studio answers every cook with the
+        // camera to look through, and that draws. A new document is then
+        // never shown for a moment through the previous one's camera.
+        if (result.ok && result.scene) this.ready = true
+        return result
+      }
+      case 'loadStory':
+        return JSON.parse(this.need().loadStory(request.json))
+      case 'closeStory':
+        this.need().closeStory()
+        return null
+      case 'storyFrame': {
+        const start = now()
+        const result = JSON.parse(this.need().storyFrame(request.time))
+        result.ms = now() - start
+        if (result.ok) {
+          if (request.useCamera) this.camera = JSON.stringify(result.camera)
+          this.time = request.time
+          this.ready = true
+        }
+        this.touch()
+        return result
+      }
+      case 'camera':
+        this.camera = JSON.stringify(request.camera)
+        this.time = request.time
+        this.touch()
+        return null
+      case 'animate':
+        this.animate = request.on
+        this.clock = now()
+        this.touch()
+        return null
+      case 'resize': {
+        const width = Math.max(1, Math.round(request.width))
+        const height = Math.max(1, Math.round(request.height))
+        // The WebGL backend draws into the canvas as it is; size it first.
+        if (this.canvas && (this.canvas.width !== width || this.canvas.height !== height)) {
+          this.canvas.width = width
+          this.canvas.height = height
+        }
+        this.viewport?.resize(width, height)
+        this.touch()
+        return null
+      }
+      case 'exposure':
+        this.viewport?.setExposure(request.stops)
+        this.touch()
+        return null
+      case 'shadows':
+        this.viewport?.setShadows(request.on)
+        this.touch()
+        return null
+      case 'exportObj':
+        return this.need().exportObj()
+      case 'exportGlb':
+        return this.need().exportGlb()
+      case 'pathTrace':
+        return this.need().render(
+          request.width,
+          request.height,
+          request.samples,
+          JSON.stringify(request.camera),
+          request.time,
+        )
+    }
+  }
+
+  private need(): Session {
+    if (!this.session) throw new Error('the engine has not started')
+    return this.session
+  }
+
+  private attempt(run: () => string): { ok: true; id: string } | { ok: false; message: string } {
+    try {
+      return { ok: true, id: run() }
+    } catch (error) {
+      return { ok: false, message: String((error as Error).message ?? error) }
+    }
+  }
+
+  /** Asks for a frame. Frames are drawn at most once per display refresh. */
+  private touch() {
+    this.dirty = true
+    if (this.scheduled) return
+    this.scheduled = true
+    const frame = () => {
+      this.scheduled = false
+      this.draw()
+      if (this.animate) this.touch()
+    }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(frame)
+    else setTimeout(frame, 16)
+  }
+
+  private draw() {
+    // Nothing is drawn until there is a scene: an empty sky says nothing.
+    if (!this.viewport || !this.session || !this.camera || !this.ready || !(this.dirty || this.animate)) return
+    this.dirty = false
+    const start = now()
+    if (this.animate) {
+      this.time += (start - this.clock) / 1000
+      this.clock = start
+    }
+    try {
+      this.viewport.render(this.session, this.camera, this.time)
+      this.failed = ''
+    } catch (error) {
+      const message = String((error as Error).message ?? error)
+      if (message !== this.failed) this.emit({ event: 'renderError', message })
+      this.failed = message
+      return
+    }
+    // Statistics go out at most five times a second, and always for the last frame.
+    const ms = now() - start
+    const report = () => {
+      this.lastStats = now()
+      if (this.viewport) this.emit({ event: 'stats', stats: this.viewport.stats(), ms })
+    }
+    clearTimeout(this.statsTimer)
+    if (start - this.lastStats > 200) report()
+    else this.statsTimer = setTimeout(report, 200)
+  }
+}

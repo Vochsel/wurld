@@ -86,6 +86,8 @@ export function cafe(k, shelves, pastries) {
       k.cyl(x, -12.184, 0.102, 0.046, 2.81, milk)
       for (const z of [0.57, 1.84, 2.73]) k.cyl(x, -12.184, z, 0.051, 0.036, '#c1c7bf|steel')
     }
+    // The verandah's roof comes off with the rest of the café's when its walls are cut.
+    k.to = k.cut
     k.box(7.442, -13.916, 2.587, 4.63, 0.139, 0.244, milk)
     k.box(7.442, -14.005, 2.586, 4.667, 0.044, 0.052, sea)
     k.box(7.39, -13.975, 2.819, 4.76, 0.122, 0.078, '#b0b9ae|steel')
@@ -96,6 +98,7 @@ export function cafe(k, shelves, pastries) {
     }
     for (let i = 0; i < 9; i++) k.box(5.46 + i * 0.47, -11.83, 2.632, 0.05, 3.52, 0.085, '#e5dfd1|wood')
     for (const x of [6.1, 7.8]) k.hang('dome', x, -11.52, 2.29, 0.142, '#346056|glaze', 0.4)
+    k.to = k.out
     for (const [x, v, s] of [
       [2.31, -14.75, 0.34],
       [1.77, -14.29, 0.237],
@@ -1052,7 +1055,9 @@ function streetFront(k) {
         k.pole(u, v, h, u, v + w, h, 0.018, nickel)
     }
   }
-  // Fan caps and slats on the ridge ventilators, gutter and fascia.
+  // Fan caps and slats on the ridge ventilators, gutter and fascia. They go when the roof does.
+  const street = k.to
+  k.to = k.cut
   for (const [x, y, z] of [
     [8.66, -1.4, 3.96],
     [1.9, -7.1, 4.75],
@@ -1066,4 +1071,5 @@ function streetFront(k) {
   k.pole(2.8, -12.43, 4.422, 2.8, -7.57, 4.422, 0.067, trim)
   for (const x of [3.18, 3.6, 4.02]) k.box(x, -4.92, 5.77, 0.022, 1.16, 0.04, nickel)
   for (let j = 0; j < 9; j++) k.box(3.6, -5.481, 5.12 + j * 0.077, 1.164, 0.068, 0.036, '#7e8079|steel')
+  k.to = street
 }

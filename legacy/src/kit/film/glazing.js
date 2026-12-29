@@ -2,6 +2,7 @@
 // All dimensions are fractions of the bay except where multiplied by pitch.
 export const glazing = /* glsl */ `
   struct View { vec3 wall; vec3 light; };
+  float plain=0.;  // 1: the frame and bars are drawn outside
   float seed2(vec2 id) { return hash31(vec3(id,2.734)); }
   float lineAt(float x, float radius, float pixel) {
     float p=max(.00001,pixel);
@@ -133,7 +134,7 @@ export const glazing = /* glsl */ `
     float divisions=pitch.x>4.1?3.:pitch.x>2.4||office<.5?2.:1.;
     if (divisions>1.) bars=lineAt(fract(uv.x*divisions+.5)-.5,.029*divisions/(span.x*pitch.x),p.x*divisions);
     if(shop>.5 || (kind>.61 && office<.5)) bars=max(bars,lineAt(uv.y-.813,.016,p.y));
-    float joinery=clamp(max(bars*.96,edge*.85),0.,1.);
+    float joinery=clamp(max(bars*.96,edge*.85),0.,1.)*(1.-plain);
     vec3 frameC=mix(vec3(.034,.038,.039),vec3(.183,.169,.147),kind*kind);
     float shadow=1.-.36*smoothstep(.69,1.,uv.y);
     vec3 surface=mix(colour+tint*.13,frameC,joinery)*shadow;

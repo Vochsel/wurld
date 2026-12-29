@@ -1,0 +1,27 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "building/shopfront",
+    "name": "Main street shop",
+    "category": "building",
+    "tags": ["shop", "store", "main street", "town", "brick", "awning", "retail", "commercial"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A two-storey brick shop for a country main street: plate glass and a recessed door under a sign board and striped awning, sash windows above, pilasters and a cornice. Party walls at the sides let them stand in a row.",
+    "preview": {"camera": {"name": "preview", "position": [14.47, 10.7, 27.7], "target": [0.0, 4.15, 0.48], "fov": 35}},
+    "bounds": {"min": [-3.95, 0.0, -7.35], "max": [3.95, 8.3, 8.3]}
+  },
+  "params": [
+    {"name": "width", "type": "float", "default": 7.2, "min": 4, "max": 30, "doc": "Width of the front in metres."},
+    {"name": "depth", "type": "float", "default": 14, "min": 6, "max": 40, "doc": "Depth in metres."},
+    {"name": "awning", "type": "bool", "default": true, "doc": "A striped awning over the footpath."},
+    {"name": "wall_color", "type": "color", "default": [0.2747, 0.0782, 0.0452], "doc": "Colour of the brick."},
+    {"name": "accent_color", "type": "color", "default": [0.0212, 0.107, 0.0742], "doc": "Colour of the sign board and awning."}
+  ],
+  "nodes": {
+    "out": {"type": "building", "params": {"materials": "building/shopfront", "width": "=ch(\"../width\")", "depth": "=ch(\"../depth\")", "floors": 2, "ground_height": 3.9, "floor_height": 3.3, "bay_width": 2.4, "window_width": 0.42, "window_height": 0.55, "ground": "shop", "sides": "blank", "bands": true, "pilasters": true, "cornice": 0.35, "awning": "=ch(\"../awning\")", "accent_color": "=ch(\"../accent_color\")", "finish": "brick", "color": "=ch(\"../wall_color\")", "trim_color": [0.7758, 0.7157, 0.5972], "door_color": [0.0232, 0.0437, 0.0331], "roof": "flat", "parapet": 0.9, "roof_finish": "membrane", "roof_color": [0.0908, 0.0931, 0.1022], "rooftop": false, "panes": 2}}
+  },
+  "output": "out"
+}

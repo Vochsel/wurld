@@ -1,0 +1,25 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/shrub",
+    "name": "Shrub",
+    "category": "plant",
+    "tags": ["shrub", "bush", "understorey", "hedge"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A rounded evergreen shrub with several stems from the base and small leaves.",
+    "preview": {"camera": {"name": "preview", "position": [3.69, 2.59, 5.29], "target": [0.05, 1.0, 0.08], "fov": 35}},
+    "bounds": {"min": [-1.18, -0.06, -1.12], "max": [1.27, 2.06, 1.28]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 1.6, "min": 0.5, "max": 2.6, "doc": "Height in metres. The trunk thickens with it."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
+    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+  ],
+  "nodes": {
+    "out": {"type": "tree", "params": {"height": "=ch(\"../height\")", "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/shrub", "crown_width": 1.15, "crown_base": 0.12, "crown_shape": "round", "trunk_radius": "=0.045 * ch(\"../height\") / 1.6", "stems": 5, "branches": 20, "children": 4, "levels": 2, "branch_angle": 48, "gravity": 0.3, "gnarl": 0.6, "leaf_shape": "ovate", "leaf_length": 0.07, "leaf_width": 0.035, "leaf_droop": 0.05, "spray_length": 0.26, "spray_leaves": 9, "spray_twigs": 3, "density": 9.0, "bark_color": [0.0742, 0.0513, 0.0343], "bark_color2": [0.0273, 0.0194, 0.0137], "leaf_color": [0.0497, 0.1144, 0.0273], "leaf_color2": [0.2051, 0.2961, 0.0648], "leaf_gloss": 0.6}}
+  },
+  "output": "out"
+}

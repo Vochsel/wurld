@@ -1,0 +1,12 @@
+{
+  "id": "warrenview",
+  "kind": "venue",
+  "name": "The Warren View Hotel",
+  "region": "Enmore, Sydney",
+  "country": "AU",
+  "lat": -33.89955,
+  "lng": 151.17074,
+  "osm": {
+    "node": 2958845941
+  }
+}

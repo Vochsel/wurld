@@ -1,0 +1,41 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "fx/flock",
+    "name": "Flock of birds",
+    "category": "fx",
+    "tags": ["birds", "flock", "murmuration", "sky", "animal", "simulation"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: a boids simulation drawn with a built-in bird.",
+    "description": "A flock of small dark birds wheeling about a point in the sky, beating their wings. It has been flying for two seconds when the film starts.",
+    "preview": { "camera": { "name": "preview", "position": [0, 6, 34], "target": [0, 15, 0], "fov": 45 } },
+    "bounds": { "min": [-15, 9, -15], "max": [15, 19, 15] }
+  },
+  "params": [
+    { "name": "count", "type": "int", "default": 80, "min": 1, "max": 2000, "doc": "Number of birds." },
+    { "name": "height", "type": "float", "default": 15, "min": 1, "max": 500, "doc": "Height of the middle of the flock above the origin, in metres." },
+    { "name": "range", "type": "float", "default": 12, "min": 2, "max": 500, "doc": "How far the birds range from the middle, in metres." },
+    { "name": "speed", "type": "float", "default": 9, "min": 0.5, "max": 40, "doc": "Cruising speed in metres per second." },
+    { "name": "span", "type": "float", "default": 0.6, "min": 0.05, "max": 4, "doc": "Wing span of each bird in metres." },
+    { "name": "seed", "type": "int", "default": 0, "doc": "Changes the flight." }
+  ],
+  "nodes": {
+    "out": {
+      "type": "flock",
+      "params": {
+        "start_frame": -48,
+        "count": "=ch(\"../count\")",
+        "home": "=vec3(0, ch(\"../height\"), 0)",
+        "range": "=ch(\"../range\")",
+        "speed": "=ch(\"../speed\")",
+        "sight": 9,
+        "cohesion": 1.6,
+        "span": "=ch(\"../span\")",
+        "seed": "=ch(\"../seed\")"
+      }
+    }
+  },
+  "output": "out"
+}

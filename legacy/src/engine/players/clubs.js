@@ -9,6 +9,18 @@ const vector = (...xyz) => new THREE.Vector3(...xyz)
 const down = vector(0, -1, 0),
   up = vector(0, 1, 0)
 
+// A player's resting club sits on a different part of the slope from
+// their feet. Measure the plane through the head and leave a millimetre
+// under its lowest edge. Distances are from the impact centre.
+export function restClub(end, floor, putt) {
+  const { x, z } = end
+  const dx = (floor(x + 0.05, z) - floor(x - 0.05, z)) / 0.1
+  const dz = (floor(x, z + 0.05) - floor(x, z - 0.05)) / 0.1
+  const normal = vector(-dx, 1, -dz).normalize()
+  end.y = floor(x, z) + (putt ? 0.02 : 0.0241) / normal.y
+  return new THREE.Quaternion().setFromUnitVectors(up, normal)
+}
+
 export function balls() {
   // Latitude bands follow the sphere's circumference. The two neighbouring
   // bands are enough to locate the nearest dimple, including at the poles.
@@ -91,7 +103,7 @@ function reference(take) {
   return references.get(take)
 }
 
-export function equipment({ paint, merge, cyl, many, mat }) {
+export function equipment({ paint, merge, cyl, many, mat, contact }) {
   const box = (a, b, c, r = 0.002) => new RoundedBoxGeometry(a, b, c, 2, r)
   const steel = '#afb2b3',
     graphite = '#202427',
@@ -190,8 +202,17 @@ export function equipment({ paint, merge, cyl, many, mat }) {
     if (roll) {
       const level = 1 - soft(0.073, 0.39, hands.y + dir.y * length)
       q.copy(frame(dir, roll)).multiply(reference(take)).slerp(flat, level).premultiply(yaw)
-    } else q.copy(yaw)
+    } else {
+      q.copy(yaw)
+      if (club.lie) q.multiply(club.lie)
+    }
     put(heads[kind], end, q, size)
+    if (club.lie && contact) {
+      const putt = kind === 'putter'
+      heel.set(putt ? -0.043 : -0.029, putt ? -0.014 : -0.018, 0)
+      heel.applyQuaternion(q).multiplyScalar(size).add(end)
+      contact.draw(heel.x, heel.y, heel.z, 0.093 * size, 0.157 * size, q, 0.46)
+    }
     heel.copy(heels[kind]).applyQuaternion(q).multiplyScalar(size).add(end)
     centre.addScaledVector(ray, (length - 0.07) * size)
     axis.subVectors(heel, centre)

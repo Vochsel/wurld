@@ -8,6 +8,7 @@ import { people, ACT, outfit } from '../src/kit/life/people.js'
 import { clearance } from '../src/kit/life/footing.js'
 import { dice } from '../src/engine/shared.js'
 import { celebrate } from '../src/engine/players/round.js'
+import { watching } from '../src/engine/players/company.js'
 import { span, hasChip } from '../src/engine/players/mocap.js'
 import { IMPACT, strokePose, radius, teedCentre } from '../src/engine/swing.js'
 
@@ -125,6 +126,31 @@ async function drawPose(cast, p, ground, pose) {
     if (cast.waiting) await new Promise((resolve) => setImmediate(resolve))
   } while (!pose.club)
 }
+
+test('the first driver takes the club back in three beats and strikes in one', async (t) => {
+  const cast = rig(t, () => {})
+  const p = { look: { ...outfit(dice(27)), id: 'Fairway_01', size: 1, wide: 1 } }
+  const path = new Map()
+  // Measure the head of the fitted club after both arms have been solved.
+  const hz = 240
+  for (let i = -312; i <= 84; i++) {
+    cast.clock.value = IMPACT + i / hz
+    const pose = strokePose(cast.clock.value, false, 0.906, teedCentre, 'drive')
+    await drawPose(cast, p, () => 0, pose)
+    const { hands, dir, length } = pose.club
+    path.set(i, hands.clone().addScaledVector(dir, length))
+  }
+  const speed = (i) => path.get(i).distanceTo(path.get(i - 1)) * hz
+  const frames = [...path.keys()]
+  const start = frames.find((i) => i > -312 && speed(i) > 0.35)
+  const top = frames.filter((i) => i < 0).reduce((a, b) => (path.get(a).x > path.get(b).x ? a : b))
+  assert(Math.abs(top / hz + 0.3) < 0.015)
+  assert(Math.abs((start - top) / top - 3) < 0.17)
+  assert(path.get(0).distanceTo(v(0, teedCentre, 0.906)) < 1e-5)
+  assert(speed(0) > 34 && speed(0) < 38)
+  assert(speed(0) > speed(-24) && speed(1) > 30)
+  assert(path.get(72).y > 2.6, 'the club did not reach the high finish')
+})
 
 // Typical grades at the first, third, fifth, seventh, eighth and ninth.
 const cases = [
@@ -267,6 +293,46 @@ test('recorded golf strokes keep both arms separate, both soles planted and the 
         value <= limit,
         p.look.id + ' ' + key + ' ' + metric + ' at ' + t.toFixed(3) + ' s. ' + summary,
       )
+    }
+  }
+})
+
+test('watching golfers plant both shoes on the bank above nine and respect a real step', async (t) => {
+  let check
+  const cast = rig(t, (...args) => check(...args))
+  const p = {
+    i: 1,
+    hole: 9,
+    off: 1.73,
+    look: { ...outfit(dice(96)), id: 'Fairway_04', size: 1.036, wide: 1 },
+  }
+  const size = p.look.size
+  // A shoe on the shoulder of the upper green spans about 65 mm of
+  // rise, enough to fool a step test based only on the height range.
+  for (const [dx, dz, riser] of [
+    [-0.216, -0.053, 0],
+    [0.2, 0.13, 0],
+    [0, 0, 0.13],
+  ]) {
+    const ground = (x, z) => dx * x + dz * z + (z > 0 ? riser : 0)
+    const floor = (x, z) => ground(x * size, z * size) / size
+    for (let i = 0; i < 72; i++) {
+      const time = 22 + i / 12
+      cast.clock.value = time
+      const pose = watching(p, time, 0.29, 0.42, true, floor)
+      check = (m, rows, X, W) => {
+        for (const sole of m.soles) {
+          const gap = size * clearance(sole, X, W, riser / size, dx, dz)
+          assert(Math.abs(gap - 0.0028) < 0.0005, 'gap ' + gap + ' at ' + time)
+          const ankle = new Quaternion().fromArray(W, (sole.b + 2) * 4)
+          const up = v(0, 1, 0).applyQuaternion(ankle.multiply(sole.ankle.clone().invert()))
+          assert(up.angleTo(v(-dx, 1, -dz)) < 0.002, 'shoe against the slope')
+        }
+        const { hands, dir, length } = pose.club
+        const end = hands.clone().addScaledVector(dir, length)
+        assert(Math.abs(end.y - floor(end.x, end.z) - 0.02 * Math.hypot(dx, 1, dz)) < 1e-5)
+      }
+      await drawPose(cast, p, ground, pose)
     }
   }
 })

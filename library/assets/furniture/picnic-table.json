@@ -1,0 +1,47 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "furniture/picnic-table",
+    "name": "Picnic table",
+    "category": "furniture",
+    "tags": ["picnic", "table", "bench", "park", "timber", "outdoor"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A timber picnic table with a bench either side on A-frame legs, for parks and clubhouse lawns.",
+    "preview": {"camera": {"name": "preview", "position": [2.29, 1.66, 3.28], "target": [0.0, 0.36, 0.0], "fov": 35}},
+    "bounds": {"min": [-0.9, -0.04, -0.84], "max": [0.9, 0.76, 0.84]}
+  },
+  "params": [
+    {"name": "length", "type": "float", "default": 1.8, "min": 1.2, "max": 3.0, "doc": "Length in metres."},
+    {"name": "color", "type": "color", "default": [0.3231, 0.1946, 0.0931], "doc": "Colour of the timber."}
+  ],
+  "nodes": {
+    "bencha0": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.04, 0.14], "centre": [0, 0.44, -0.62]}},
+    "bencha1": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.04, 0.14], "centre": [0, 0.44, -0.77]}},
+    "benchb0": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.04, 0.14], "centre": [0, 0.44, 0.62]}},
+    "benchb1": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.04, 0.14], "centre": [0, 0.44, 0.77]}},
+    "cleat0": {"type": "box", "params": {"size": [0.045, 0.07, 0.72], "centre": ["=-1 * (ch(\"../length\") / 2 - 0.25)", 0.685, 0]}},
+    "cleat1": {"type": "box", "params": {"size": [0.045, 0.07, 0.72], "centre": ["=1 * (ch(\"../length\") / 2 - 0.25)", 0.685, 0]}},
+    "cross0": {"type": "box", "params": {"size": [0.045, 0.09, 1.5], "centre": ["=-1 * (ch(\"../length\") / 2 - 0.25)", 0.375, 0]}},
+    "cross1": {"type": "box", "params": {"size": [0.045, 0.09, 1.5], "centre": ["=1 * (ch(\"../length\") / 2 - 0.25)", 0.375, 0]}},
+    "leg00": {"type": "box", "params": {"size": [0.045, 0.86, 0.09], "centre": [0, 0, 0]}},
+    "leg01": {"type": "box", "params": {"size": [0.045, 0.86, 0.09], "centre": [0, 0, 0]}},
+    "leg10": {"type": "box", "params": {"size": [0.045, 0.86, 0.09], "centre": [0, 0, 0]}},
+    "leg11": {"type": "box", "params": {"size": [0.045, 0.86, 0.09], "centre": [0, 0, 0]}},
+    "leg_at00": {"type": "transform", "inputs": {"in": "leg00"}, "params": {"translate": ["=-1 * (ch(\"../length\") / 2 - 0.25)", 0.36, -0.19], "rotate": [-28, 0, 0]}},
+    "leg_at01": {"type": "transform", "inputs": {"in": "leg01"}, "params": {"translate": ["=-1 * (ch(\"../length\") / 2 - 0.25)", 0.36, 0.19], "rotate": [28, 0, 0]}},
+    "leg_at10": {"type": "transform", "inputs": {"in": "leg10"}, "params": {"translate": ["=1 * (ch(\"../length\") / 2 - 0.25)", 0.36, -0.19], "rotate": [-28, 0, 0]}},
+    "leg_at11": {"type": "transform", "inputs": {"in": "leg11"}, "params": {"translate": ["=1 * (ch(\"../length\") / 2 - 0.25)", 0.36, 0.19], "rotate": [28, 0, 0]}},
+    "out": {"type": "normals", "inputs": {"in": "wood"}, "params": {"crease": 40}},
+    "top0": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.04, 0.14], "centre": [0, 0.74, -0.3]}},
+    "top1": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.04, 0.14], "centre": [0, 0.74, -0.15]}},
+    "top2": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.04, 0.14], "centre": [0, 0.74, 0.0]}},
+    "top3": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.04, 0.14], "centre": [0, 0.74, 0.15]}},
+    "top4": {"type": "box", "params": {"size": ["=ch(\"../length\")", 0.04, 0.14], "centre": [0, 0.74, 0.3]}},
+    "wood": {"type": "surface", "inputs": {"in": "wood_parts"}, "params": {"name": "furniture/picnic-table/wood-*", "base_color": "=ch(\"../color\")", "roughness": 0.7, "pattern": "grain", "pattern_scale": 0.02, "pattern_roughness": 0.85, "pattern_color": "=ch(\"../color\") * 0.5"}},
+    "wood_parts": {"type": "merge", "inputs": {"in": ["top0", "top1", "top2", "top3", "top4", "bencha0", "bencha1", "benchb0", "benchb1", "leg_at00", "leg_at01", "cross0", "cleat0", "leg_at10", "leg_at11", "cross1", "cleat1"]}}
+  },
+  "output": "out"
+}

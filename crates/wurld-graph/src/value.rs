@@ -75,11 +75,12 @@ impl Value {
             ),
             Value::Volume(v) => format!("volume: {:?}", v.dims()),
             Value::Scene(s) => {
-                let flat = s.root.flatten();
+                // Counted, not flattened: a forest can hold more placements than fit in memory.
+                let census = s.root.census();
                 format!(
                     "scene: {} meshes placed {} times, {} materials, {} lights, {} cameras, {} routes",
-                    flat.meshes.len(),
-                    flat.instances.len(),
+                    census.meshes.len(),
+                    census.placements(),
                     s.materials.len(),
                     s.lights.len(),
                     s.cameras.len(),

@@ -1,0 +1,25 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/bangalow-palm",
+    "name": "Bangalow palm",
+    "category": "plant",
+    "tags": ["palm", "rainforest", "subtropical", "native", "australia"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "A bangalow palm: a slender ringed grey trunk, a smooth green crownshaft and a crown of arching feather fronds.",
+    "preview": {"camera": {"name": "preview", "position": [16.1, 14.16, 21.82], "target": [0.69, 7.46, -0.19], "fov": 35}},
+    "bounds": {"min": [-2.05, -0.2, -2.76], "max": [3.42, 15.11, 2.37]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 12, "min": 3, "max": 25, "doc": "Height of the trunk in metres."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
+    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+  ],
+  "nodes": {
+    "out": {"type": "palm", "params": {"height": "=ch(\"../height\")", "trunk_radius": 0.11, "lean": 0.05, "crownshaft": 1.1, "fronds": 11, "frond_length": 2.9, "leaflets": 34, "leaflet_length": 0.24, "leaflet_width": 0.055, "droop": 0.45, "trunk_color": [0.2664, 0.2423, 0.1878], "leaf_color": [0.0284, 0.1022, 0.0232], "leaf_color2": [0.0908, 0.1946, 0.0356], "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/bangalow-palm"}}
+  },
+  "output": "out"
+}

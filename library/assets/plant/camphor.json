@@ -1,0 +1,25 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "plant/camphor",
+    "name": "Camphor laurel",
+    "category": "plant",
+    "tags": ["tree", "broadleaf", "shade", "park", "evergreen"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural, after the habit table of legacy/src/engine/plants/grow.js.",
+    "description": "A camphor laurel: a short dark trunk that forks low into a broad, dense, bright green dome.",
+    "preview": {"camera": {"name": "preview", "position": [25.68, 19.53, 37.53], "target": [-0.29, 8.24, 0.44], "fov": 35}},
+    "bounds": {"min": [-8.48, -0.16, -7.83], "max": [7.9, 16.65, 8.71]}
+  },
+  "params": [
+    {"name": "height", "type": "float", "default": 15, "min": 4.5, "max": 24.0, "doc": "Height in metres. The trunk thickens with it."},
+    {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."},
+    {"name": "lod", "type": "int", "default": 0, "min": 0, "max": 2, "doc": "Level of detail: 0 full, 1 about half, 2 a distant stand-in."}
+  ],
+  "nodes": {
+    "out": {"type": "tree", "params": {"height": "=ch(\"../height\")", "seed": "=ch(\"../seed\")", "lod": "=ch(\"../lod\")", "materials": "plant/camphor", "crown_width": 1.02, "crown_base": 0.2, "crown_shape": "dome", "trunk_radius": "=0.44 * ch(\"../height\") / 15", "fork_height": 0.2, "forks": 4, "branches": 22, "children": 4, "levels": 3, "branch_angle": 58, "gravity": 0.22, "gnarl": 0.5, "leaf_shape": "ovate", "leaf_length": 0.17, "leaf_width": 0.085, "leaf_droop": 0.1, "spray_length": 0.75, "spray_leaves": 13, "spray_twigs": 4, "density": 3.2, "bark_color": [0.0704, 0.0513, 0.0343], "bark_color2": [0.0252, 0.0185, 0.013], "leaf_color": [0.1144, 0.2051, 0.0578], "leaf_color2": [0.3515, 0.4678, 0.1248], "leaf_gloss": 0.7}}
+  },
+  "output": "out"
+}

@@ -101,6 +101,8 @@ export function instances() {
   // Chairs, place settings and desk accessories can be repositioned by
   // people. Preserve their instance indices and cull only a complete batch
   // when even the largest example would be below its screen-space limit.
+  // Bottles and glasses inside a building that's shut are seen only through
+  // its windows, if at all, so there they have to look four times as big.
   function props(o) {
     if (!o.count || !o.boundingSphere) return
     const M = new THREE.Matrix4(), g = o.geometry
@@ -114,22 +116,23 @@ export function instances() {
     const threshold = o.userData.small ? 2.35 : 1.1
     const s = o.boundingSphere.clone()
     let ready = false
-    batches.push((eye, pixels) => {
+    batches.push((eye, pixels, shadows, shut) => {
       if (!ready) {
         // Mounted kits are stationary, even when a door or chair moves.
         o.updateWorldMatrix(true,false)
         s.applyMatrix4(o.matrixWorld)
         ready = true
       }
-      const limit = s.radius + pixels * radius / (threshold * (o.visible ? .91 : 1.09))
+      const least = shut && o.userData.indoors && radius < .32 ? 10 : threshold
+      const limit = s.radius + pixels * radius / (least * (o.visible ? .91 : 1.09))
       o.visible = eye.distanceToSquared(s.center) < limit * limit
     })
   }
 
-  function update(cam, height, shadows) {
+  function update(cam, height, shadows, shut = false) {
     frustum.setFromProjectionMatrix(projection.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
     const focalPixels = height * .5 * cam.projectionMatrix.elements[5]
-    for (const choose of batches) choose(cam.position, focalPixels, shadows)
+    for (const choose of batches) choose(cam.position, focalPixels, shadows, shut)
   }
   return { batch, props, update }
 }

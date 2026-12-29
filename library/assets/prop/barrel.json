@@ -1,0 +1,31 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "prop/barrel",
+    "name": "Oak barrel",
+    "category": "prop",
+    "tags": ["barrel", "cask", "wine", "wood", "storage", "prop"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural.",
+    "description": "An oak wine barrel, 90 cm tall, with bulging staves and four steel hoops.",
+    "preview": {"camera": {"name": "preview", "position": [1.01, 1.03, 1.75], "target": [0.0, 0.45, 0.0], "fov": 35}},
+    "bounds": {"min": [-0.33, 0.0, -0.33], "max": [0.33, 0.9, 0.33]}
+  },
+  "params": [
+    {"name": "color", "type": "color", "default": [0.2582, 0.1221, 0.0395], "doc": "Colour of the oak."}
+  ],
+  "nodes": {
+    "body": {"type": "surface", "inputs": {"in": "body0"}, "params": {"name": "prop/barrel/stave-*", "base_color": "=ch(\"../color\")", "roughness": 0.7, "pattern": "boards", "pattern_scale": 0.075, "pattern_direction": [1, 0, 0], "pattern_color": "=ch(\"../color\") * 0.3"}},
+    "body0": {"type": "lathe", "params": {"points": "0,0.02 0.25,0.02 0.26,0 0.275,0 0.31,0.2 0.33,0.45 0.31,0.7 0.275,0.9 0.26,0.9 0.25,0.88 0,0.88", "sides": 28, "crease": 50}},
+    "hoop0": {"type": "lathe", "params": {"points": "0.284,0.034999999999999996 0.292,0.034999999999999996 0.296,0.08499999999999999 0.288,0.08499999999999999", "sides": 28}},
+    "hoop1": {"type": "lathe", "params": {"points": "0.312,0.215 0.32,0.215 0.324,0.265 0.316,0.265", "sides": 28}},
+    "hoop2": {"type": "lathe", "params": {"points": "0.312,0.635 0.32,0.635 0.316,0.685 0.308,0.685", "sides": 28}},
+    "hoop3": {"type": "lathe", "params": {"points": "0.284,0.815 0.292,0.815 0.288,0.865 0.27999999999999997,0.865", "sides": 28}},
+    "hoops": {"type": "surface", "inputs": {"in": "hoops_parts"}, "params": {"name": "prop/barrel/hoop-*", "base_color": [0.0423, 0.0452, 0.0482], "roughness": 0.45, "metallic": 1}},
+    "hoops_parts": {"type": "merge", "inputs": {"in": ["hoop0", "hoop1", "hoop2", "hoop3"]}},
+    "out": {"type": "merge", "inputs": {"in": ["body", "hoops"]}}
+  },
+  "output": "out"
+}
