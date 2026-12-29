@@ -80,6 +80,7 @@ pub fn pack_pattern(pattern: &Pattern) -> ([u32; 4], [f32; 4]) {
         Pattern::Wood { ring, wobble, seed } => ([3, 0, seed, 0], [ring, wobble, 0.0, 0.0]),
         Pattern::Grain { scale, stretch, seed } => ([4, 0, seed, 0], [scale, stretch, 0.0, 0.0]),
         Pattern::Checker { size } => ([5, 0, 0, 0], [size, 0.0, 0.0, 0.0]),
+        Pattern::Pores { size, seed } => ([8, 0, seed, 0], [size, 0.0, 0.0, 0.0]),
         Pattern::Stripes { direction, width, duty } => {
             let d = direction.normalize_or(Vec3::X);
             // The duty rides in an integer slot as its bits.
@@ -666,7 +667,7 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
     }
 }
 
-/// Points that no primitive uses become particles; polylines become ribbons.
+/// Bare points with `pscale` become particles, by the same rule as the path tracer; polylines become ribbons.
 fn curves_and_points(geometry: &Geometry) -> (Vec<LocalSprite>, Vec<RibbonVertex>, Vec<u32>) {
     let points = geometry.points();
     let positions = geometry.positions();
@@ -688,12 +689,12 @@ fn curves_and_points(geometry: &Geometry) -> (Vec<LocalSprite>, Vec<RibbonVertex
         a
     };
 
-    let mut used = vec![false; positions.len()];
-    for &p in geometry.vertex_points() {
-        used[p as usize] = true;
-    }
-    let sprites = (0..positions.len())
-        .filter(|&p| !used[p])
+    let bare = if geometry.num_prims() == 0 && scales.is_some() {
+        positions.len()
+    } else {
+        0
+    };
+    let sprites = (0..bare)
         .map(|p| LocalSprite {
             position: positions[p],
             radius: scales.map_or(0.05, |s| s[p]),

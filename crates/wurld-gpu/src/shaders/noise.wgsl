@@ -229,6 +229,12 @@ fn pattern_eval(p: vec3<f32>, pi: vec4<u32>, pa: vec4<f32>) -> f32 {
             let tone = bitcast<f32>(pi.y) * unit_f32(hash_coords(pi.z, i32(column), i32(row), 0));
             return tone + (1.0 - tone) * joint;
         }
+        case 8u {
+            let q = p / max(pa.x, 1e-5);
+            let pit = max(0.35 - worley3(q, pi.z), 0.0) * 1.3;
+            let fine = perlin3(q * 2.0, pi.z ^ 1u) * 0.16 + perlin3(q * 0.46, pi.z ^ 2u) * 0.3;
+            return clamp(0.4 + pit - fine, 0.0, 1.0);
+        }
         default {
             return 0.0;
         }

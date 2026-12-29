@@ -15,9 +15,11 @@ mod bsdf;
 mod bvh;
 pub mod comp;
 mod denoise;
+pub mod fibre;
 mod integrator;
 mod media;
 mod sampler;
+pub mod skin;
 mod sky;
 pub mod text;
 
@@ -203,9 +205,13 @@ fn prepare(scene: &Scene, settings: &RenderSettings, camera: &Camera) -> World {
     let shadow_alphas: Vec<f32> = materials
         .iter()
         .map(|m| {
+            if m.shell {
+                return 0.0;
+            }
             m.alpha.clamp(0.0, 1.0) * (1.0 - 0.9 * m.transmission.clamp(0.0, 1.0) * (1.0 - m.metallic.clamp(0.0, 1.0)))
         })
         .collect();
+    let solids: Vec<bool> = materials.iter().map(|m| m.scatter_radius.max_element() > 0.0).collect();
     let mut roots = vec![scene.root.clone()];
     roots.extend(scene.water.iter().map(|w| w.surface.clone()));
     let patterned: Vec<bool> = materials
@@ -222,6 +228,7 @@ fn prepare(scene: &Scene, settings: &RenderSettings, camera: &Camera) -> World {
         &alphas,
         &shadow_alphas,
         &patterned,
+        &solids,
         settings.shutter.max(0.0),
         BAKE_BUDGET,
     );
@@ -265,6 +272,7 @@ fn prepare(scene: &Scene, settings: &RenderSettings, camera: &Camera) -> World {
         max_bounces: settings.max_bounces,
         max_volume_bounces: settings.max_volume_bounces,
         clamp: settings.clamp,
+        pixel: 2.0 * tan((camera.fov.clamp(0.1, 179.0) * 0.5).to_radians()) / settings.height.max(1) as f32,
     }
 }
 

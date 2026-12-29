@@ -20,7 +20,7 @@ pub mod water;
 use wurld_graph::Registry;
 
 /// Registers every node type of the library, including those of
-/// `wurld-anim` and `wurld-fx`.
+/// `wurld-anim`, `wurld-fx` and `wurld-character`.
 pub fn register_all(registry: &mut Registry) {
     source::register(registry);
     modify::register(registry);
@@ -35,6 +35,7 @@ pub fn register_all(registry: &mut Registry) {
     util::register(registry);
     wurld_anim::register(registry);
     wurld_fx::register(registry);
+    wurld_character::register(registry);
 }
 
 /// A registry with the built-in nodes and the whole library.

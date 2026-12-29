@@ -11,7 +11,7 @@
     "source": "Procedural: a block rounded most of the way to a sphere, broken into planes by coarse noise and pitted by fine noise.",
     "description": "A water-worn bank stone, blocky rather than round, with a third of it below the ground so it sits half-sunk at a waterline. Tint copies with `Cd` for warm and grey stones side by side.",
     "preview": {"camera": {"name": "preview", "position": [2.0, 1.1, 2.4], "target": [0, 0.2, 0], "fov": 35}},
-    "bounds": {"min": [-0.75, -0.4, -0.75], "max": [0.75, 0.62, 0.75]}
+    "bounds": {"min": [-0.55, -0.23, -0.4], "max": [0.5, 0.4, 0.42]}
   },
   "params": [
     {"name": "size", "type": "float", "default": 1, "min": 0.1, "max": 10, "doc": "Width in metres."},

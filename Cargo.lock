@@ -1535,6 +1535,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wurld-character"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "serde",
+ "serde_json",
+ "wurld-core",
+ "wurld-graph",
+]
+
+[[package]]
 name = "wurld-cli"
 version = "0.1.0"
 dependencies = [
@@ -1613,6 +1624,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "wurld-anim",
+ "wurld-character",
  "wurld-core",
  "wurld-fx",
  "wurld-graph",

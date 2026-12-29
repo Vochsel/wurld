@@ -1,0 +1,37 @@
+{
+  "wurld": 1,
+  "kind": "asset",
+  "meta": {
+    "id": "character/grub",
+    "name": "Grub",
+    "category": "character",
+    "tags": ["character", "face", "stylised"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Procedural: `library/characters/grub.json`, built by the `character` node.",
+    "description": "A mountain of a person with a small forehead, a vast jaw and a red beard.",
+    "preview": { "camera": { "name": "preview", "position": [0.06, 0.01, 1.5], "target": [0, -0.025, 0], "fov": 18.5 } }
+  },
+  "params": [
+    { "name": "quality", "type": "float", "default": 0.05, "min": 0.02, "max": 1, "doc": "Share of the hair to grow, and fineness of the skin. Use 1 for close-ups." },
+    { "name": "expression", "type": "string", "default": "mouthSmile 0.4", "doc": "Face channels, such as `mouthSmile 0.6, jawOpen 0.2`." },
+    { "name": "head", "type": "vec3", "default": [0, 0, 0], "doc": "Turn of the head in degrees: yaw, pitch down, roll." },
+    { "name": "look", "type": "vec3", "default": [0, 0, 2], "doc": "Point the eyes look at, in metres from the middle of the head." },
+    { "name": "performance", "type": "string", "default": "", "doc": "A performance's JSON, played from the start of the shot." }
+  ],
+  "nodes": {
+    "out": {
+      "type": "character",
+      "params": {
+        "who": "grub",
+        "quality": "=ch(\"../quality\")",
+        "expression": "=ch(\"../expression\")",
+        "head": ["=ch(\"../head\").x", "=ch(\"../head\").y", "=ch(\"../head\").z"],
+        "look": ["=ch(\"../look\").x", "=ch(\"../look\").y", "=ch(\"../look\").z"],
+        "performance": "=ch(\"../performance\")",
+        "time": "=$T"
+      }
+    }
+  },
+  "output": "out"
+}

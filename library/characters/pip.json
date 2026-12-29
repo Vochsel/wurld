@@ -1,0 +1,52 @@
+{
+  "name": "pip",
+  "face": {
+    "skull": [10.4, 9.6, 10.4],
+    "skull_lift": 3.8,
+    "jaw": [8.3, 7.2, 8.0],
+    "jaw_drop": 3.4,
+    "cheek": 4.0,
+    "cheek_out": 3.4,
+    "cheek_drop": 4.6,
+    "muzzle": [4.6, 3.6, 3.9],
+    "muzzle_out": 4.6,
+    "chin": 3.0,
+    "chin_drop": 7.9,
+    "chin_out": 4.6,
+    "eye_radius": 4.0,
+    "eye_spacing": 4.35,
+    "eye_height": -0.4,
+    "upper_lid": 46,
+    "lower_lid": 41,
+    "eye_tilt": 2,
+    "nose_length": 3.7,
+    "nose_width": 0.7,
+    "nose_tip": 0.95,
+    "mouth_width": 2.6,
+    "mouth_drop": 6.4,
+    "upper_lip": 0.2,
+    "lower_lip": 0.28,
+    "ear": 1.2,
+    "ear_flare": 0.5,
+    "neck": 2.5
+  },
+  "eyes": {
+    "iris": 43,
+    "pupil": 0.5,
+    "color": [0.05, 0.17, 0.1],
+    "inner_color": [0.09, 0.24, 0.11],
+    "veins": 0
+  },
+  "hair_pigment": {
+    "melanin": 0.74,
+    "redness": 0.8
+  },
+  "complexion": {
+    "lips": [0.66, 0.21, 0.16],
+    "freckles": 0.6
+  },
+  "hair": {
+    "fringe": 6.2,
+    "lift": 1.7
+  }
+}

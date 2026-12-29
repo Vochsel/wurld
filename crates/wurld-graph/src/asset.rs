@@ -119,6 +119,9 @@ mod fs {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
+    /// A data file's length, modification time and content hash.
+    type Stamp = (u64, Option<std::time::SystemTime>, u64);
+
     /// Assets in a library folder: `asset:<id>` is the file `<library>/assets/<id>.json`.
     #[derive(Debug)]
     pub struct FsResolver {
@@ -127,7 +130,7 @@ mod fs {
         cache: Mutex<BTreeMap<String, Arc<Graph>>>,
         data: Mutex<BTreeMap<String, Arc<[u8]>>>,
         /// Per data file: its length and modification time when last hashed, and the hash.
-        stamps: Mutex<BTreeMap<String, (u64, Option<std::time::SystemTime>, u64)>>,
+        stamps: Mutex<BTreeMap<String, Stamp>>,
     }
 
     impl FsResolver {

@@ -1,0 +1,88 @@
+{
+  "name": "odile",
+  "face": {
+    "skull": [8.0, 10.2, 9.4],
+    "skull_lift": 4.6,
+    "taper": -0.04,
+    "jaw": [6.2, 7.8, 7.2],
+    "jaw_drop": 5.0,
+    "cheek": 3.0,
+    "cheek_out": 3.0,
+    "cheek_drop": 3.6,
+    "muzzle": [3.4, 3.4, 3.6],
+    "muzzle_out": 4.6,
+    "chin": 2.2,
+    "chin_drop": 11.2,
+    "chin_out": 4.6,
+    "eye_radius": 3.1,
+    "eye_spacing": 3.5,
+    "eye_height": 0,
+    "upper_lid": 38,
+    "lower_lid": 36,
+    "eye_tilt": 6,
+    "nose_detail": 0.25,
+    "nose_length": 4.6,
+    "nose_width": 0.75,
+    "nose_tip": 1.05,
+    "nose_bridge": 1.0,
+    "nose_droop": 0,
+    "mouth_width": 2.0,
+    "mouth_drop": 8.2,
+    "upper_lip": 0.24,
+    "lower_lip": 0.3,
+    "ear": 1.1,
+    "neck": 2.25,
+    "age": 0.12
+  },
+  "complexion": {
+    "base": [0.79, 0.52, 0.4],
+    "flush": [0.76, 0.36, 0.28],
+    "lips": [0.6, 0.07, 0.07],
+    "freckles": 0
+  },
+  "eyes": {
+    "iris": 43,
+    "pupil": 0.52,
+    "color": [0.1, 0.17, 0.24],
+    "inner_color": [0.18000000000000002, 0.29900000000000004, 0.418],
+    "veins": 0
+  },
+  "hair": {
+    "strands": 90000,
+    "points": 22,
+    "locks": 1700,
+    "bun": 5.2,
+    "hairline": 0.6,
+    "lift": 0.35,
+    "wave": 0.06,
+    "mess": 0.12,
+    "clump": 0.5
+  },
+  "hair_pigment": {
+    "melanin": 0.0,
+    "dye": [0.42, 0.42, 0.44]
+  },
+  "brows": {
+    "hairs": 800,
+    "thickness": 0.2,
+    "height": 1.2,
+    "arch": 1.15,
+    "length": 0.55
+  },
+  "brow_pigment": {
+    "melanin": 0.0,
+    "dye": [0.12, 0.11, 0.11]
+  },
+  "lash_length": 1.0,
+  "build": [0.84, 1.08, 0.8],
+  "sweater": {
+    "color": [0.17, 0.012, 0.045],
+    "accent": [0.6, 0.5, 0.4],
+    "pattern": "plain"
+  },
+  "glasses": {
+    "size": 3.9,
+    "wire": 0.13,
+    "color": [0.32, 0.17, 0.05]
+  }
+}

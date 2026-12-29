@@ -1,10 +1,10 @@
 //! The principled surface: diffuse, thin translucency, GGX reflection for
-//! dielectrics and metals, and glass. Directions are in the shading frame,
+//! dielectrics and metals, glass, a clear coat and cloth sheen. Directions are in the shading frame,
 //! where the normal is +Z, and point away from the surface.
 
 use std::f32::consts::{PI, TAU};
 use wurld_core::Vec3;
-use wurld_core::math::{cos, sin};
+use wurld_core::math::{cos, pow, sin};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Bsdf {
@@ -19,6 +19,15 @@ pub struct Bsdf {
     pub subsurface_color: Vec3,
     /// Reflectance at normal incidence of the dielectric coat.
     pub f0: f32,
+    /// Amount and GGX alpha of a clear second reflection on top.
+    pub coat: f32,
+    pub coat_alpha: f32,
+    /// Amount and roughness of the light caught by fuzz at grazing angles.
+    pub sheen: f32,
+    pub sheen_roughness: f32,
+    /// Light that is not reflected goes into the solid: there is no diffuse
+    /// lobe, and [`BsdfSample::entered`] says when a path goes in.
+    pub deep: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -32,6 +41,8 @@ pub struct BsdfSample {
     pub delta: bool,
     /// The path went through glass.
     pub refracted: bool,
+    /// The path went into a deep surface. `wi` and `pdf` mean nothing then.
+    pub entered: bool,
 }
 
 fn luminance(c: Vec3) -> f32 {
@@ -99,7 +110,60 @@ pub fn cosine_hemisphere(u: [f32; 2]) -> Vec3 {
     Vec3::new(r * cos(phi), r * sin(phi), (1.0 - u[0]).max(0.0).sqrt())
 }
 
+/// GGX reflection without its Fresnel factor, times the cosine, and its sampling density.
+fn gloss(wo: Vec3, wi: Vec3, h: Vec3, alpha: f32) -> (f32, f32) {
+    let d = ggx_d(h, alpha);
+    let (lo, li) = (ggx_lambda(wo, alpha), ggx_lambda(wi, alpha));
+    (d / (1.0 + lo + li) / (4.0 * wo.z), d / (1.0 + lo) / (4.0 * wo.z))
+}
+
+/// The cloth lobe of Estevez and Kulla 2017 with the visibility of Neubelt and Pettineo 2013, times the cosine.
+fn fuzz(wo: Vec3, wi: Vec3, h: Vec3, roughness: f32) -> f32 {
+    let inv = 1.0 / (roughness * roughness).max(0.01);
+    let d = (2.0 + inv) * pow((1.0 - h.z * h.z).max(0.0), inv * 0.5) / TAU;
+    d * wi.z / (4.0 * (wi.z + wo.z - wi.z * wo.z)).max(1e-4)
+}
+
+impl Default for Bsdf {
+    /// A white matt surface.
+    fn default() -> Self {
+        Self {
+            base: Vec3::ONE,
+            alpha: 1.0,
+            metallic: 0.0,
+            transmission: 0.0,
+            eta: 1.0,
+            subsurface: 0.0,
+            subsurface_color: Vec3::ONE,
+            f0: 0.0,
+            coat: 0.0,
+            coat_alpha: 0.01,
+            sheen: 0.0,
+            sheen_roughness: 0.5,
+            deep: false,
+        }
+    }
+}
+
 impl Bsdf {
+    /// Share of light the coat takes before anything else happens.
+    fn coat_share(&self, cos_o: f32) -> f32 {
+        if self.coat > 0.0 {
+            self.coat * schlick(Vec3::splat(self.f0), cos_o).x
+        } else {
+            0.0
+        }
+    }
+
+    /// Probability of sampling the coat.
+    fn coat_probability(&self, cos_o: f32) -> f32 {
+        if self.coat > 0.0 {
+            (self.coat_share(cos_o) * 1.5 + 0.05).min(0.6)
+        } else {
+            0.0
+        }
+    }
+
     fn glass(&self) -> f32 {
         (1.0 - self.metallic) * self.transmission
     }
@@ -112,7 +176,10 @@ impl Bsdf {
     fn specular_probability(&self, wo: Vec3) -> f32 {
         let spec = luminance(schlick(self.f0(), wo.z));
         let diffuse = (1.0 - self.metallic) * luminance(self.base) * (1.0 - self.f0);
-        if spec <= 0.0 {
+        if self.deep {
+            // A walk costs far more than a reflection, and highlights are what shows noise.
+            (spec * 1.5 + 0.12).min(0.7)
+        } else if spec <= 0.0 {
             0.0
         } else if diffuse <= 0.0 {
             1.0
@@ -137,18 +204,39 @@ impl Bsdf {
         let diffuse = (1.0 - self.metallic) * (1.0 - schlick(Vec3::splat(self.f0), wo.z).x);
         let cos_i = wi.z.abs();
         if wi.z < 0.0 {
+            if self.deep {
+                return (Vec3::ZERO, 0.0);
+            }
             let f = self.base * self.subsurface_color * (diffuse * self.subsurface * cos_i / PI);
-            return (f * scale, scale * (1.0 - p_spec) * self.subsurface * cos_i / PI);
+            let under = 1.0 - self.coat_probability(wo.z);
+            return (
+                f * scale * (1.0 - self.coat_share(wo.z)),
+                scale * under * (1.0 - p_spec) * self.subsurface * cos_i / PI,
+            );
         }
-        let mut f = self.base * (diffuse * (1.0 - self.subsurface) * cos_i / PI);
-        let mut pdf = (1.0 - p_spec) * (1.0 - self.subsurface) * cos_i / PI;
+        let (mut f, mut pdf) = if self.deep {
+            (Vec3::ZERO, 0.0)
+        } else {
+            (
+                self.base * (diffuse * (1.0 - self.subsurface) * cos_i / PI),
+                (1.0 - p_spec) * (1.0 - self.subsurface) * cos_i / PI,
+            )
+        };
         if p_spec > 0.0 {
             let h = (wo + wi).normalize();
-            let d = ggx_d(h, self.alpha);
-            let (lo, li) = (ggx_lambda(wo, self.alpha), ggx_lambda(wi, self.alpha));
-            let fresnel = schlick(self.f0(), wo.dot(h));
-            f += fresnel * (d / (1.0 + lo + li) / (4.0 * wo.z));
-            pdf += p_spec * d / (1.0 + lo) / (4.0 * wo.z);
+            let (value, density) = gloss(wo, wi, h, self.alpha);
+            f += schlick(self.f0(), wo.dot(h)) * value;
+            pdf += p_spec * density;
+        }
+        if self.sheen > 0.0 {
+            f += Vec3::splat(self.sheen * fuzz(wo, wi, (wo + wi).normalize(), self.sheen_roughness));
+        }
+        if self.coat > 0.0 {
+            let h = (wo + wi).normalize();
+            let (value, density) = gloss(wo, wi, h, self.coat_alpha);
+            let p_coat = self.coat_probability(wo.z);
+            f = f * (1.0 - self.coat_share(wo.z)) + Vec3::splat(self.coat_share(wo.dot(h)) * value);
+            pdf = pdf * (1.0 - p_coat) + p_coat * density;
         }
         (f * scale, pdf * scale)
     }
@@ -180,6 +268,7 @@ impl Bsdf {
                     pdf: 0.0,
                     delta: true,
                     refracted: false,
+                    entered: false,
                 });
             }
             let sin2_t = (1.0 - cos_o * cos_o) / (self.eta * self.eta);
@@ -192,11 +281,31 @@ impl Bsdf {
                 pdf: 0.0,
                 delta: true,
                 refracted: true,
+                entered: false,
             });
         }
         pick = (pick - glass) / (1.0 - glass);
         let p_spec = self.specular_probability(wo);
-        let wi = if pick < p_spec {
+        let p_coat = self.coat_probability(wo.z);
+        let coated = pick < p_coat;
+        if !coated {
+            pick = (pick - p_coat) / (1.0 - p_coat);
+        }
+        if self.deep && !coated && pick >= p_spec {
+            let into = (1.0 - self.coat_share(wo.z)) * (1.0 - schlick(self.f0(), wo.z).x);
+            return Some(BsdfSample {
+                wi: -Vec3::Z,
+                weight: Vec3::splat(into / ((1.0 - p_coat) * (1.0 - p_spec) * (1.0 - glass))),
+                pdf: 0.0,
+                delta: false,
+                refracted: false,
+                entered: true,
+            });
+        }
+        let wi = if coated {
+            let h = sample_vndf(wo, self.coat_alpha, u);
+            h * (2.0 * wo.dot(h)) - wo
+        } else if pick < p_spec {
             let h = sample_vndf(wo, self.alpha, u);
             h * (2.0 * wo.dot(h)) - wo
         } else {
@@ -218,6 +327,7 @@ impl Bsdf {
             pdf,
             delta: false,
             refracted: false,
+            entered: false,
         })
     }
 }
@@ -235,8 +345,43 @@ mod tests {
             transmission: 0.0,
             eta: 1.45,
             subsurface: 0.0,
-            subsurface_color: Vec3::ONE,
             f0: 0.04,
+            ..Bsdf::default()
+        }
+    }
+
+    #[test]
+    fn coat_and_sheen_agree_between_sampling_and_evaluation() {
+        for (coat, sheen, deep) in [
+            (1.0, 0.0, false),
+            (0.35, 0.0, true),
+            (0.0, 0.6, false),
+            (0.5, 0.4, false),
+        ] {
+            let bsdf = Bsdf {
+                coat,
+                coat_alpha: 0.15,
+                sheen,
+                deep,
+                ..surface()
+            };
+            for wo in [Vec3::Z, Vec3::new(0.9, 0.0, 0.436).normalize()] {
+                // What goes into the solid is counted as light that comes back.
+                let mut entered = 0.0;
+                for i in 0..40_000 {
+                    let mut s = Sampler::new(3, 1, i);
+                    if let Some(x) = bsdf.sample(wo, s.next2(), s.next1()).filter(|x| x.entered) {
+                        entered += x.weight.x / 40_000.0;
+                    }
+                }
+                let (sampled, uniform, pdf) = albedo(&bsdf, wo);
+                assert!(
+                    (sampled.x - entered - uniform.x).abs() < 0.03,
+                    "{coat} {sheen}: {sampled} against {uniform}"
+                );
+                assert!(pdf < 1.02, "density adds up to {pdf}");
+                assert!(sampled.x < 1.05, "{coat} {sheen} {wo}: returns {sampled}");
+            }
         }
     }
 

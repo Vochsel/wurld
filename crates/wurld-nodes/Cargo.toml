@@ -7,13 +7,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-parallel = ["wurld-graph/parallel", "dep:rayon"]
+parallel = ["wurld-graph/parallel", "wurld-character/parallel", "dep:rayon"]
 
 [dependencies]
 wurld-core.workspace = true
 wurld-graph.workspace = true
 wurld-anim.workspace = true
 wurld-fx.workspace = true
+wurld-character.workspace = true
 wurld-io.workspace = true
 rayon = { workspace = true, optional = true }
 wurld-render.workspace = true

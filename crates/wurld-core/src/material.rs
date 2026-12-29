@@ -2,7 +2,7 @@
 //! need no texture files.
 
 use crate::math::{Vec2, Vec3, atan2, lerp, smoothstep};
-use crate::noise::NoiseSpec;
+use crate::noise::{NoiseSpec, perlin3, worley3};
 use serde::{Deserialize, Serialize};
 
 /// An image file, relative to the file that names it.
@@ -80,6 +80,12 @@ pub enum Pattern {
         gap: f32,
         bond: f32,
         variation: f32,
+        seed: u32,
+    },
+    /// Skin close up: pits about `size` metres apart, over finer and
+    /// broader unevenness. 1 at the bottom of a pore.
+    Pores {
+        size: f32,
         seed: u32,
     },
 }
@@ -173,6 +179,12 @@ impl Pattern {
                     * crate::hash::unit_f32(crate::hash::hash_coords(seed, column as i32, row as i32, 0));
                 tone + (1.0 - tone) * joint
             }
+            Pattern::Pores { size, seed } => {
+                let q = p / size.max(1e-5);
+                let pit = (0.35 - worley3(q, seed)).max(0.0) * 1.3;
+                let fine = perlin3(q * 2.0, seed ^ 1) * 0.16 + perlin3(q * 0.46, seed ^ 2) * 0.3;
+                (0.4 + pit - fine).clamp(0.0, 1.0)
+            }
         }
     }
 }
@@ -200,6 +212,39 @@ pub struct PatternSample {
     pub height: f32,
 }
 
+/// The light-scattering of a single fibre: hair, fur or eyelashes. It applies
+/// to polylines, which renderers draw as round curves of diameter `width`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fibre {
+    /// Pigment, from 0 (white) to 1 (black).
+    pub melanin: f32,
+    /// Share of the pigment that is red.
+    pub redness: f32,
+    /// Roughness along the fibre, which spreads the highlight.
+    pub roughness: f32,
+    /// Roughness around the fibre: low is glassy, high is matt.
+    pub radial_roughness: f32,
+    /// Tilt of the cuticle scales, in degrees. It parts the two highlights.
+    pub tilt: f32,
+    /// Strength of the white highlight off the surface. 1 is a clean, smooth
+    /// fibre; less keeps dark hair dark, as grooming and dust do.
+    pub shine: f32,
+}
+
+impl Default for Fibre {
+    fn default() -> Self {
+        Self {
+            melanin: 0.6,
+            redness: 0.3,
+            roughness: 0.28,
+            radial_roughness: 0.35,
+            tilt: 2.0,
+            shine: 0.4,
+        }
+    }
+}
+
 /// A principled surface. Colours are linear.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -216,6 +261,21 @@ pub struct Material {
     /// Fraction of diffuse light that passes through a thin surface, as in leaves.
     pub subsurface: f32,
     pub subsurface_color: Vec3,
+    /// How far light travels under the surface of a solid, per colour
+    /// channel, in metres. Skin is about `[0.004, 0.0015, 0.0008]`. Zero is an
+    /// opaque surface. This is separate from `subsurface`, which is for sheets.
+    pub scatter_radius: Vec3,
+    /// A clear layer on top, such as varnish, saliva or tears.
+    pub coat: f32,
+    pub coat_roughness: f32,
+    /// Soft light caught by the fuzz of cloth at grazing angles.
+    pub sheen: f32,
+    pub sheen_roughness: f32,
+    /// A thin clear shell: it reflects, and lets the rest of the light through
+    /// without bending it. For corneas, bubbles and window panes.
+    pub shell: bool,
+    /// Shades polylines as fibres. The colour then comes from the pigment.
+    pub fibre: Option<Fibre>,
     /// Coverage. Below 1 the surface is cut out stochastically.
     pub alpha: f32,
     pub double_sided: bool,
@@ -238,6 +298,13 @@ impl Default for Material {
             emission: Vec3::ZERO,
             subsurface: 0.0,
             subsurface_color: Vec3::ONE,
+            scatter_radius: Vec3::ZERO,
+            coat: 0.0,
+            coat_roughness: 0.05,
+            sheen: 0.0,
+            sheen_roughness: 0.5,
+            shell: false,
+            fibre: None,
             alpha: 1.0,
             double_sided: false,
             pattern: None,

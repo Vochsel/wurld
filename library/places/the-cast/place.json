@@ -1,0 +1,257 @@
+{
+  "wurld": 1,
+  "kind": "place",
+  "meta": {
+    "id": "the-cast",
+    "name": "The cast",
+    "category": "character",
+    "tags": ["character", "group"],
+    "licence": "CC0-1.0",
+    "author": "WURLD",
+    "source": "Invented.",
+    "description": "A group portrait of everyone in `library/characters`."
+  },
+  "params": [
+    {
+      "name": "quality",
+      "type": "float",
+      "default": 0.3,
+      "min": 0.02,
+      "max": 1,
+      "doc": "Share of the hair to grow, and fineness of the skin."
+    }
+  ],
+  "nodes": {
+    "moss": {
+      "type": "character",
+      "params": {
+        "who": "moss",
+        "quality": "=ch(\"../quality\")",
+        "expression": "mouthSmile 0.9, browInnerUp 0.7",
+        "head": [10.3, 0, 5.7],
+        "look": [0.51, -0.14, 3.26]
+      }
+    },
+    "moss_at": {
+      "type": "transform",
+      "inputs": {
+        "in": "moss"
+      },
+      "params": {
+        "translate": [-0.47, 0.21, -0.26]
+      }
+    },
+    "odile": {
+      "type": "character",
+      "params": {
+        "who": "odile",
+        "quality": "=ch(\"../quality\")",
+        "expression": "browOuterUpLeft 0.6, mouthSmile 0.35",
+        "head": [19.5, -4.6, 0],
+        "look": [0.13, -0.06, 3.22]
+      }
+    },
+    "odile_at": {
+      "type": "transform",
+      "inputs": {
+        "in": "odile"
+      },
+      "params": {
+        "translate": [-0.09, 0.13, -0.22]
+      }
+    },
+    "grub": {
+      "type": "character",
+      "params": {
+        "who": "grub",
+        "quality": "=ch(\"../quality\")",
+        "expression": "browDown 0.4, mouthFrown 0.25, browOuterUpRight 0.5",
+        "head": [-12.6, 4, 0],
+        "look": [-0.29, -0.07, 3.26]
+      }
+    },
+    "grub_at": {
+      "type": "transform",
+      "inputs": {
+        "in": "grub"
+      },
+      "params": {
+        "translate": [0.33, 0.14, -0.26]
+      }
+    },
+    "juno": {
+      "type": "character",
+      "params": {
+        "who": "juno",
+        "quality": "=ch(\"../quality\")",
+        "expression": "mouthSmile 0.9, jawOpen 0.25, cheekSquint 0.2, browOuterUp 0.4, browInnerUp 0.4",
+        "head": [8, 0, -5.7],
+        "look": [0.29, 0.19, 2.86]
+      }
+    },
+    "juno_at": {
+      "type": "transform",
+      "inputs": {
+        "in": "juno"
+      },
+      "params": {
+        "translate": [-0.25, -0.12, 0.14]
+      }
+    },
+    "pip": {
+      "type": "character",
+      "params": {
+        "who": "pip",
+        "quality": "=ch(\"../quality\")",
+        "expression": "mouthSmile 0.65, cheekSquint 0.15, browInnerUp 0.4",
+        "head": [9.2, 0, 0],
+        "look": [-0.07, 0.2, 2.84]
+      }
+    },
+    "pip_at": {
+      "type": "transform",
+      "inputs": {
+        "in": "pip"
+      },
+      "params": {
+        "translate": [0.11, -0.13, 0.16]
+      }
+    },
+    "barnaby": {
+      "type": "character",
+      "params": {
+        "who": "barnaby",
+        "quality": "=ch(\"../quality\")",
+        "expression": "mouthSmile 0.6, cheekSquint 0.3, browInnerUp 0.4",
+        "head": [-11.5, 0, 0],
+        "look": [-0.51, 0.1, 2.96]
+      }
+    },
+    "barnaby_at": {
+      "type": "transform",
+      "inputs": {
+        "in": "barnaby"
+      },
+      "params": {
+        "translate": [0.55, -0.03, 0.04]
+      }
+    },
+    "wall": {
+      "type": "plane",
+      "params": {
+        "width": 24,
+        "height": 12,
+        "centre": [0, 0, -2.6],
+        "facing": "z"
+      }
+    },
+    "paint": {
+      "type": "material",
+      "params": {
+        "name": "studio/wall",
+        "base_color": [0.05, 0.13, 0.17],
+        "roughness": 0.9
+      }
+    },
+    "backdrop": {
+      "type": "material_assign",
+      "inputs": {
+        "in": "wall",
+        "material": "paint"
+      }
+    },
+    "plank": { "type": "box", "params": { "size": [3, 0.6, 0.06], "centre": [0, -0.43, -0.03] } },
+    "timber": {
+      "type": "material",
+      "params": { "name": "studio/timber", "base_color": [0.17, 0.075, 0.035], "roughness": 0.5, "pattern": "grain", "pattern_scale": 0.02, "pattern_color": [0.09, 0.036, 0.018] }
+    },
+    "rail": {
+      "type": "material_assign",
+      "inputs": { "in": "plank", "material": "timber" },
+      "note": "The back row stands behind it, because the characters end at the chest."
+    },
+    "set": {
+      "type": "scene_output",
+      "inputs": {
+        "geometry": ["moss_at", "odile_at", "grub_at", "juno_at", "pip_at", "barnaby_at", "backdrop", "rail"]
+      },
+      "params": {
+        "sun_intensity": 0,
+        "sky_intensity": 0.2, "exposure": 0.35,
+        "turbidity": 8,
+        "camera_position": [0.04, 0.07, 3.0],
+        "camera_target": [0.04, 0.075, 0],
+        "fov": 14,
+        "fstop": 4
+      }
+    },
+    "key": {
+      "type": "scene_light",
+      "inputs": {
+        "scene": "set"
+      },
+      "params": {
+        "name": "key",
+        "kind": "area",
+        "position": [-1.302, 0.924, 1.3860000000000001],
+        "target": [0, -0.01, 0.03],
+        "color": [1, 0.86, 0.7],
+        "intensity": 24,
+        "size": [0.9, 0.9, 0]
+      }
+    },
+    "rim": {
+      "type": "scene_light",
+      "inputs": {
+        "scene": "key"
+      },
+      "params": {
+        "name": "rim",
+        "kind": "area",
+        "position": [1.5750000000000002, 0.63, -1.302],
+        "target": [0, -0.01, 0.03],
+        "color": [1, 0.66, 0.38],
+        "intensity": 14,
+        "size": [0.924, 1.428, 0]
+      }
+    },
+    "moon": {
+      "type": "scene_light",
+      "inputs": {
+        "scene": "rim"
+      },
+      "params": {
+        "name": "moon",
+        "kind": "area",
+        "position": [-1.26, 0.7140000000000001, -1.512],
+        "target": [0, -0.01, 0.03],
+        "color": [0.62, 0.74, 1],
+        "intensity": 6,
+        "size": [0.672, 1.26, 0]
+      }
+    },
+    "halo": {
+      "type": "scene_light",
+      "inputs": {
+        "scene": "moon"
+      },
+      "params": {
+        "name": "halo",
+        "kind": "spot",
+        "position": [0, -1.4, -1.2],
+        "target": [0, 0.2, -2.6],
+        "color": [1, 0.9, 0.8],
+        "intensity": 2.5,
+        "cone": 100,
+        "blend": 1
+      }
+    },
+    "fill": {
+      "type": "scene_light",
+      "inputs": { "scene": "halo" },
+      "params": { "name": "fill", "kind": "spot", "position": [1.68, 0.042, 1.995], "target": [0, 0, 0], "color": [1, 0.88, 0.8], "intensity": 3.7, "cone": 70, "blend": 0.6 },
+      "note": "Keeps the shadow side of the face readable. A spot, so that it leaves no reflection in the eyes."
+    }
+  },
+  "output": "fill"
+}
