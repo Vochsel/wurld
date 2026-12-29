@@ -13,7 +13,7 @@
   },
   "params": [
     {"name": "seed", "type": "int", "default": 7921, "doc": "Grows another valley: the course of the stream, the hills and the forest."},
-    {"name": "hour", "type": "float", "default": 7.75, "min": 0, "max": 24, "doc": "Local hour of day at 28.8 S on 28 December. Sets where the sun stands."},
+    {"name": "hour", "type": "float", "default": 6.7, "min": 0, "max": 24, "doc": "Local hour of day at 28.8 S on 28 December. Sets where the sun stands."},
     {"name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "coastal", "mist", "overcast", "rain", "golden_hour", "night"], "doc": "The sky: clear, scattered coastal cloud, valley mist, overcast, rain, a low evening sun, or moonlight."},
     {"name": "erosion", "type": "int", "default": 120000, "min": 0, "max": 1000000, "doc": "Raindrops that carve the hillsides. 0 leaves the smooth legacy ground."},
     {"name": "tree_lod", "type": "int", "default": 2, "min": 0, "max": 3, "doc": "Level of detail of the trees: 0 hero, 1 mid, 2 far, 3 distant stand-ins."},

@@ -140,6 +140,8 @@ pub fn register(registry: &mut Registry) {
         .param(ParamDef::float("gnarl", 1.0).range(0.0, 3.0).doc("Scales how much limbs wander."))
         .param(ParamDef::float("lean", 0.0).range(0.0, 0.6).doc("How far the trunk leans off vertical."))
         .param(ParamDef::float("foliage", 1.0).range(0.0, 1.0).doc("Fraction of the leaves kept. 0 is a bare winter tree."))
+        .param(ParamDef::float("bloom", 0.0).range(0.0, 1.0).doc("Fraction of the sunlit sprays in flower: a poinciana in its summer flush is 0.7. Broadleaves only."))
+        .param(ParamDef::color("bloom_color", [0.78, 0.11, 0.02]).doc("Colour of the flowers."))
         .param(ParamDef::float("detail", 1.0).range(0.25, 3.0).doc("Fineness of the bark mesh at `lod` 0."))
         .param(ParamDef::int("lod", 0).range(0.0, 3.0).doc("Level of detail: 0 hero (bark relief, every twig and leaf), 1 mid, 2 far (small twigs dropped, a third of the leaf clusters, enlarged), 3 distant (a few thousand polygons). All share one silhouette and colour."))
         .param(prefix_param("tree"))
@@ -172,6 +174,8 @@ pub fn register(registry: &mut Registry) {
                     lod,
                     detail: c.f32("detail"),
                     foliage: c.f32("foliage"),
+                    bloom: c.f32("bloom"),
+                    bloom_color: c.vec3("bloom_color"),
                     prefix: c.str("materials").to_owned(),
                     seed: c.seed("seed"),
                 },

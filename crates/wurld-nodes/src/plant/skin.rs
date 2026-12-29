@@ -24,6 +24,9 @@ pub struct SkinParams {
     pub detail: f32,
     /// Fraction of the leaves kept: 0 is a winter tree.
     pub foliage: f32,
+    /// Fraction of the sunlit sprays that are in flower, and the colour of the flowers.
+    pub bloom: f32,
+    pub bloom_color: Vec3,
     pub prefix: String,
     pub seed: u32,
 }
@@ -579,6 +582,11 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
     let mut leaf = leaf_material(sp.leaf.color, sp.leaf.gloss);
     if needle {
         leaf.subsurface = 0.15;
+    } else {
+        // A broad leaf passes about as much light as it turns back, and
+        // yellower: what lights a crown from within against the sun.
+        leaf.subsurface = 0.5;
+        leaf.subsurface_color = Vec3::new(0.85, 1.0, 0.3);
     }
     let leaf = named_by_content(&p.prefix, "leaf", leaf);
     let variants = if lod >= 2 { 3 } else { 6 };
@@ -609,6 +617,33 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
             geo.instances.add_prototype(Arc::new(proto))
         })
         .collect();
+    // A tree in flower: the same sprays in the flower's colour, on the
+    // sunlit outside of the crown.
+    let bloom = p.bloom.clamp(0.0, 1.0);
+    let flowers: Vec<u32> = if bloom > 0.0 && !needle {
+        let petal = named_by_content(
+            &p.prefix,
+            "flower",
+            Material {
+                base_color: p.bloom_color,
+                roughness: 0.6,
+                subsurface: 0.4,
+                subsurface_color: Vec3::new(1.0, 0.7, 0.45),
+                double_sided: true,
+                ..Default::default()
+            },
+        );
+        (0..variants)
+            .map(|v| {
+                let soup = spray(&sp.leaf, cluster_length, lod.max(1), p.seed as u64 * 31 + v as u64, None);
+                let mut proto = soup.into_geometry(&petal.name);
+                proto.materials.insert(petal.name.clone(), Arc::new(petal.clone()));
+                geo.instances.add_prototype(Arc::new(proto))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let (keep, grow) = match lod {
         0 | 1 => (1.0, 1.0),
         2 => (0.36, 1.5),
@@ -683,13 +718,18 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
             (rand01(p.seed ^ 0xb0f, b * 2 + 1) - 0.5) * 0.24 * vary,
         );
         let spray_shade = shade_of((h(5) - 0.5) * 0.5 * vary, (h(4) - 0.5) * 0.3);
-        tints.push(Vec3::ONE.lerp(ratio, sun) * tree_shade * bough_shade * spray_shade);
+        let flowering = !flowers.is_empty() && h(6) < bloom * (0.25 + 0.75 * sun);
+        tints.push(if flowering {
+            Vec3::splat(0.8 + 0.4 * h(4))
+        } else {
+            Vec3::ONE.lerp(ratio, sun) * tree_shade * bough_shade * spray_shade
+        });
         ids.push(i as i32);
         owners.push(joint);
         weights.push(fixed.unwrap_or(along[i] / axis_length[node.axis as usize].max(1e-4)));
         leaf_triangles += cluster_triangles[variant];
         placed.push((
-            prototypes[variant],
+            if flowering { flowers[variant] } else { prototypes[variant] },
             Mat4::from_cols(
                 (x * size).extend(0.0),
                 (dir * size).extend(0.0),

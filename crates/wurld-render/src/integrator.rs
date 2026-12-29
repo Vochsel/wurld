@@ -34,6 +34,12 @@ const FOG_G: f32 = 0.55;
 /// A shadow ray is always traced when what it could add to the pixel is at least this
 /// (on the scale where a white card in the sun is 1); below, in proportion.
 const SHADOW_WORTH: f32 = 0.02;
+/// Height above a water surface, in metres, to which its banks are wet.
+const WET_REACH: f32 = 0.28;
+/// Fraction of its colour a fully wet surface loses, and of its roughness.
+const WET_DARKENING: f32 = 0.5;
+const WET_SMOOTHING: f32 = 0.45;
+
 /// Roughness (GGX alpha) of the sun's glitter on water.
 const WATER_GLINT: f32 = 0.035;
 
@@ -286,6 +292,24 @@ impl World {
             self.accel.intersect(w.root, p, Vec3::Y, 0.0, 0.0, 0, false, &mut hit)
                 && self.accel.surface(w.root, &hit, p, Vec3::Y, 0.0).geometric_normal.y > 0.0
         })
+    }
+
+    /// How wet a surface point is, 0 to 1: 1 under water, and fading out over
+    /// [`WET_REACH`] metres of height above a water surface that lies below it
+    /// (the splash and capillary fringe of a bank).
+    fn wetness(&self, p: Vec3, water: Option<usize>) -> f32 {
+        if water.is_some() {
+            return 1.0;
+        }
+        let mut wet = 0.0f32;
+        for w in &self.waters {
+            let mut hit = Hit::none(WET_REACH);
+            if self.accel.intersect(w.root, p, Vec3::NEG_Y, 0.0, 0.0, 0, false, &mut hit) {
+                let dry = hit.t / WET_REACH;
+                wet = wet.max(1.0 - dry * dry);
+            }
+        }
+        wet
     }
 
     /// The fraction of light that travels `distance` from `p` along `wi`.
@@ -1020,7 +1044,14 @@ impl World {
             if normal.dot(wo) < 0.02 {
                 normal = (normal + wo * (0.02 - normal.dot(wo))).normalize();
             }
-            let base = (pattern.base_color * s.color).clamp(Vec3::ZERO, Vec3::ONE);
+            let mut base = (pattern.base_color * s.color).clamp(Vec3::ZERO, Vec3::ONE);
+            // Ground and stones at the water's edge are wet: darker and smoother.
+            let wet = if material.subsurface > 0.0 || material.transmission > 0.0 || s.curve.is_some() {
+                0.0
+            } else {
+                self.wetness(s.position, water)
+            };
+            base *= 1.0 - WET_DARKENING * wet;
             if mirror_open {
                 mirror_open = false;
                 first.albedo = base;
@@ -1045,7 +1076,7 @@ impl World {
             }
             bounces += 1;
             let ior = material.ior.max(1.0001);
-            let roughness = pattern.roughness.clamp(0.02, 1.0);
+            let roughness = (pattern.roughness * (1.0 - WET_SMOOTHING * wet)).clamp(0.02, 1.0);
             let coat_roughness = material.coat_roughness.clamp(0.02, 1.0);
             let deep = !diffused && s.curve.is_none() && material.scatter_radius.max_element() > 0.0;
             let bsdf = Bsdf {
