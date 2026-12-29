@@ -7,7 +7,7 @@
 use crate::lod::Level;
 use crate::scene::{FADE, InstanceRaw, MeshDraw, Patch, keep, turn};
 use std::ops::Range;
-use wurld_core::{Mat4, Vec3, Vec4};
+use wurld_core::{Aabb, Mat4, Vec3, Vec4};
 
 /// Instances of one mesh, all with the same detail.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,6 +81,15 @@ pub(crate) fn frustum_planes(m: &Mat4) -> Vec<Vec4> {
             (length > 1e-12).then(|| p / length)
         })
         .collect()
+}
+
+/// World-space bounds against an exact view, including its subpixel jitter.
+pub(crate) fn in_view(planes: &[Vec4], bounds: &Aabb) -> bool {
+    let centre = bounds.centre().extend(1.0);
+    let half = 0.5 * bounds.size();
+    planes
+        .iter()
+        .all(|p| p.dot(centre) + p.truncate().abs().dot(half) >= 0.0)
 }
 
 /// A mesh as culling sees it: its instances, and the triangles of each level of detail.

@@ -332,6 +332,15 @@ fn water_fog_clouds_particles_and_ribbons() {
         "and nothing else"
     );
 
+    // A reach behind the eye must not trigger the copy or a water draw.
+    // Both views contain the same floor and block.
+    let mut hidden = wet.clone();
+    Arc::make_mut(&mut hidden.water[0].surface).transform(&Mat4::from_translation(Vec3::Z * 20.0));
+    shoot(&mut renderer, &hidden, &camera(), "hidden-pond");
+    let dry_calls = renderer.stats().draw_calls;
+    shoot(&mut renderer, &plain, &camera(), "dry-again");
+    assert_eq!(dry_calls, renderer.stats().draw_calls);
+
     // Thick fog hides the far ground; clouds grey the sky.
     let mut misty = plain.clone();
     misty.environment.fog = Fog {

@@ -53,6 +53,77 @@ pub(crate) fn near_shape(grid: Grid, flat: &[Vec2], closed: bool, reach: f32, mu
     }
 }
 
+/// A mask saturates either side of its feather, unlike a distance layer.
+/// Measure only the cells beside each segment. An independent even-odd scan
+/// fills the interior, including rows whose ends both lie inside the shape.
+fn paint_shape(grid: Grid, flat: &[Vec2], closed: bool, edge: f32, feather: f32, mask: &mut [f32]) {
+    let half = feather / 2.0;
+    let reach = edge + half;
+    if flat.len() < 2 || (!closed && reach <= 0.0) {
+        return;
+    }
+    let (lo, hi) = flat
+        .iter()
+        .fold((flat[0], flat[0]), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let (columns, rows) = cells_near(grid, lo, hi, reach.max(0.0));
+    if columns.is_empty() || rows.is_empty() {
+        return;
+    }
+    let xs: Vec<_> = columns.clone().map(|i| grid.centre(i, 0).x).collect();
+    // Negative growth needs the band *inside* the outline. Round outwards
+    // and include the rounded endpoint used by nearest_on_path. Keep
+    // distances whose square could underflow even for a hard edge.
+    let band = (edge.abs() + half).max(f32::MIN_POSITIVE.sqrt()).next_up();
+    let edges = if closed { flat.len() } else { flat.len() - 1 };
+    let mut segments = Vec::with_capacity(edges);
+    for i in 0..edges {
+        let (a, b) = (flat[i], flat[(i + 1) % flat.len()]);
+        let end = a + (b - a);
+        let (lo, hi) = (a.min(b).min(end), a.max(b).max(end));
+        let start = xs.partition_point(|&x| lo.x - x > band);
+        let stop = xs.partition_point(|&x| x - hi.x <= band);
+        segments.push(([a, b], lo.y, hi.y, start..stop));
+    }
+
+    let mut distance = vec![0.0f32; xs.len()];
+    let mut flips = vec![false; xs.len() + 1];
+    for j in rows {
+        let z = grid.centre(0, j).y;
+        distance.fill(f32::MAX.sqrt());
+        flips.fill(false);
+        for (pair, low, high, span) in &segments {
+            if low - z > band || z - high > band {
+                continue;
+            }
+            // Keep the argument order and strict comparisons of point_in_polygon.
+            // A crossing toggles all cells to its left, even when off the grid.
+            let [a, b] = *pair;
+            if closed && (b.y > z) != (a.y > z) {
+                let crossing = (a.x - b.x) * (z - b.y) / (a.y - b.y) + b.x;
+                flips[xs.partition_point(|&x| x < crossing)] ^= true;
+            }
+            for i in span.clone() {
+                let d = nearest_on_path(pair, false, Vec2::new(xs[i], z)).0;
+                distance[i] = distance[i].min(d);
+            }
+        }
+        let start = (j * grid.nx + columns.start) as usize;
+        let mut inside = false;
+        for i in (0..xs.len()).rev() {
+            inside ^= flips[i + 1];
+            let d = if inside { -distance[i] } else { distance[i] };
+            if d < reach {
+                let cover = if feather > 0.0 {
+                    1.0 - smoothstep(-half, half, d - edge)
+                } else {
+                    1.0
+                };
+                mask[start + i] = mask[start + i].max(cover);
+            }
+        }
+    }
+}
+
 /// For each cell within `reach` of a path, the nearest distance and the
 /// value interpolated along the path there. Segment by segment, so long
 /// paths cost only the cells beside them.
@@ -292,11 +363,7 @@ pub(super) fn register(registry: &mut Registry) {
             let mut painted = vec![0.0f32; grid.len()];
             for shape in shapes(&geometry) {
                 let half = if shape.closed { 0.0 } else { shape.width.map_or(c.f32("half_width"), |w| w / 2.0) };
-                let edge = half + grow;
-                near_shape(grid, &shape.flat(), shape.closed, edge + feather / 2.0, |k, d| {
-                    let cover = if feather > 0.0 { 1.0 - smoothstep(-feather / 2.0, feather / 2.0, d - edge) } else { 1.0 };
-                    painted[k] = painted[k].max(cover);
-                });
+                paint_shape(grid, &shape.flat(), shape.closed, half + grow, feather, &mut painted);
             }
             let name = c.str("layer");
             let data = match (combine, terrain.layer(name)) {
@@ -350,4 +417,75 @@ pub(super) fn register(registry: &mut Registry) {
             Ok(terrain.into())
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compare_mask(grid: Grid, flat: &[Vec2], closed: bool) {
+        for (edge, feather) in [
+            (0.0, 0.0),
+            (0.0, 2.5),
+            (5.0, 2.5),
+            (-2.0, 0.0),
+            (-1.75, 1.25),
+            (0.7, 0.00001),
+            (0.0, 36.0),
+        ] {
+            let mut expected = vec![0.0f32; grid.len()];
+            let mut actual = expected.clone();
+            let half = feather / 2.0;
+            near_shape(grid, flat, closed, edge + half, |k, d| {
+                expected[k] = if feather > 0.0 {
+                    1.0 - smoothstep(-half, half, d - edge)
+                } else {
+                    1.0
+                };
+            });
+            paint_shape(grid, flat, closed, edge, feather, &mut actual);
+            for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "cell {i}, edge {edge}, feather {feather}");
+            }
+        }
+    }
+
+    #[test]
+    fn mask_matches_signed_distance_across_concave_rows_and_vertices() {
+        let grid = Grid::square(41.0, 41);
+        // Horizontal edges and vertices on cell centres. Below the notch the
+        // outline covers a whole row without an edge anywhere on the grid.
+        let mut notch = [
+            Vec2::new(-60.0, -17.0),
+            Vec2::new(50.0, -17.0),
+            Vec2::new(50.0, 14.0),
+            Vec2::new(10.0, 14.0),
+            Vec2::new(3.5, -3.25),
+            Vec2::new(-8.0, -3.25),
+            Vec2::new(-8.0, 14.0),
+            Vec2::new(-60.0, 14.0),
+        ];
+        compare_mask(grid, &notch, true);
+        notch.reverse();
+        compare_mask(grid, &notch, true);
+    }
+
+    #[test]
+    fn mask_matches_signed_distance_on_clipped_paths_and_repeated_points() {
+        let grid = Grid {
+            nx: 53,
+            nz: 32,
+            min: Vec2::new(-8.25, -3.7),
+            cell: 0.37,
+        };
+        let path = [
+            Vec2::new(-20.0, 1.1),
+            Vec2::new(0.0, 2.4),
+            Vec2::new(0.0, 2.4),
+            Vec2::new(5.8, -7.9),
+            Vec2::new(9.01, 2.9),
+        ];
+        compare_mask(grid, &path, false);
+        compare_mask(grid, &path, true);
+    }
 }

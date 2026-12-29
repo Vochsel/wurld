@@ -1,6 +1,6 @@
 //! Device set-up, pipelines and the frame.
 
-use crate::cull::{Culling, Lens, Selection, Stock, select};
+use crate::cull::{Culling, Lens, Selection, Stock, frustum_planes, in_view, select};
 use crate::field::{CanopyField, CloudField, WaterLevels};
 use crate::fx::{self, Targets, Timer};
 use crate::scene::{
@@ -2250,12 +2250,24 @@ impl Inner {
         // Leaves thin out in the shaders by the detail the view settled for.
         let small = culling.pixels * self.views[0].chosen.detail;
         uniform.wind_time[3] = small;
+        // A single visible reach is enough to warrant a draw. With none in
+        // view, avoid both the HDR copy and the mirrored camera selection.
+        let mut visible_water = Vec::new();
+        if !self.scene.water.is_empty() {
+            let planes = frustum_planes(&view_proj);
+            for (i, water) in self.scene.water.iter().enumerate() {
+                if water.reaches.iter().any(|bounds| in_view(&planes, bounds)) {
+                    visible_water.push(i);
+                }
+            }
+        }
         // The mirror is unjittered and only sees nearby opaque geometry. A still pays
         // for it once. Reuse each view's existing instance buffer while moving.
         let mirror = self
             .pipelines
             .reflected
             .as_ref()
+            .filter(|_| !visible_water.is_empty())
             .and_then(|_| self.surfaces.mirror(camera.position, plain));
         if let Some(m) = mirror {
             use crate::reflection::OVERSCAN;
@@ -2529,8 +2541,9 @@ impl Inner {
             self.reflection_frame = Some(still);
         }
         let colour_view = self.targets.msaa.as_ref().unwrap_or(&self.targets.hdr_view);
-        let transparent =
-            !self.scene.water.is_empty() || !self.scene.sprites.is_empty() || !self.scene.ribbons.is_empty();
+        let transparent = (fine.is_none() && !visible_water.is_empty())
+            || !self.scene.sprites.is_empty()
+            || !self.scene.ribbons.is_empty();
         let resolve = self.targets.msaa.as_ref().map(|_| &self.targets.hdr_view);
         {
             let colour = Some(wgpu::RenderPassColorAttachment {
@@ -2704,7 +2717,8 @@ impl Inner {
         }
 
         let draw_water = |pass: &mut wgpu::RenderPass, stats: &mut RenderStats| {
-            for water in &self.scene.water {
+            for &i in &visible_water {
+                let water = &self.scene.water[i];
                 pass.set_bind_group(1, &water.bind_group, &[]);
                 pass.set_vertex_buffer(0, water.vertex.slice(..));
                 pass.set_index_buffer(water.index.slice(..), wgpu::IndexFormat::Uint32);
@@ -2712,7 +2726,7 @@ impl Inner {
                 stats.draw_calls += 1;
             }
         };
-        let water_first = fine.filter(|_| !self.scene.water.is_empty());
+        let water_first = fine.filter(|_| !visible_water.is_empty());
         if let Some(fine) = water_first {
             // Water looks through itself and mirrors what is around it: both come from a copy of
             // the scene so far. It is tested against the depth buffer in its shader, which
@@ -2733,7 +2747,7 @@ impl Inner {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                timestamp_writes: stamps(3, true, false),
+                timestamp_writes: stamps(3, true, !transparent),
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.frame_bind_group, &[0]);
@@ -2763,7 +2777,7 @@ impl Inner {
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.frame_bind_group, &[0]);
-            if fine.is_none() && !self.scene.water.is_empty() {
+            if fine.is_none() && !visible_water.is_empty() {
                 pass.set_pipeline(&self.pipelines.water);
                 if let Some(depth) = &self.targets.depth_group {
                     pass.set_bind_group(2, depth, &[]);

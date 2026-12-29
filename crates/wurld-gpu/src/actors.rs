@@ -3,7 +3,7 @@
 //! Positions, indices and transforms are staged together for all actors. This
 //! also avoids one allocation on the device per joint, material or pose.
 use crate::GpuError;
-use crate::cull::frustum_planes;
+use crate::cull::{frustum_planes, in_view};
 use crate::scene::{InstanceRaw, MaterialUniform, Vertex, material_bind_group, material_uniform, vertices_and_indices};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -298,12 +298,7 @@ impl Actors {
         pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
         pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
         for (i, item) in self.batch.placements.iter().enumerate() {
-            let centre = item.bounds.centre().extend(1.0);
-            let half = 0.5 * item.bounds.size();
-            if planes
-                .iter()
-                .any(|p| p.dot(centre) + p.truncate().abs().dot(half) < 0.0)
-            {
+            if !in_view(&planes, &item.bounds) {
                 continue;
             }
             visible += 1;

@@ -380,6 +380,9 @@ pub(crate) struct GpuWater {
     pub index: wgpu::Buffer,
     pub count: u32,
     pub bind_group: wgpu::BindGroup,
+    /// Short stretches of bank give a much tighter test than one box for an
+    /// entire meandering river. Waves affect normals only, so these are exact.
+    pub reaches: Vec<Aabb>,
 }
 
 /// What the last [`GpuScene::set`] did.
@@ -823,9 +826,14 @@ impl GpuScene {
                 if indices.is_empty() {
                     return None;
                 }
-                for p in geo.positions() {
-                    bounds.add(*p);
-                }
+                let reaches = indices
+                    .chunks(96)
+                    .map(|chunk| {
+                        let reach = Aabb::from_points(chunk.iter().map(|&i| &geo.positions()[i as usize]));
+                        bounds = bounds.union(&reach);
+                        reach
+                    })
+                    .collect();
                 let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("water vertices"),
                     contents: bytemuck::cast_slice(&vertices),
@@ -857,6 +865,7 @@ impl GpuScene {
                     index,
                     count: indices.len() as u32,
                     bind_group,
+                    reaches,
                 })
             })
             .collect();

@@ -114,6 +114,20 @@ function splitActors(doc: GraphDoc) {
   if (!inputs || typeof inputs.actors !== 'string' || !doc.nodes[inputs.actors]) return ''
   const node = inputs.actors
   delete inputs.actors
+  // This viewer continuously bends the original plants on the GPU. Avoid
+  // baking the same wind into frame zero as well. Only bypass final passes
+  // driven by the three place channels that setWindFromPlace reads. Keep
+  // local rigs, custom wind and any downstream processing intact.
+  const restPose = (key: string) => {
+    const pass = doc.nodes[key]
+    const source = pass?.inputs?.geometry
+    if (pass?.type !== 'wind' || typeof source !== 'string') return key
+    const p = pass.params
+    if (p?.speed !== '=ch("../wind")' || p.direction !== '=ch("../wind_direction")' || p.gustiness !== '=ch("../gustiness")') return key
+    return source
+  }
+  if (Array.isArray(inputs.geometry)) inputs.geometry = inputs.geometry.map(restPose)
+  else if (typeof inputs.geometry === 'string') inputs.geometry = restPose(inputs.geometry)
   return node
 }
 

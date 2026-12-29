@@ -644,8 +644,16 @@ fn eval(node: &Node, slots: &[ExprValue]) -> Result<ExprValue, String> {
         }
         Node::Ternary(condition, yes, no) => eval(if eval(condition, slots)?.truthy()? { yes } else { no }, slots)?,
         Node::Call(function, args) => {
-            let args = args.iter().map(|a| eval(a, slots)).collect::<Result<Vec<_>, _>>()?;
-            (function.call)(&args).map_err(|e| format!("{}(): {e}", function.name))?
+            // A terrain wrangle makes millions of these calls. Small fixed
+            // arrays keep the usual scalar and vector calls off the heap.
+            let call = function.call;
+            match args.as_slice() {
+                [a] => call(&[eval(a, slots)?]),
+                [a, b] => call(&[eval(a, slots)?, eval(b, slots)?]),
+                [a, b, c] => call(&[eval(a, slots)?, eval(b, slots)?, eval(c, slots)?]),
+                _ => call(&args.iter().map(|a| eval(a, slots)).collect::<Result<Vec<_>, _>>()?),
+            }
+            .map_err(|e| format!("{}(): {e}", function.name))?
         }
     })
 }
@@ -776,6 +784,24 @@ impl Program {
                 bound.push(value.clone());
                 Ok(value)
             })?;
+            // After binding, fold small numeric constants once per program.
+            // Keep errors in the expression, since an arm of a conditional
+            // might never execute and diagnostics name the failing element.
+            visit(&mut statement.value, &mut |node| {
+                let fixed = |n: &Node| matches!(n, Node::Const(ExprValue::Num(_) | ExprValue::Vec3(_)));
+                let ready = match &*node {
+                    Node::Member(a, _) | Node::Neg(a) | Node::Not(a) => fixed(a),
+                    Node::Binary(_, a, b) => fixed(a) && fixed(b),
+                    // fbm's octave count is user-supplied. Never start a
+                    // potentially long evaluation in an unchosen branch.
+                    Node::Call(f, args) => f.name != "fbm" && args.iter().all(fixed),
+                    _ => false,
+                };
+                if ready && let Ok(v) = eval(node, &[]) {
+                    *node = Node::Const(v);
+                }
+                Ok(())
+            })?;
         }
         self.bound = bound;
         Ok(())
@@ -875,6 +901,23 @@ mod tests {
         };
         assert_eq!(run("sin('x')"), "sin(): expected a number or vector, found a string");
         assert_eq!(run("1 < vec3(1, 2, 3)"), "expected a number, found a vector");
+    }
+
+    #[test]
+    fn wrangles_fold_constants_after_binding_and_keep_lazy_errors() {
+        let mut program =
+            Program::parse("a = vec3(1 + 2, -$K, max(1, 2, 3, 4)); b = @flag ? dot(a, a) : sin('bad')").unwrap();
+        program.bind(&mut |_| Ok(ExprValue::Num(4.0))).unwrap();
+        let colour = ExprValue::Vec3([3.0, -4.0, 4.0]);
+        assert_eq!(program.statements[0].value, Node::Const(colour.clone()));
+        assert_eq!(program.bound_values(), &[ExprValue::Num(4.0)]);
+        let mut slots = vec![ExprValue::Num(0.0); program.slots.len()];
+        let flag = program.slots.iter().position(|s| s.name == "flag").unwrap();
+        slots[program.statements[0].slot] = colour;
+        slots[flag] = ExprValue::Num(1.0);
+        assert_eq!(program.statements[1].eval(&slots).unwrap(), ExprValue::Num(41.0));
+        slots[flag] = ExprValue::Num(0.0);
+        assert!(program.statements[1].eval(&slots).unwrap_err().starts_with("sin():"));
     }
 
     #[test]

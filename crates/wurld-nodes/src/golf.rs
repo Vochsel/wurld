@@ -129,11 +129,21 @@ impl Kit {
             };
         }
         if bone.ends_with("Foot") || bone.contains("Toe") {
-            return if p.y < 0.024 {
-                self.bottom * 0.46
+            // Some ankle vertices follow the foot.
+            // Keep the captured lace shading above a narrow rubber sole.
+            if warm && p.y > 0.09 {
+                return original;
+            }
+            if p.y < 0.013 {
+                return Vec3::new(0.029, 0.034, 0.041) * shade;
+            }
+            let upper = if p.y > 0.034 && (p.z < -0.05 || p.y > 0.091) {
+                // A contrasting heel counter and cushioned collar.
+                Vec3::new(0.052, 0.062, 0.074) + self.shirt * 0.29
             } else {
-                white * (0.42 + 0.73 * light)
+                white
             };
+            return upper * (0.17 + 1.08 * light);
         }
         if warm && (bone.ends_with("Calf") || bone.ends_with("Forearm")) {
             return original;

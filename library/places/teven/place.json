@@ -25,11 +25,19 @@
     "far_trees_blown": {"type": "wind", "inputs": {"geometry": "far_trees"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
     "reeds_blown": {"type": "wind", "inputs": {"geometry": "reeds"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
     "tussocks_blown": {"type": "wind", "inputs": {"geometry": "tussocks"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
-    "apron": {"type": "material_assign", "inputs": {"in": "apron_lay", "material": "cartpath_matref"}},
-    "apron_lay": {"type": "hf_drape", "inputs": {"shapes": "aprons", "terrain": "ground"}, "params": {"spacing": 0.6, "offset": 0.05, "half_width": 1.2}},
+    "apron": {"type": "material_assign", "inputs": {"in": "apron_wear", "material": "cartpath_matref"}},
+    "apron_wear": {
+      "type": "wrangle",
+      "inputs": {"in": "apron_lay"},
+      "params": {
+        "code": "grit = fbm(@P * 1.87, 3); patch = fbm(@P * 0.78, 2, 44); track = smoothstep(0.31, 0.095, abs(abs(@uv.x + 0.09 * patch) - 0.58)); rim = @inside - 0.13 + 0.23 * grit; end = 2.93 + 0.42 * track + 0.56 * patch - 0.37 * abs(@uv.x) - @uv.y; edge = min(rim, end); sink = smoothstep(0.19, -0.09, edge); @P.y += 0.015 * grit - 0.009 * track - 0.095 * sink; gravel = vec3(0.89, 0.91, 0.95) * (1 + 0.37 * grit - 0.13 * track); @Cd = lerp(gravel, vec3(1.02, 0.74, 0.43), smoothstep(0.42, 0, edge)) * (0.98 + 0.38 * patch);"
+      },
+      "note": "Both pairs of ramps run from the bridge outwards. Sink the worn shoulders and the ends into the turf, leaving two faint cart tracks where the aggregate stays exposed."
+    },
+    "apron_lay": {"type": "hf_drape", "inputs": {"shapes": "aprons", "terrain": "ground"}, "params": {"spacing": 0.15, "offset": 0.039, "half_width": 1.19, "crown": 0.012, "crown_width": 0.72}},
     "aprons": {
       "type": "curve",
-      "params": {"points": "-11.04 142.08, -12.58 145.96; -8.70 136.12, -7.38 132.78; 65.80 144.61, 62.85 147.56; 70.32 140.09, 73.27 137.14"},
+      "params": {"points": "-11.04 142.08, -11.78 143.94, -12.58 145.96; -8.70 136.12, -7.97 134.27, -7.12 132.24; 65.80 144.61, 64.38 146.03, 62.76 147.43; 70.32 140.09, 71.74 138.67, 73.44 137.30"},
       "note": "The paved run-up at each end of the two bridges."
     },
     "players": {"type": "merge", "inputs": {"in": ["people", "balls"]}, "note": "The moving meshes can be updated without recooking the course or wind."},
@@ -75,19 +83,20 @@
     "bank_lay": {
       "type": "hf_drape",
       "inputs": {"shapes": "bank_rows", "terrain": "ground"},
-      "params": {"half_width": 0.95, "spacing": 0.2, "offset": 0.024, "crown": 0.085, "crown_width": 0.52}
+      "params": {"half_width": 0.95, "spacing": 0.12, "offset": 0.024, "crown": 0.085, "crown_width": 0.52}
     },
     "bank_mulch": {
       "type": "wrangle",
       "inputs": {"in": "bank_lay"},
       "params": {
-        "code": "n = fbm(@P * 1.63, 3); end = min(@inside, @uv.y); @P.y += 0.045 * n - 0.1 * smoothstep(0.27, 0, end); @Cd = lerp(vec3(0.34, 0.41, 0.39), vec3(1.4, 1.28, 1.05), smoothstep(-0.36, 0.32, n));"
+        "code": "n = fbm(@P * 1.63, 3); grit = noise(@P * 5.8, 93); chip = rand(@elemnum, 43) - 0.5; edge = min(@inside, @uv.y) + 0.21 * n; @P.y += 0.059 * n + 0.036 * grit + 0.026 * chip - 0.117 * smoothstep(0.29, -0.035, edge); soil = lerp(vec3(0.25, 0.28, 0.25), vec3(1.42, 1.29, 0.96), smoothstep(-0.26, 0.26, n + 0.4 * chip)); litter = lerp(soil, vec3(1.68, 1.87, 1.29), smoothstep(0.18, 0.48, grit + chip * 0.33)); @Cd = lerp(litter, vec3(0.46, 0.93, 0.36), smoothstep(0.27, 0.51, n - 0.36 * grit));"
       }
     },
+    "bank_normals": {"type": "normals", "inputs": {"in": "bank_mulch"}, "params": {"crease": 68}},
     "bank_earth": {
       "type": "surface",
-      "inputs": {"in": "bank_mulch"},
-      "params": {"name": "teven/bank-soil", "base_color": [0.15, 0.067, 0.035], "roughness": 0.96, "pattern": "noise", "pattern_scale": 0.042, "pattern_color": [0.043, 0.023, 0.014], "pattern_bump": 0.007}
+      "inputs": {"in": "bank_normals"},
+      "params": {"name": "teven/bank-soil", "base_color": [0.171, 0.074, 0.032], "roughness": 0.96, "pattern": "noise", "pattern_scale": 0.029, "pattern_color": [0.022, 0.012, 0.008], "pattern_bump": -0.009, "pattern_roughness": 0.89}
     },
     "bank_lip_left": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": -2.24}},
     "bank_lip_right": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": 2.24}},
@@ -97,22 +106,54 @@
       "type": "wrangle",
       "inputs": {"in": "bank_lip_spots"},
       "params": {
-        "code": "k = @elemnum + 173; i@id = k; i@variant = floor(rand(k, 1) * 8); @P += vec3(0.32 * rand(k, 2) - 0.16, 0, 0.34 * rand(k, 3) - 0.17); @pscale = 0.90 + 0.56 * rand(k, 4); v@scale = vec3(1.14, 0.64 + 0.28 * rand(k, 5), 0.78 + 0.17 * rand(k, 6)); @Cd = lerp(vec3(0.71, 0.41, 0.23), vec3(1.56, 1.24, 0.83), rand(k, 7));"
+        "code": "k = @elemnum + 173; i@id = k; i@variant = floor(rand(k, 1) * 8); @P += vec3(0.43 * rand(k, 2) - 0.215, 0, 0.46 * rand(k, 3) - 0.23); @pscale = 0.77 + 0.74 * rand(k, 4); v@scale = vec3(0.97 + 0.47 * rand(k, 8), 0.67 + 0.39 * rand(k, 5), 0.6 + 0.46 * rand(k, 6)); ochre = lerp(vec3(0.68, 0.32, 0.16), vec3(1.62, 1.14, 0.69), rand(k, 7)); @Cd = rand(k, 9) < 0.17 ? vec3(0.44, 0.32, 0.22) : ochre;"
       }
     },
-    "bank_lip_feet": {"type": "hf_project", "inputs": {"points": "bank_lip_sizes", "terrain": "ground"}, "params": {"offset": 0.016, "sample": "linear"}},
-    "bank_boulders": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "bank_lip_feet"}, "params": {"random_yaw": true}},
-    "gravel_chip": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER + 21", "flat": "=0.4 + 0.17 * $ITER", "wear": 0.14, "bedding": 0.73, "detail": 3}},
+    "bank_lip_feet": {"type": "hf_project", "inputs": {"points": "bank_lip_sizes", "terrain": "ground"}, "params": {"offset": -0.028, "sample": "linear", "normal": true}},
+    "bank_settle": {
+      "type": "wrangle",
+      "inputs": {"in": "bank_lip_feet"},
+      "params": {"code": "@N = normalize(@N + vec3(0, 2.3, 0)); @P.y -= 0.048 * @pscale * rand(@id, 10);"}
+    },
+    "bank_boulders": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "bank_settle"}, "params": {"random_yaw": true, "align_to_normal": true}},
+    "gravel_blank": {"type": "sphere", "params": {"kind": "ico", "subdivisions": 0}},
+    "gravel_break": {
+      "type": "wrangle",
+      "inputs": {"in": "gravel_blank"},
+      "params": {"code": "k = $ITER + 181; r = rand(@elemnum, k); @P *= vec3(1.18, 0.32 + 0.12 * $ITER, 0.61 + 0.22 * rand(k)) * (0.62 + 0.47 * r); @P.x += 0.23 * @P.y; @Cd = vec3(1, 0.96, 0.89) * (0.63 + 0.74 * r);"}
+    },
+    "gravel_edges": {"type": "normals", "inputs": {"in": "gravel_break"}, "params": {"crease": 19}},
+    "gravel_chip": {"type": "surface", "inputs": {"in": "gravel_edges"}, "params": {"name": "teven/shingle", "base_color": [0.28, 0.215, 0.145], "roughness": 0.83}},
     "gravel_kinds": {"type": "foreach", "inputs": {"body": "gravel_chip"}, "params": {"count": 3, "mode": "pack"}},
-    "gravel_spots": {"type": "scatter", "inputs": {"surface": "bank_mulch"}, "params": {"count": 1040, "seed": 290}},
+    "gravel_bank": {"type": "scatter", "inputs": {"surface": "bank_mulch"}, "params": {"count": 3450, "seed": 290}},
+    "gravel_apron": {"type": "scatter", "inputs": {"surface": "apron_wear"}, "params": {"count": 340, "seed": 291}},
+    "gravel_spots": {"type": "merge", "inputs": {"in": ["gravel_bank", "gravel_apron"]}},
     "gravel_sizes": {
       "type": "wrangle",
       "inputs": {"in": "gravel_spots"},
       "params": {
-        "code": "r = rand(@id, 3); @pscale = 0.025 + 0.065 * r + 0.14 * r * r * r * r * r * r; @Cd = lerp(vec3(0.21, 0.13, 0.08), vec3(1.23, 0.87, 0.63), rand(@id, 4));"
-      }
+        "code": "k = @elemnum + 29; i@id = k; r = rand(k, 3); seam = smoothstep(-0.35, 0.34, noise(@P * 1.64)); @pscale = (0.035 + 0.045 * r + 0.079 * r * r * r) * (0.7 + 0.51 * seam); @P -= @N * (0.024 * @pscale); v@scale = vec3(0.91 + 0.51 * rand(k, 1), 0.91 + 0.43 * rand(k, 2), 0.71 + 0.5 * rand(k, 6)); tone = rand(k, 4); @Cd = lerp(vec3(0.084, 0.067, 0.046), vec3(1.77, 1.79, 1.67), tone * tone);"
+      },
+      "note": "Small flat chips in seams of grit. Each is a chipped icosahedron sunk along the actual surface normal, including on the shoulders of the ramps."
     },
     "bank_gravel": {"type": "copy_to_points", "inputs": {"geometry": "gravel_kinds", "points": "gravel_sizes"}, "params": {"random_yaw": true, "align_to_normal": true}},
+    "bank_pockets": {
+      "type": "blast",
+      "inputs": {"in": "bank_mulch"},
+      "params": {"where": "@blast = @N.y < 0.62 || noise(@P * 1.94, 43) + 0.15 * rand(@elemnum) < 0.34;"},
+      "note": "Concentrate small fragments in irregular pockets on the gentler faces where runoff leaves grit."
+    },
+    "bank_grit_spots": {"type": "scatter", "inputs": {"surface": "bank_pockets"}, "params": {"count": 3980, "seed": 628}},
+    "bank_grit_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "bank_grit_spots"},
+      "params": {
+        "code": "k = @id + 905; r = rand(k, 3); @pscale = 0.021 + 0.055 * r; v@scale = vec3(1.13 + 0.81 * rand(k, 1), 0.29 + 0.28 * rand(k, 6), 0.54 + 0.51 * rand(k, 2)); @Cd = lerp(vec3(0.11, 0.1, 0.08), vec3(1.6, 1.48, 1.25), rand(k, 4));"
+      }
+    },
+    "bank_flake": {"type": "platonic", "params": {"kind": "tetrahedron"}},
+    "bank_grit_mat": {"type": "surface", "inputs": {"in": "bank_flake"}, "params": {"name": "teven/mineral-grit", "base_color": [0.29, 0.218, 0.125], "roughness": 0.93}},
+    "bank_grit": {"type": "copy_to_points", "inputs": {"geometry": "bank_grit_mat", "points": "bank_grit_sizes"}, "params": {"random_yaw": true, "align_to_normal": true}},
     "sedge": {
       "type": "grass_tuft",
       "params": {"height": 0.84, "blades": 159, "width": 0.01, "spread": 0.13, "droop": "=0.45 + 0.12 * $ITER", "color": [0.031, 0.094, 0.016], "color2": [0.216, 0.329, 0.062], "seed": "=$ITER + 81", "lod": 0, "materials": "teven/sedge"}
@@ -684,7 +725,7 @@
     "people_at": {
       "type": "points",
       "params": {
-        "points": "-88.2 78.66 316.038 0, -90.78 75.85 154 2, -90.82 74.57 167 3, -41.0 53.6 143.317 1, -43.6 50.4 142 4, 0 0 180 5, 0 0 180 6, 170.2 100.6 285 2, -73.42 68.09 52 3, -72.574 67.428 232 4",
+        "points": "-88.2 78.66 316.038 0, -90.78 75.85 154 2, -90.82 74.57 132 3, -41.0 53.6 143.317 1, -43.6 50.4 181 4, 0 0 180 5, 0 0 180 6, 170.2 100.6 285 2, -73.42 68.09 40 3, -72.574 67.428 260 4",
         "columns": "x z yaw variant"
       }
     },
@@ -839,53 +880,95 @@
     },
     "stand_a": {
       "type": "skin",
-      "inputs": {"geometry": "stand_a_kit", "skeleton": "stand_a_bones", "clip": "stand_a_clip"},
+      "inputs": {"geometry": "stand_a_kit", "skeleton": "stand_a_bones", "clip": "stand_a_watch"},
       "params": {"time": "=1.0 + floor($T * 12) / 12", "root_motion": "in_place", "method": "dual_quaternion"},
       "note": "Sample the gentle idle captures at 12 Hz, alternating the updates of the spectators with stand_b."
     },
-    "stand_a_body": {"type": "character_load", "params": {"id": "rocketbox/female-adult-02"}},
-    "stand_a_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/female-adult-02"}},
+    "stand_a_body": {"type": "character_load", "params": {"id": "rocketbox/sports-female-02"}},
+    "stand_a_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/sports-female-02"}},
     "stand_a_clip": {"type": "clip_load", "params": {"id": "rocketbox/female/idle"}},
+    "stand_a_hip": {
+      "type": "clip_ik",
+      "inputs": {"clip": "stand_a_clip", "skeleton": "stand_a_bones"},
+      "params": {"joint": "R Hand", "target": [-0.215, 1.023, -0.018], "pole": [-0.4, 1.1, -0.28], "weight": 0.88}
+    },
+    "stand_a_watch": {
+      "type": "clip_look_at",
+      "inputs": {"clip": "stand_a_hip", "skeleton": "stand_a_bones"},
+      "params": {"target": [1.06, 0.46, 3.65], "weight": 0.8, "spread": 0},
+      "note": "Follow the first tee from a side-on stance. The Rocketbox clavicles attach to the neck, so turn only the head to keep the hand on the hip."
+    },
     "stand_a_kit": {
       "type": "golf_apparel",
       "inputs": {"geometry": "stand_a_body", "skeleton": "stand_a_bones"},
-      "params": {"shirt": [0.49, 0.155, 0.11], "bottom": [0.038, 0.064, 0.088], "headwear": "visor", "hat": [0.74, 0.735, 0.69]}
+      "params": {"shirt": [0.455, 0.103, 0.066], "bottom": [0.03, 0.047, 0.075], "headwear": "cap", "hat": [0.73, 0.71, 0.646]}
     },
     "stand_b": {
       "type": "skin",
-      "inputs": {"geometry": "stand_b_kit", "skeleton": "stand_b_bones", "clip": "stand_b_clip"},
+      "inputs": {"geometry": "stand_b_kit", "skeleton": "stand_b_bones", "clip": "stand_b_watch"},
       "params": {"time": "=3.0 + floor($T * 12 + 0.5) / 12", "root_motion": "in_place", "method": "dual_quaternion"}
     },
     "stand_b_body": {"type": "character_load", "params": {"id": "rocketbox/male-adult-01"}},
     "stand_b_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/male-adult-01"}},
     "stand_b_clip": {"type": "clip_load", "params": {"id": "rocketbox/male/idle"}},
+    "stand_b_pocket": {
+      "type": "clip_ik",
+      "inputs": {"clip": "stand_b_clip", "skeleton": "stand_b_bones"},
+      "params": {"joint": "L Hand", "target": [0.214, 1.02, 0.116], "pole": [0.32, 1.22, -0.16], "weight": 0.86}
+    },
+    "stand_b_rest": {
+      "type": "clip_ik",
+      "inputs": {"clip": "stand_b_pocket", "skeleton": "stand_b_bones"},
+      "params": {"joint": "R Hand", "target": [-0.215, 0.935, 0.133], "pole": [-0.34, 1.08, -0.12], "weight": 0.76}
+    },
+    "stand_b_watch": {
+      "type": "clip_look_at",
+      "inputs": {"clip": "stand_b_rest", "skeleton": "stand_b_bones"},
+      "params": {"target": [-1.07, 0.7, 4.83], "weight": 0.8, "spread": 0}
+    },
     "stand_b_kit": {
       "type": "golf_apparel",
       "inputs": {"geometry": "stand_b_body", "skeleton": "stand_b_bones"},
-      "params": {"shirt": [0.43, 0.52, 0.625], "bottom": [0.061, 0.082, 0.108], "headwear": "cap", "hat": [0.025, 0.052, 0.075]}
+      "params": {"shirt": [0.266, 0.401, 0.515], "bottom": [0.041, 0.056, 0.081], "headwear": "cap", "hat": [0.022, 0.042, 0.065]}
     },
     "stand_c": {
       "type": "skin",
-      "inputs": {"geometry": "stand_c_kit", "skeleton": "stand_c_bones", "clip": "stand_c_clip"},
+      "inputs": {"geometry": "stand_c_kit", "skeleton": "stand_c_bones", "clip": "stand_c_watch"},
       "params": {"time": "=5.0 + floor($T * 12) / 12", "root_motion": "in_place", "method": "dual_quaternion"}
     },
     "stand_c_body": {"type": "character_load", "params": {"id": "rocketbox/sports-female-02"}},
     "stand_c_bones": {"type": "skeleton_load", "params": {"id": "rocketbox/sports-female-02"}},
     "stand_c_clip": {"type": "clip_load", "params": {"id": "rocketbox/female/idle"}},
+    "stand_c_hip": {
+      "type": "clip_ik",
+      "inputs": {"clip": "stand_c_clip", "skeleton": "stand_c_bones"},
+      "params": {"joint": "L Hand", "target": [0.194, 0.993, 0.029], "pole": [0.36, 1.16, -0.235], "weight": 0.85}
+    },
+    "stand_c_rest": {
+      "type": "clip_ik",
+      "inputs": {"clip": "stand_c_hip", "skeleton": "stand_c_bones"},
+      "params": {"joint": "R Hand", "target": [-0.205, 0.927, 0.113], "pole": [-0.31, 1.11, -0.12], "weight": 0.73}
+    },
+    "stand_c_watch": {
+      "type": "clip_look_at",
+      "inputs": {"clip": "stand_c_rest", "skeleton": "stand_c_bones"},
+      "params": {"target": [2.78, 0.17, 3.51], "weight": 0.8, "spread": 0},
+      "note": "Watch the putting line from behind the player. Leave enough of the idle capture to keep the head moving."
+    },
     "stand_c_kit": {
       "type": "golf_apparel",
       "inputs": {"geometry": "stand_c_body", "skeleton": "stand_c_bones"},
-      "params": {"shirt": [0.68, 0.645, 0.535], "bottom": [0.027, 0.054, 0.064], "headwear": "visor", "hat": [0.055, 0.117, 0.09]}
+      "params": {"shirt": [0.336, 0.057, 0.108], "bottom": [0.337, 0.299, 0.235], "headwear": "visor", "hat": [0.77, 0.765, 0.71]}
     },
-    "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.42 + 0.32 * rand($ITER, 8)", "wear": "=0.09 + 0.28 * rand($ITER, 9)", "bedding": 0.97, "detail": 6}},
+    "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.37 + 0.41 * rand($ITER, 8)", "wear": "=0.06 + 0.26 * rand($ITER, 9)", "bedding": 0.97, "detail": 6}},
     "stone_kinds": {"type": "foreach", "inputs": {"body": "stone"}, "params": {"count": 8, "mode": "pack"}},
     "stone_sizes": {
       "type": "wrangle",
       "inputs": {"in": "stone_spots"},
       "params": {
-        "code": "r = rand(@id); big = @to_creek < 9 ? 1.55 : 1; i@variant = floor(rand(@id, 4) * 8); @pscale = (0.25 + 0.55 * r + 0.53 * r * r * r * r * r * r) * big; v@scale = vec3(0.86 + 0.39 * rand(@id, 5), 0.73 + 0.36 * rand(@id, 6), 0.61 + 0.55 * rand(@id, 7)); @P.y -= 0.073 * @pscale; @N = normalize(@N + vec3(0, 1.6, 0)); warm = lerp(vec3(0.6, 0.37, 0.23), vec3(1.47, 1.13, 0.74), rand(@id, 1)); grey = lerp(vec3(0.31, 0.27, 0.21), vec3(0.93, 0.86, 0.79), rand(@id, 2)); @Cd = rand(@id, 3) < 0.76 ? warm : grey;"
+        "code": "r = rand(@id); big = @to_creek < 9 ? 1.55 : 1; p = vec3(@P.x, 0, @P.z); apron = min(distance(p, vec3(68.06, 0, 142.35)), distance(p, vec3(-9.87, 0, 139.1))); rubble = lerp(0.72, 1, smoothstep(6, 11, apron)); i@variant = floor(rand(@id, 4) * 8); @pscale = (0.21 + 0.55 * r + 0.58 * r * r * r * r * r * r) * big * rubble; v@scale = vec3(0.84 + 0.46 * rand(@id, 5), 0.65 + 0.44 * rand(@id, 6), 0.54 + 0.62 * rand(@id, 7)); @P.y -= 0.086 * @pscale; @N = normalize(@N + vec3(0, 1.6, 0)); warm = lerp(vec3(0.47, 0.29, 0.17), vec3(1.56, 1.07, 0.69), rand(@id, 1)); grey = lerp(vec3(0.24, 0.22, 0.19), vec3(0.87, 0.8, 0.73), rand(@id, 2)); @Cd = rand(@id, 3) < 0.76 ? warm : grey;"
       },
-      "note": "The rock-lined burns of the legacy course, and larger stones along Maguires Creek."
+      "note": "Reduce loose rubble around the two planted crossings so it fills gaps beneath the larger stones instead of obscuring them."
     },
     "stone_spots": {
       "type": "scatter_poisson",
@@ -893,7 +976,7 @@
       "params": {"spacing": 0.55, "density": "rim", "density_scale": 0.8, "layers": "to_creek", "seed": 11}
     },
     "loose_stones": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "stone_sizes"}, "params": {"random_yaw": true, "align_to_normal": true}},
-    "stones": {"type": "merge", "inputs": {"in": ["loose_stones", "bank_boulders", "bank_gravel", "bank_earth"]}},
+    "stones": {"type": "merge", "inputs": {"in": ["loose_stones", "bank_boulders", "bank_gravel", "bank_grit", "bank_earth"]}},
     "streams": {"type": "merge", "inputs": {"in": ["creek", "burn_a", "burn_b"]}},
     "tarmac": {
       "type": "surface",
