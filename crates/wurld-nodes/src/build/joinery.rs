@@ -249,9 +249,24 @@ pub fn finish(spec: &str, plane: TilePlane, glow: f32) -> Result<Material, Strin
     };
     Ok(match kind {
         // Painted render: flat, with the patchiness of old paint.
-        "paint" | "render" => Material {
+        "paint" => Material {
             roughness: 0.82,
             pattern: layer(speckle(0.9, 5), c * 0.84, 0.9, 0.0),
+            ..base
+        },
+        // Painted render out of doors: rain has streaked it and dirt has settled in the float marks.
+        "render" => Material {
+            roughness: 0.78,
+            pattern: layer(
+                Pattern::Grain {
+                    scale: 0.34,
+                    stretch: 7.0,
+                    seed: 5,
+                },
+                c * 0.6 + Vec3::new(0.012, 0.011, 0.009),
+                0.96,
+                0.0025,
+            ),
             ..base
         },
         "wood" => Material {
@@ -496,9 +511,64 @@ impl Kit {
 
     /// An upright box on the drawing between two corners, from `y0` to `y1`.
     pub fn block(&mut self, lo: Vec2, hi: Vec2, y0: f32, y1: f32, spec: &str) {
-        self.ink(spec, TilePlane::Xy);
-        let (a, b) = (v3(lo, y0), v3(hi, y1));
-        self.mesh.cuboid(a.min(b), a.max(b));
+        // Each side is laid in its own plane, so that bricks and tiles keep their shape round a pier.
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        let (y0, y1) = (y0.min(y1), y0.max(y1));
+        let ring = [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
+        self.ink(spec, TilePlane::Xz);
+        let p = ring.map(|c| v3(c, y1));
+        self.mesh.quad_p(p[0], p[1], p[2], p[3]);
+        let p = ring.map(|c| v3(c, y0));
+        self.mesh.quad_p(p[3], p[2], p[1], p[0]);
+        for i in 0..4 {
+            let (a, b) = (ring[(i + 1) % 4], ring[i]);
+            self.ink(spec, Run::new(a, b).plane());
+            self.mesh.quad_p(v3(a, y0), v3(b, y0), v3(b, y1), v3(a, y1));
+        }
+    }
+
+    /// A flat ellipse on a wall face: centred `x` along and `y` up, standing `out` off the line, turned by `turn` radians.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blob(&mut self, run: &Run, x: f32, y: f32, rx: f32, ry: f32, turn: f32, out: f32, spec: &str) {
+        self.ink(spec, run.plane());
+        let (s, c) = (sin(turn), cos(turn));
+        let ring: Vec<Vec3> = (0..14)
+            .map(|i| {
+                let a = i as f32 / 14.0 * std::f32::consts::TAU;
+                let (u, v) = (cos(a) * rx, sin(a) * ry);
+                run.p(x + u * c - v * s, out, y + u * s + v * c)
+            })
+            .collect();
+        self.mesh.poly_p(&ring);
+    }
+
+    /// A flat shape on the floor at height `y`: a ring of `lobes` scallops between radii `r0` and `r1` about `centre`,
+    /// over the angles `from..to` in radians. With no lobes it is a plain disc or sector.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rosette(&mut self, centre: Vec2, y: f32, r0: f32, r1: f32, lobes: usize, from: f32, to: f32, spec: &str) {
+        self.ink(spec, TilePlane::Xz);
+        let steps = if lobes == 0 { 24 } else { lobes * 6 };
+        let whole = (to - from) >= std::f32::consts::TAU - 1e-3;
+        let at = |i: usize| {
+            let u = i as f32 / steps as f32;
+            let a = from + (to - from) * u;
+            let r = if lobes == 0 {
+                r1
+            } else {
+                r0 + (r1 - r0) * (sin(u * lobes as f32 * std::f32::consts::PI)).abs()
+            };
+            v3(centre + Vec2::new(cos(a), sin(a)) * r, y)
+        };
+        let c = v3(centre, y);
+        for i in 0..steps {
+            let (a, b) = (at(i), at(if whole { (i + 1) % steps } else { i + 1 }));
+            // Facing up whichever way the drawing's axes turn.
+            if (a - c).cross(b - c).y > 0.0 {
+                self.mesh.tri_p(c, a, b);
+            } else {
+                self.mesh.tri_p(c, b, a);
+            }
+        }
     }
 
     /// A round bar between two points.
@@ -1086,6 +1156,37 @@ pub fn inset(outline: &[Vec2], d: f32) -> Vec<Vec2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_lays_each_face_in_its_own_plane() {
+        // A brick pier: its sides along X and along Z must not share one tile plane, or bricks stretch into stripes.
+        let mut kit = Kit::new("t", 0.0);
+        kit.block(Vec2::new(0.0, 0.0), Vec2::new(0.3, 1.5), 0.0, 3.0, "#96694a|oldbrick");
+        assert!(kit.error.is_none());
+        let geo = kit.mesh.into_geometry();
+        geo.validate().unwrap();
+        assert_eq!(geo.num_prims(), 6);
+        let planes: std::collections::BTreeSet<String> = geo
+            .materials
+            .iter()
+            .filter_map(|m| m.1.pattern.as_ref())
+            .filter_map(|l| match l.pattern {
+                Pattern::Tiles { plane, .. } => Some(format!("{plane:?}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(planes.len(), 3, "{planes:?}");
+        let b = geo.bounds();
+        assert!((b.max - b.min - Vec3::new(0.3, 3.0, 1.5)).length() < 1e-4, "{b:?}");
+    }
+
+    #[test]
+    fn render_is_streaked_and_a_finish_must_be_known() {
+        let m = finish("#5a6847|render", TilePlane::Xy, 0.0).unwrap();
+        let layer = m.pattern.unwrap();
+        assert!(matches!(layer.pattern, Pattern::Grain { .. }) && layer.bump > 0.0 && layer.color.y < m.base_color.y);
+        assert!(finish("#5a6847|stucco", TilePlane::Xy, 0.0).is_err());
+    }
 
     #[test]
     fn a_run_faces_right_of_its_way() {

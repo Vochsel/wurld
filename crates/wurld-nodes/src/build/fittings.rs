@@ -5,7 +5,7 @@
 
 use super::joinery::{Kit, Run, v3};
 use std::f32::consts::{PI, TAU};
-use wurld_core::math::{cos, pow, sin};
+use wurld_core::math::{cos, pow, sin, smoothstep};
 use wurld_core::{TilePlane, Vec2, Vec3, hash};
 use wurld_graph::{NodeDef, ParamDef, Registry};
 
@@ -693,16 +693,70 @@ fn shape(style: &str) -> Shape {
     }
 }
 
-/// A piecewise curve through (t, value) pairs, eased between them.
+/// A smooth curve through (t, value) pairs: a Catmull-Rom spline whose tangents are limited so that it never
+/// overshoots a flat run, as a bonnet or a roof is.
 fn along(curve: &[(f32, f32)], t: f32) -> f32 {
-    for w in curve.windows(2) {
-        if t <= w[1].0 {
-            let u = ((t - w[0].0) / (w[1].0 - w[0].0).max(1e-6)).clamp(0.0, 1.0);
-            let u = u * u * (3.0 - 2.0 * u) * 0.5 + u * 0.5;
-            return w[0].1 + (w[1].1 - w[0].1) * u;
+    let n = curve.len();
+    let slope = |i: usize| -> f32 {
+        if i == 0 || i + 1 >= n {
+            return 0.0;
+        }
+        let (a, b) = (
+            (curve[i].1 - curve[i - 1].1) / (curve[i].0 - curve[i - 1].0).max(1e-6),
+            (curve[i + 1].1 - curve[i].1) / (curve[i + 1].0 - curve[i].0).max(1e-6),
+        );
+        if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) }
+    };
+    for i in 1..n {
+        if t <= curve[i].0 {
+            let h = (curve[i].0 - curve[i - 1].0).max(1e-6);
+            let u = ((t - curve[i - 1].0) / h).clamp(0.0, 1.0);
+            let (u2, u3) = (u * u, u * u * u);
+            return (2.0 * u3 - 3.0 * u2 + 1.0) * curve[i - 1].1
+                + (u3 - 2.0 * u2 + u) * h * slope(i - 1)
+                + (-2.0 * u3 + 3.0 * u2) * curve[i].1
+                + (u3 - u2) * h * slope(i);
         }
     }
     curve.last().map_or(0.0, |c| c.1)
+}
+
+/// How many points a car's cross-section has between the wheel arch and the middle of the roof once it is rounded.
+const ROUND: usize = 3;
+/// Points in a rounded cross-section: the three under the floor, then `ROUND` to each of the eight spans above.
+const RING: usize = 3 + 8 * ROUND + 1;
+
+/// Rounds a twelve-point cross-section: the floor and the arch keep their corners, and the body from the arch to the
+/// roof becomes a smooth curve through the other points.
+fn rounded(ring: &[Vec2; 12]) -> [Vec2; RING] {
+    let mut out = [Vec2::ZERO; RING];
+    out[..3].copy_from_slice(&ring[..3]);
+    for span in 0..8 {
+        let i = 3 + span;
+        let (p0, p1, p2, p3) = (ring[(i - 1).max(3)], ring[i], ring[i + 1], ring[(i + 2).min(11)]);
+        // Tangents no longer than the shorter span beside them: points that crowd together, as over a wheel arch,
+        // would otherwise throw the curve into a loop.
+        let reach = p1.distance(p2);
+        let tangent = |before: Vec2, at: Vec2, after: Vec2| {
+            let m = (after - before) * 0.5;
+            let limit = [before.distance(at), at.distance(after)]
+                .into_iter()
+                .filter(|d| *d > 1e-5)
+                .fold(reach, f32::min);
+            m.clamp_length_max(limit)
+        };
+        let (m1, m2) = (tangent(p0, p1, p2), tangent(p1, p2, p3));
+        for k in 0..ROUND {
+            let u = k as f32 / ROUND as f32;
+            let (u2, u3) = (u * u, u * u * u);
+            out[3 + span * ROUND + k] = p1 * (2.0 * u3 - 3.0 * u2 + 1.0)
+                + m1 * (u3 - 2.0 * u2 + u)
+                + p2 * (-2.0 * u3 + 3.0 * u2)
+                + m2 * (u3 - u2);
+        }
+    }
+    out[RING - 1] = ring[11];
+    out
 }
 
 /// A car: lofted body panels with wheel arches cut into them, a glasshouse with pillars, lamps, bumpers, mirrors and wheels.
@@ -713,7 +767,7 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
     let glass = if clear_glass { "#c8d4d8|glass" } else { "#090c0f|glaze" };
     let dark = "#0b0b0c";
     let trim = "#141516";
-    let (len, sill) = (s.length, 0.2);
+    let (len, sill) = (s.length - 0.36, 0.2);
     let z_of = |t: f32| (t - 0.5) * len;
     let stations = (len / 0.045).ceil() as usize;
     let arch_r = s.wheel + 0.065;
@@ -738,7 +792,9 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
                 }
             })
             .fold(low + 0.002, f32::max);
-        let lean = if glazed { 0.36 } else { 0.25 };
+        // How far it is a glasshouse here, eased so that the section never jumps between two stations.
+        let house = smoothstep(0.1, 0.32, top - belt);
+        let lean = 0.25 + 0.11 * house;
         let wr = w - lean * (top - belt) - 0.015;
         // From the middle of the floor, out and round the side, to the middle of the roof.
         (
@@ -746,34 +802,62 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
                 Vec2::new(0.0, low),
                 Vec2::new(w - 0.3, low),
                 Vec2::new(w - 0.3, arch),
+                // The side keeps its own lines over a wheel; the arch only cuts them off from below.
                 Vec2::new(w - 0.02, arch),
-                Vec2::new(w + 0.012, arch + 0.07),
-                Vec2::new(w + 0.03, low + (belt - low) * 0.55),
+                Vec2::new(w + 0.012, (low + 0.07).max(arch + 0.004)),
+                Vec2::new(w + 0.03, (low + (belt - low) * 0.55).max(arch + 0.03)),
                 Vec2::new(w + 0.012, belt - 0.05),
                 Vec2::new(w - 0.012, belt),
                 Vec2::new(wr + 0.012, top - 0.06),
                 Vec2::new(wr - 0.04, top - 0.012),
-                Vec2::new(wr * 0.6, top + 0.012 * f32::from(glazed)),
-                Vec2::new(0.0, top + 0.02 * f32::from(glazed)),
+                Vec2::new(wr * 0.6, top + 0.012 * house),
+                Vec2::new(0.0, top + 0.02 * house),
             ],
             glazed,
         )
     };
-    let mut prev: Option<([Vec2; 12], bool, f32)> = None;
-    for k in 0..=stations {
-        let t = k as f32 / stations as f32;
+    // Past each end the section closes in on the bumper, a quarter of a round, so nose and tail are not cut off flat.
+    const CAP: usize = 5;
+    let cap_depth = 0.18;
+    let total = stations + 2 * CAP;
+    let station = |k: usize| -> ([Vec2; RING], bool, f32, f32) {
+        let inner = k.clamp(CAP, CAP + stations) - CAP;
+        let t = inner as f32 / stations as f32;
         let (ring, glazed) = section(t);
-        if let Some((before, was, t0)) = prev {
-            let (z0, z1) = (z_of(t0), z_of(t));
+        let mut ring = rounded(&ring);
+        let past = if k < CAP {
+            CAP - k
+        } else {
+            k.saturating_sub(CAP + stations)
+        };
+        let mut z = z_of(t);
+        if past > 0 {
+            let u = past as f32 / CAP as f32;
+            let (shrink, push) = ((1.0 - u * u).max(0.0).sqrt(), sin(u * std::f32::consts::FRAC_PI_2));
+            let mid = along(s.belt, t) * 0.62 + 0.12;
+            for p in ring.iter_mut() {
+                p.x *= 0.72 + 0.28 * shrink;
+                p.y = mid + (p.y - mid) * (0.3 + 0.7 * shrink);
+            }
+            z += if k < CAP { -cap_depth * push } else { cap_depth * push };
+        }
+        (ring, glazed, t, z)
+    };
+    let mut prev: Option<([Vec2; RING], bool, f32, f32)> = None;
+    for k in 0..=total {
+        let (ring, glazed, t, z1) = station(k);
+        if let Some((before, was, t0, z0)) = prev {
             let mid = (t0 + t) * 0.5;
-            let slope = (along(s.top, t) - along(s.top, t0)).abs() / (z1 - z0);
-            let both = glazed && was;
+            let slope = (along(s.top, t) - along(s.top, t0)).abs() / (z_of(t) - z_of(t0)).max(1e-4);
+            let both = glazed && was && k > CAP && k <= CAP + stations;
             let pillar = s.pillars.iter().any(|p| (mid - p).abs() < 0.045 / len);
             // The first and last of the side glass are pillars as well.
             let edge = !(section(mid + 0.07 / len).1 && section(mid - 0.07 / len).1);
             for side in [-1.0f32, 1.0] {
-                for j in 0..11 {
-                    let spec = match j {
+                for j in 0..RING - 1 {
+                    // Which span of the twelve-point section this strip belongs to.
+                    let span = if j < 3 { j } else { 3 + (j - 3) / ROUND };
+                    let spec = match span {
                         0..=2 => dark,
                         7 if both && !pillar && !edge && slope < 0.75 => glass,
                         8..=10 if both && slope > 0.42 && !edge => glass,
@@ -781,33 +865,36 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
                         _ => paint.as_str(),
                     };
                     kit.ink(spec, TilePlane::Xy);
-                    let p = |r: &[Vec2; 12], i: usize, z: f32| Vec3::new(r[i].x * side, r[i].y, z);
+                    let p = |r: &[Vec2; RING], i: usize, z: f32| Vec3::new(r[i].x * side, r[i].y, z);
                     let q = [
                         p(&before, j, z0),
                         p(&ring, j, z1),
                         p(&ring, j + 1, z1),
                         p(&before, j + 1, z0),
                     ];
+                    // Triangles, not quads: where the section changes quickly a quad twists, and a twisted
+                    // quad has no one normal to shade by.
                     if side > 0.0 {
-                        kit.mesh.quad_p(q[0], q[1], q[2], q[3]);
+                        kit.mesh.tri_p(q[0], q[1], q[2]);
+                        kit.mesh.tri_p(q[0], q[2], q[3]);
                     } else {
-                        kit.mesh.quad_p(q[1], q[0], q[3], q[2]);
+                        kit.mesh.tri_p(q[1], q[0], q[3]);
+                        kit.mesh.tri_p(q[1], q[3], q[2]);
                     }
                 }
             }
         }
         // The tail and the nose are closed.
-        if k == 0 || k == stations {
+        if k == 0 || k == total {
             kit.ink(&paint, TilePlane::Xy);
-            let z = z_of(t);
-            let mut outline: Vec<Vec3> = ring[3..].iter().map(|p| Vec3::new(p.x, p.y, z)).collect();
-            outline.extend(ring[3..].iter().rev().map(|p| Vec3::new(-p.x, p.y, z)));
+            let mut outline: Vec<Vec3> = ring[3..].iter().map(|p| Vec3::new(p.x, p.y, z1)).collect();
+            outline.extend(ring[3..].iter().rev().map(|p| Vec3::new(-p.x, p.y, z1)));
             if k == 0 {
                 outline.reverse();
             }
             kit.mesh.poly_p(&outline);
         }
-        prev = Some((ring, glazed, t));
+        prev = Some((ring, glazed, t, z1));
     }
     let at = |t: f32, x: f32, y: f32| Vec3::new(x * width(t), y, z_of(t));
     // Wheels: tyres with rounded shoulders, alloy rims with spokes.
@@ -853,18 +940,30 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
     let lamp_spec = if lights > 0.0 { "#fff6e0|glow" } else { "#dfe6ea|glaze" };
     for side in [-1.0f32, 1.0] {
         kit.ink(lamp_spec, TilePlane::Xy);
+        // Headlamps lie on the round of the nose, swept back towards the wings.
         kit.mesh.ellipsoid(
-            at(1.0 - 0.07 / len, side * 0.74, top_n - 0.1),
-            Vec3::new(0.2, 0.07, 0.13),
+            at(1.0, side * 0.66, top_n - 0.15) + Vec3::Z * 0.07,
+            Vec3::new(0.25, 0.085, 0.15),
             14,
             8,
+        );
+        // A strip of running light under each.
+        kit.ink(
+            if lights > 0.0 { "#ffffff|glow" } else { "#e9edf0|glaze" },
+            TilePlane::Xy,
+        );
+        kit.mesh.ellipsoid(
+            at(1.0, side * 0.66, top_n - 0.245) + Vec3::Z * 0.105,
+            Vec3::new(0.2, 0.016, 0.1),
+            12,
+            6,
         );
         kit.ink(
             if lights > 0.0 { "#fff6e0|glow" } else { "#ffb060|glaze" },
             TilePlane::Xy,
         );
         kit.mesh.ellipsoid(
-            at(1.0 - 0.06 / len, side * 0.66, sill + 0.24),
+            at(1.0, side * 0.66, sill + 0.26) + Vec3::Z * 0.09,
             Vec3::new(0.1, 0.035, 0.06),
             10,
             6,
@@ -876,8 +975,8 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
         );
         let belt_t = along(s.belt, 0.03);
         kit.mesh.ellipsoid(
-            at(0.05 / len, side * 0.74, belt_t - 0.12),
-            Vec3::new(0.15, 0.09, 0.075),
+            at(0.0, side * 0.72, belt_t - 0.14) - Vec3::Z * 0.07,
+            Vec3::new(0.16, 0.085, 0.11),
             12,
             8,
         );
@@ -922,43 +1021,43 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
             Vec3::new(side * s.half + 0.035, sill + 0.09, zb),
         );
     }
-    let grille_y = top_n - 0.1;
+    let grille_y = top_n - 0.14;
+    let out = Vec3::Z * (cap_depth - 0.035);
     boxed(
         kit,
-        at(nose, 0.0, grille_y),
-        Vec3::new(width(nose) * 0.84, 0.09, 0.06),
+        at(1.0, 0.0, grille_y) + out,
+        Vec3::new(width(1.0) * 0.62, 0.1, 0.06),
         trim,
     );
     boxed(
         kit,
-        at(nose, 0.0, sill + 0.23),
-        Vec3::new(width(nose) * 1.2, 0.15, 0.06),
+        at(1.0, 0.0, sill + 0.2) + out,
+        Vec3::new(width(1.0) * 1.05, 0.13, 0.07),
         trim,
     );
-    let _ = belt_n;
+    let _ = (belt_n, nose);
     boxed(
         kit,
-        at(nose, 0.0, sill + 0.34) + Vec3::Z * 0.012,
+        at(1.0, 0.0, sill + 0.36) + out + Vec3::Z * 0.03,
         Vec3::new(0.38, 0.11, 0.03),
         "#f1efe6",
     );
     boxed(
         kit,
-        at(nose, 0.0, grille_y) + Vec3::Z * 0.02,
+        at(1.0, 0.0, grille_y) + out + Vec3::Z * 0.025,
         Vec3::new(0.12, 0.05, 0.03),
         "#c8ccd0|steel",
     );
-    let tail = 0.02 / len;
     boxed(
         kit,
-        at(tail, 0.0, sill + 0.38) - Vec3::Z * 0.012,
+        at(0.0, 0.0, sill + 0.42) - out - Vec3::Z * 0.03,
         Vec3::new(0.38, 0.11, 0.03),
         "#f1efe6",
     );
     boxed(
         kit,
-        at(tail, 0.0, sill + 0.16),
-        Vec3::new(width(tail) * 1.5, 0.1, 0.06),
+        at(0.0, 0.0, sill + 0.14) - out,
+        Vec3::new(width(0.0) * 1.2, 0.1, 0.07),
         trim,
     );
     if clear_glass {
@@ -991,8 +1090,8 @@ pub fn car(kit: &mut Kit, style: &str, color: &str, clear_glass: bool, lights: f
             }
             boxed(
                 kit,
-                Vec3::new(0.0, along(s.belt, 0.7) - 0.09, z1 + 0.62),
-                Vec3::new(s.half * 1.7, 0.2, 0.3),
+                Vec3::new(0.0, along(s.belt, 0.7) - 0.16, z1 + 0.56),
+                Vec3::new(s.half * 1.6, 0.16, 0.26),
                 "#18191b",
             );
             let wheel_at = Vec3::new(0.36, along(s.belt, 0.7) + 0.02, z1 + 0.42);
@@ -1107,6 +1206,53 @@ mod tests {
         }
         let stool = cook_geometry(r#"{ "out": { "type": "fitting", "params": { "kind": "bar_stool" } } }"#).bounds();
         assert!((stool.max.y - 1.07).abs() < 0.02 && stool.size().x < 0.55);
+    }
+
+    #[test]
+    fn a_car_is_round_in_section_and_closes_in_at_both_ends() {
+        // The body's profile passes through its points without overshooting a flat run.
+        let roof = [(0.0, 1.0), (0.3, 1.4), (0.6, 1.4), (1.0, 0.8)];
+        for k in 0..=40 {
+            let y = along(&roof, k as f32 / 40.0);
+            assert!((0.8 - 1e-4..=1.4 + 1e-4).contains(&y), "{y}");
+        }
+        assert!((along(&roof, 0.3) - 1.4).abs() < 1e-5 && (along(&roof, 0.45) - 1.4).abs() < 1e-5);
+        // Points crowded together, as over a wheel arch, do not throw the rounded section into a loop.
+        let mut ring = [Vec2::ZERO; 12];
+        for (i, p) in [
+            (0.0, 0.2),
+            (0.6, 0.2),
+            (0.6, 0.68),
+            (0.88, 0.68),
+            (0.91, 0.684),
+            (0.93, 0.71),
+            (0.91, 0.89),
+            (0.89, 0.94),
+            (0.75, 1.4),
+            (0.7, 1.44),
+            (0.42, 1.47),
+            (0.0, 1.48),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ring[i] = Vec2::new(p.0, p.1);
+        }
+        let round = rounded(&ring);
+        for w in round[3..].windows(2) {
+            assert!(w[1].y >= w[0].y - 1e-4, "the side never turns back down: {w:?}");
+        }
+        assert!(round.iter().all(|p| p.x <= 0.94));
+        // Nose and tail narrow: the widest part of the body is not at either end.
+        let geo = cook_geometry(r#"{ "out": { "type": "car", "params": { "style": "sedan" } } }"#);
+        let b = geo.bounds();
+        let at_nose = geo
+            .positions()
+            .iter()
+            .filter(|p| p.z > b.max.z - 0.03 && p.y > 0.25)
+            .map(|p| p.x.abs())
+            .fold(0.0, f32::max);
+        assert!(at_nose < b.max.x * 0.85, "{at_nose} of {}", b.max.x);
     }
 
     #[test]

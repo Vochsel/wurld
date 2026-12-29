@@ -22,9 +22,22 @@ This is an independent reconstruction. The hotel had no part in it.
 
 ## Views and routes
 
-`hotel` (the legacy opening view from across Enmore Road), `corner` (the legacy picture `legacy/docs/warrenview.jpg`), `road`, `mainbar` and `teddys` (the legacy picture `legacy/docs/teddys.jpg`). The legacy recipe has no routes; `enmore-road` and `corner-arc` are new.
+| View | What | Legacy |
+| --- | --- | --- |
+| `hotel` | From across Enmore Road | the view `street`, same eye, aim and field of view |
+| `corner` | From the far side of the crossing | the view `corner`; the picture `legacy/docs/warrenview.jpg`, which was taken at `hour` 20.3 |
+| `road` | Up Enmore Road past the front | the view `road` |
+| `mainbar` | Inside the front doors of the public bar | the room `mainbar` |
+| `teddys` | From the street end of the bar upstairs | the room `teddys`; the picture `legacy/docs/teddys.jpg` |
+| `aerial` | The block from above | the overview `hotel` |
+| `footpath` | From the footpath down the hill | new |
+| `garden` | The beer garden from over the back fence | new |
 
-The legacy views `mainbar` and `teddys` opened each room with its ceiling off. Here they are cameras inside the rooms, placed by eye to match the legacy pictures.
+The legacy recipe has no routes; `enmore-road` and `corner-arc` are new.
+
+The legacy views `mainbar` and `teddys` opened each room with its ceiling off. Here they are cameras inside the rooms, placed by eye to match the legacy pictures. The three street views take the legacy eye, aim and vertical field of view as they are.
+
+At dusk (`hour` 19.7 to 21) the exposure opens by up to a stop and a half and the lamps are scaled down to match, as a camera would, so the sky still reads behind lit windows.
 
 ## What is measured
 
@@ -56,12 +69,22 @@ Carried over from the legacy reference, `legacy/.agents/skills/wurld-worlds/refe
 
 ## Not ported
 
+Compared with `legacy/worlds/warrenview`, feature by feature:
+
 - People. The legacy rooms had patrons and bar staff, and the street had walkers.
-- Moving traffic, opening hours and the day's schedule.
-- The garden's planting and its mural, beyond the panels on the garden wall.
-- The speed-limit `50` painted on Enmore Road.
-- The legacy tree species and the legacy `kerbside` rules for what stands along the kerb.
+- Moving traffic (the red car stands still at the corner), opening hours and the day's schedule.
+- Looking down into a room with its ceiling off (the legacy `cuts`).
+- The rooms behind the public bar: the lounge's machines and cashier, the kitchen's stoves and benches, the cellar's kegs and wine. Their walls and floors are here; what stood in them is not.
+- Upstairs outside Teddy's bar room: the dining room's and corner room's furniture, the stair well's balustrade, the landing and the service rooms. The timber blinds, wall vents and the ladder on the back bar are missing too.
+- In the public bar: the clock on its half barrel, the tills, coffee machine and fridges' contents, the gig board's drawing.
+- Outside: the two air-conditioning units, the satellite dish, the stub pipes and painted-over vents, the roller-painted patch on the front wall, the ivy on the shed, the bunting, the wording on the signpost and on the garden fence, the light wound round the old tree's limbs.
+- The speed-limit `50` painted on Enmore Road, the driveway apron and the patched asphalt of the legacy `kerbside`.
+- The legacy tree species: the garden's weeping fig is the library's fig, the strelitzias and philodendrons are library shrubs.
 - Sound.
+
+## Pictures
+
+Legacy drew every poster, picture and mural with canvas code; it shipped no image files, and none is copied. Here each is a procedural stand-in made by the venue `picture` operation from flat shapes: the cockatoo and flower murals on the garden wall, the cockatoo over Teddy's mantel, the shoes, the glass, the sunburst posters. The mural with words has bars in place of its lettering. The rugs are made by the `rug` operation.
 
 ## Sources
 

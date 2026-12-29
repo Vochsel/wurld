@@ -26,6 +26,8 @@ pub struct Lot {
     pub setback: f32,
     /// Whether the right-hand side (high s) faces a street too.
     pub corner: bool,
+    /// Which edge of the outline that second street front is: 1 unless the outline has more corners than four.
+    pub side: usize,
     pub name: String,
     /// How far the walls go down below the floor, for sloping ground.
     pub footing: f32,
@@ -658,7 +660,11 @@ pub fn build_lot(kit: &mut Kit, lot: &Lot, style: &str) {
             let bw = front / bays as f32;
             let x0 = lot.outline[0].x;
             // Which other edge is a street front too.
-            let side = if lot.corner { Some(1usize) } else { None };
+            let side = if lot.corner {
+                Some(lot.side.clamp(1, n - 1))
+            } else {
+                None
+            };
             let mut shopfronts: Vec<(Hole, bool, usize)> = Vec::new();
             for k in 0..bays {
                 let b0 = bw * k as f32;
@@ -713,6 +719,31 @@ pub fn build_lot(kit: &mut Kit, lot: &Lot, style: &str) {
                     ));
                 }
             }
+            // A shop on a corner trades to both streets: the side has its own row of fronts.
+            let mut side_fronts: Vec<(Hole, bool, usize)> = Vec::new();
+            let side_bays = side.map_or(0, |i| (edge(i).len / 5.4).round().max(1.0) as usize);
+            if let Some(i) = side.filter(|_| !is_pub) {
+                let run = edge(i);
+                let sw = run.len / side_bays as f32;
+                for k in 0..side_bays {
+                    let b0 = sw * k as f32;
+                    let door_left = lot.rand(150 + k as u32) < 0.5;
+                    let (g0, g1) = if door_left {
+                        (b0 + 1.45, b0 + sw - 0.3)
+                    } else {
+                        (b0 + 0.3, b0 + sw - 1.45)
+                    };
+                    let glazing = Hole::rect(g0, g1, 0.55, 2.75);
+                    let door = if door_left {
+                        Hole::rect(b0 + 0.35, b0 + 1.3, 0.08, 2.75)
+                    } else {
+                        Hole::rect(b0 + sw - 1.3, b0 + sw - 0.35, 0.08, 2.75)
+                    };
+                    holes[i].push(glazing);
+                    holes[i].push(door);
+                    side_fronts.push((glazing, lot.rand(160 + k as u32) < 0.55, 40 + k));
+                }
+            }
             if let Some(i) = side {
                 let run = edge(i);
                 if is_pub {
@@ -764,6 +795,24 @@ pub fn build_lot(kit: &mut Kit, lot: &Lot, style: &str) {
             walls(kit, &lot.outline, (base, top - 0.25), &holes, &wall, inner);
             parapet(kit, &lot.outline, top - 0.55, top + 0.45, &wall, trim);
             let fronts: Vec<usize> = std::iter::once(0).chain(side).collect();
+            // Shops stand at the back of the footpath. Where the map leaves a gap between the two, it is paved:
+            // a forecourt of concrete flags from the wall out towards the kerb.
+            let apron = (lot.setback - 2.4).min(6.0);
+            if apron > 0.4 {
+                for &i in &fronts {
+                    let run = edge(i);
+                    kit.piece(
+                        &run,
+                        run.len * 0.5,
+                        base,
+                        run.len + if i == 0 && side.is_some() { apron } else { 0.0 },
+                        0.02 - base,
+                        0.0,
+                        apron,
+                        "#8c8983|tile",
+                    );
+                }
+            }
             for &i in &fronts {
                 let run = edge(i);
                 // A cornice under the parapet and a string course over the awning.
@@ -812,50 +861,61 @@ pub fn build_lot(kit: &mut Kit, lot: &Lot, style: &str) {
                 }
             }
             // Shopfronts: plate glass over a tiled stall riser, a door set in beside it.
-            for (glazing, lit, k) in &shopfronts {
-                let riser = pick(
-                    &[
-                        "#2a3a34|walltile",
-                        "#3a2a2a|walltile",
-                        "#22303f|walltile",
-                        "#d8d4c8|walltile",
-                        "#14161a|walltile",
-                    ],
-                    lot.seed,
-                    80 + *k as u32,
-                );
-                kit.band(
-                    &run0,
-                    (glazing.a - 0.25, glazing.b + 0.25),
-                    (base, 0.55),
-                    0.03,
-                    &[],
-                    riser,
-                );
-                kit.fixed(
-                    &run0,
-                    glazing,
-                    (glazing.width() / 1.4).round().max(1.0) as usize,
-                    Some(2.25),
-                    0.1,
-                    dark,
-                    if *lit && kit.glow > 0.0 { "#ffe9c4|glow" } else { GLASS },
-                );
-                let door = holes[0]
-                    .iter()
-                    .find(|h| h.sill < 0.3 && (h.mid() - glazing.mid()).abs() < bw)
-                    .copied();
-                if let Some(door) = door {
-                    kit.doors(
-                        &run0,
-                        &door,
-                        1,
-                        0.35,
-                        Some(2.1),
-                        Some(0.9),
+            let rows = [
+                (0usize, &shopfronts, bw),
+                (
+                    side.unwrap_or(0),
+                    &side_fronts,
+                    side.map_or(bw, |i| edge(i).len / side_bays.max(1) as f32),
+                ),
+            ];
+            for (wall_i, row, bay) in rows {
+                let on = edge(wall_i);
+                for (glazing, lit, k) in row {
+                    let riser = pick(
+                        &[
+                            "#2a3a34|walltile",
+                            "#3a2a2a|walltile",
+                            "#22303f|walltile",
+                            "#d8d4c8|walltile",
+                            "#14161a|walltile",
+                        ],
+                        lot.seed,
+                        80 + *k as u32,
+                    );
+                    kit.band(
+                        &on,
+                        (glazing.a - 0.25, glazing.b + 0.25),
+                        (base, 0.55),
+                        0.03,
+                        &[],
+                        riser,
+                    );
+                    kit.fixed(
+                        &on,
+                        glazing,
+                        (glazing.width() / 1.4).round().max(1.0) as usize,
+                        Some(2.25),
+                        0.1,
                         dark,
                         if *lit && kit.glow > 0.0 { "#ffe9c4|glow" } else { GLASS },
                     );
+                    let door = holes[wall_i]
+                        .iter()
+                        .find(|h| h.sill < 0.3 && (h.mid() - glazing.mid()).abs() < bay)
+                        .copied();
+                    if let Some(door) = door {
+                        kit.doors(
+                            &on,
+                            &door,
+                            1,
+                            0.35,
+                            Some(2.1),
+                            Some(0.9),
+                            dark,
+                            if *lit && kit.glow > 0.0 { "#ffe9c4|glow" } else { GLASS },
+                        );
+                    }
                 }
             }
             // The awning over the footpath, hung on rods, with a name on its fascia.
@@ -874,7 +934,13 @@ pub fn build_lot(kit: &mut Kit, lot: &Lot, style: &str) {
                         pick(&colours, lot.seed, 100 + e as u32)
                     };
                     // One awning per shop, or one right round a pub.
-                    let pieces = if is_pub || e > 0 { 1 } else { bays };
+                    let pieces = if is_pub {
+                        1
+                    } else if e > 0 {
+                        side_bays.max(1)
+                    } else {
+                        bays
+                    };
                     for k in 0..pieces {
                         let (p0, p1) = (
                             a + (b - a) * k as f32 / pieces as f32,
@@ -1149,6 +1215,21 @@ pub fn register(registry: &mut Registry) {
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .unwrap_or((c.f32("setback"), 0.0))
             };
+            // The widest road a front looks onto. The nearest line on the map is often the footpath of a road, mapped
+            // on its own and a metre or two wide, with the road it belongs to just beyond.
+            let widest_near = |p: Vec2, within: f32| -> f32 {
+                roads
+                    .iter()
+                    .filter(|(line, half)| {
+                        line.windows(2).any(|w| {
+                            let s = w[1] - w[0];
+                            let t = ((p - w[0]).dot(s) / s.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                            p.distance(w[0] + s * t) - half < within
+                        })
+                    })
+                    .map(|(_, half)| *half)
+                    .fold(0.0, f32::max)
+            };
             let mut out = Geometry::new();
             let Some(footprints) = footprints else {
                 let (w, d) = (c.f32("width"), c.f32("depth"));
@@ -1158,6 +1239,7 @@ pub fn register(registry: &mut Registry) {
                     seed,
                     setback: c.f32("setback"),
                     corner: c.bool("corner"),
+                    side: 1,
                     name: c.str("name").to_owned(),
                     footing: c.f32("footing"),
                 };
@@ -1191,17 +1273,25 @@ pub fn register(registry: &mut Registry) {
                     let (near, _) = to_kerb(mid);
                     let (further, _) = to_kerb(mid + run.n * 1.0);
                     let faces = further < near;
-                    near + if faces { 0.0 } else { 40.0 } + if run.len < longest * 0.35 { 25.0 } else { 0.0 }
+                    // Of two edges on streets, the one on the wider street is the front.
+                    near + if faces { 0.0 } else { 40.0 } + if run.len < longest * 0.35 { 25.0 } else { 0.0 } - widest_near(mid, near.max(0.0) + 9.0) * 1.6
                 };
                 let front = (0..n).min_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(0);
                 let (local, origin, turn) = framed(&outline, front);
                 let mid = (outline[front] + outline[(front + 1) % n]) * 0.5;
                 let (setback, half) = to_kerb(mid);
-                // A corner: the next edge looks out at a road as well.
-                let next = (front + 1) % n;
-                let side_mid = (outline[next] + outline[(next + 1) % n]) * 0.5;
-                let side_run = Run::new(outline[next], outline[(next + 1) % n]);
-                let corner = !roads.is_empty() && to_kerb(side_mid).0 < 7.0 && to_kerb(side_mid + side_run.n).0 < to_kerb(side_mid).0;
+                let half = half.max(widest_near(mid, setback.max(0.0) + 9.0));
+                // A corner: another long edge looks out at a road as well.
+                let on_street = |i: usize| {
+                    let run = Run::new(outline[i], outline[(i + 1) % n]);
+                    let side_mid = (outline[i] + outline[(i + 1) % n]) * 0.5;
+                    run.len > 4.0 && to_kerb(side_mid).0 < 7.0 && to_kerb(side_mid + run.n).0 < to_kerb(side_mid).0
+                };
+                let side = (0..n)
+                    .filter(|&i| i != front && !roads.is_empty() && on_street(i))
+                    .max_by(|&a, &b| outline[a].distance(outline[(a + 1) % n]).total_cmp(&outline[b].distance(outline[(b + 1) % n])));
+                let corner = side.is_some();
+                let side = side.map_or(1, |i| (i + n - front) % n);
                 let id = ids.map_or(p as u32, |i| i[p] as u32);
                 let lot = Lot {
                     outline: local,
@@ -1209,6 +1299,7 @@ pub fn register(registry: &mut Registry) {
                     seed: seed.wrapping_mul(31).wrapping_add(id.wrapping_mul(2_654_435_761)),
                     setback: setback.max(0.0),
                     corner,
+                    side,
                     name: c.str("name").to_owned(),
                     footing: c.f32("footing"),
                 };
@@ -1283,6 +1374,7 @@ mod tests {
             seed: 1,
             setback,
             corner: false,
+            side: 1,
             name: String::new(),
             footing: 1.6,
         };
@@ -1292,5 +1384,49 @@ mod tests {
         assert_eq!(lot(18.0, 14.0, 12.0, 5.0).choose(false), "walkup");
         assert_eq!(lot(3.0, 4.0, 3.0, 5.0).choose(false), "shed");
         assert_eq!(lot(40.0, 30.0, 8.0, 12.0).choose(true), "warehouse");
+    }
+
+    #[test]
+    fn a_shop_on_a_corner_has_fronts_and_a_forecourt_on_both_streets() {
+        let lot = |corner: bool, setback: f32| Lot {
+            outline: vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(16.0, 0.0),
+                Vec2::new(16.0, 6.0),
+                Vec2::new(8.0, 12.0),
+                Vec2::new(0.0, 12.0),
+            ],
+            height: 7.0,
+            seed: 5,
+            setback,
+            corner,
+            // The slanted edge is the one on the side street.
+            side: 2,
+            name: String::new(),
+            footing: 1.0,
+        };
+        let build = |lot: &Lot| {
+            let mut kit = Kit::new("t", 0.0);
+            build_lot(&mut kit, lot, "shop");
+            assert!(kit.error.is_none(), "{:?}", kit.error);
+            let geo = kit.mesh.into_geometry();
+            geo.validate().unwrap();
+            geo
+        };
+        let (plain, corner) = (build(&lot(false, 1.0)), build(&lot(true, 1.0)));
+        assert!(
+            corner.num_prims() > plain.num_prims() + 60,
+            "{} against {}",
+            corner.num_prims(),
+            plain.num_prims()
+        );
+        // With open ground in front, flags are laid from the wall out towards the kerb.
+        let paved = build(&lot(false, 5.5));
+        assert!(
+            paved.bounds().max.z > plain.bounds().max.z + 2.0,
+            "{:?} against {:?}",
+            paved.bounds(),
+            plain.bounds()
+        );
     }
 }
