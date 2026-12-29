@@ -7,7 +7,7 @@
 use crate::{Flag, NodeRef, Num, Script, Text, Vec3Arg, Wires, typed_node};
 
 typed_node!(
-    /// A stone arch bridge along X, centred on the origin and standing on y = 0: arches with voussoirs, piers, spandrel walls, a road and parapets. The road is at `springing + rise + deck`.
+    /// A stone arch bridge along X, centred on the origin and standing on y = 0, with voussoirs, piers, spandrel walls, a road and parapets. The road meets `springing + rise + deck` at the crown. A single span up to 3.5 m wide with parapets over 0 and up to 0.4 m high slopes down to both banks.
     ArchBridge
 );
 impl ArchBridge {
@@ -2906,7 +2906,7 @@ impl HfDrape {
     pub fn offset(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("offset", value.into().0))
     }
-    /// Half the width of the ribbon along open curves, in metres. A curve's `width` attribute overrides it. Unit: metres. Default 1. Range 0.01 to 100.
+    /// Half the width of the ribbon along open curves, in metres. A curve's `width` attribute gives the full width instead. Unit: metres. Default 1. Range 0.01 to 100.
     pub fn half_width(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("half_width", value.into().0))
     }
@@ -7290,7 +7290,7 @@ impl Wrangle {
 }
 
 impl Script {
-    /// A stone arch bridge along X, centred on the origin and standing on y = 0: arches with voussoirs, piers, spandrel walls, a road and parapets. The road is at `springing + rise + deck`.
+    /// A stone arch bridge along X, centred on the origin and standing on y = 0, with voussoirs, piers, spandrel walls, a road and parapets. The road meets `springing + rise + deck` at the crown. A single span up to 3.5 m wide with parapets over 0 and up to 0.4 m high slopes down to both banks.
     pub fn arch_bridge(&self) -> ArchBridge {
         ArchBridge(self.node("arch_bridge"))
     }

@@ -180,7 +180,7 @@ export interface ArchBridgeParams {
   /** Prefix of the material names this node makes, such as the asset's name. Default "bridge". */
   materials?: Str
 }
-/** A stone arch bridge along X, centred on the origin and standing on y = 0: arches with voussoirs, piers, spandrel walls, a road and parapets. The road is at `springing + rise + deck`. Makes: geometry. Category: build. */
+/** A stone arch bridge along X, centred on the origin and standing on y = 0, with voussoirs, piers, spandrel walls, a road and parapets. The road meets `springing + rise + deck` at the crown. A single span up to 3.5 m wide with parapets over 0 and up to 0.4 m high slopes down to both banks. Makes: geometry. Category: build. */
 export function archBridge(params?: ArchBridgeParams): Node
 
 /** Parameters and inputs of `array`. */
@@ -1874,7 +1874,7 @@ export interface HfDrapeParams {
   spacing?: Num
   /** Height above the ground in metres, so the mesh does not fight the ground under it. Unit: metres. Default 0.03. Range -5 to 5. */
   offset?: Num
-  /** Half the width of the ribbon along open curves, in metres. A curve's `width` attribute overrides it. Unit: metres. Default 1. Range 0.01 to 100. */
+  /** Half the width of the ribbon along open curves, in metres. A curve's `width` attribute gives the full width instead. Unit: metres. Default 1. Range 0.01 to 100. */
   half_width?: Num
   /** Widens ribbons by this many metres on each side; negative narrows. Unit: metres. Default 0. Range -20 to 20. */
   grow?: Num

@@ -9,7 +9,7 @@
     "licence": "ODbL-1.0 (map features), CC-BY-4.0 (elevation and canopy)",
     "author": "WURLD",
     "source": "Ported from legacy/worlds/teven. The survey (survey/geo.json, survey/geo.bin) is the legacy one unchanged: measured ground, canopy heights, tree tops and OpenStreetMap features around 28.80635 S, 153.4839 E.",
-    "description": "A nine-hole golf course on Maguires Creek, built from a survey rather than invented. Ported: the measured ground (1 m cells on the course, the survey out to 4.8 km) with forest to the horizon; greens, tees, bunkers, roads and cart paths laid as their own crisp-edged surfaces over the ground, with raked sand and a turf lip round each bunker; fairways mown in stripes, a first cut and mottled rough; the pond, Maguires Creek and the two burns with water, stones, mud and reeds; flags on the nine pins and tee markers; every surveyed tree within 780 m at its measured height; the hand-placed specimen trees, including the flowering poinciana by the crossing; the two stone arch bridges; the glass clubhouse on its stone plinth with verandah, bar, tables and steps; the car park, parked cars and the arrival road; post-and-rail fences along Eltham Road; the power cable; golfers on the first tee, the ninth green and the verandah, walkers and golf carts; the views overview (`main`), creek, grass, entrance, aerial, putting, bridge, poinciana, clubhouse, terrace and tee, a view behind each tee (`hole-1` to `hole-9`), and the nine measured drone flights as routes of the same names. Simplified: greens are one raised pad each with a gentle roll (the legacy three tiers on the ninth and the high seventh are not modelled); the clubhouse is one pavilion without the legacy rooms behind the bar; tee positions for the markers are partly estimated; people stand, swing and walk in place rather than travel; the fences run past the drive without a gate; flights clear the ground but not the tree crowns; the white-tee flights are left out. Not ported: the cottages; power poles; planted beds and garden islands; signs; birds; the film, the scorecard and the walks; grass blades on the fairways; the pro shop, bar interior, pitch and walking-the-fourth views."
+    "description": "Nine holes beside Maguires Creek in northern New South Wales. Surveyed ground and canopy extend 4.8 km around the course. Follow a measured drone route from each tee, visit the stone crossings and planted banks, or explore the clubhouse from the glazed pro shop through the bar to the open terrace. The green contours, tee markers, planting and public interiors are approximate. The golfers animate in place. Flight paths clear the ground and can pass through tree crowns."
   },
   "params": [
     {"name": "hour", "type": "float", "default": 7.3, "min": 0, "max": 24, "doc": "Local hour of day on 28 December. Sets where the sun stands."},
@@ -29,7 +29,7 @@
     "apron_lay": {"type": "hf_drape", "inputs": {"shapes": "aprons", "terrain": "ground"}, "params": {"spacing": 0.6, "offset": 0.05, "half_width": 1.2}},
     "aprons": {
       "type": "curve",
-      "params": {"points": "-11.04 142.08, -12.58 145.96; -8.70 136.12, -7.38 132.78; 65.80 144.61, 62.85 147.56; 70.32 140.09, 73.27 137.14", "width": 1.2},
+      "params": {"points": "-11.04 142.08, -12.58 145.96; -8.70 136.12, -7.38 132.78; 65.80 144.61, 62.85 147.56; 70.32 140.09, 73.27 137.14"},
       "note": "The paved run-up at each end of the two bridges."
     },
     "assembled": {
@@ -44,6 +44,70 @@
     "ball_feet": {"type": "hf_project", "inputs": {"points": "ball_at", "terrain": "ground"}, "params": {"offset": 0.07}},
     "ball_paint": {"type": "surface", "inputs": {"in": "ball"}, "params": {"name": "teven/ball", "base_color": [0.9, 0.9, 0.88], "roughness": 0.35}},
     "balls": {"type": "copy_to_points", "inputs": {"geometry": "ball_paint", "points": "ball_feet"}},
+    "bank_runs": {
+      "type": "curve",
+      "params": {"points": "-18.16 135.67, -11.8 138.3; -7.9 139.89, -1.45 141.88; 59.87 134.92, 65.43 139.59, 66.77 140.92; 69.54 143.66, 70.34 144.46, 73.78 149.71, 74.36 155.82"},
+      "note": "Planted stretches on the surveyed burn (1137321457), with gaps for the two bridge decks. The sandstone edges, red soil and clumps of strap leaves follow the club's course footage."
+    },
+    "bank_left": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": -3.16}},
+    "bank_right": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": 3.16}},
+    "bank_rows": {"type": "merge", "inputs": {"in": ["bank_left", "bank_right"]}},
+    "bank_lay": {
+      "type": "hf_drape",
+      "inputs": {"shapes": "bank_rows", "terrain": "ground"},
+      "params": {"half_width": 0.95, "spacing": 0.2, "offset": 0.024, "crown": 0.085, "crown_width": 0.52}
+    },
+    "bank_mulch": {
+      "type": "wrangle",
+      "inputs": {"in": "bank_lay"},
+      "params": {
+        "code": "n = fbm(@P * 1.63, 3); end = min(@inside, @uv.y); @P.y += 0.045 * n - 0.1 * smoothstep(0.27, 0, end); @Cd = lerp(vec3(0.34, 0.41, 0.39), vec3(1.4, 1.28, 1.05), smoothstep(-0.36, 0.32, n));"
+      }
+    },
+    "bank_earth": {
+      "type": "surface",
+      "inputs": {"in": "bank_mulch"},
+      "params": {"name": "teven/bank-soil", "base_color": [0.15, 0.067, 0.035], "roughness": 0.96, "pattern": "noise", "pattern_scale": 0.042, "pattern_color": [0.043, 0.023, 0.014], "pattern_bump": 0.007}
+    },
+    "bank_lip_left": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": -2.24}},
+    "bank_lip_right": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": 2.24}},
+    "bank_lips": {"type": "merge", "inputs": {"in": ["bank_lip_left", "bank_lip_right"]}},
+    "bank_lip_spots": {"type": "curve_resample", "inputs": {"curve": "bank_lips"}, "params": {"spacing": 1.03}},
+    "bank_lip_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "bank_lip_spots"},
+      "params": {
+        "code": "k = @elemnum + 173; i@id = k; i@variant = floor(rand(k, 1) * 8); @P += vec3(0.32 * rand(k, 2) - 0.16, 0, 0.34 * rand(k, 3) - 0.17); @pscale = 0.90 + 0.56 * rand(k, 4); v@scale = vec3(1.14, 0.64 + 0.28 * rand(k, 5), 0.78 + 0.17 * rand(k, 6)); @Cd = lerp(vec3(0.71, 0.41, 0.23), vec3(1.56, 1.24, 0.83), rand(k, 7));"
+      }
+    },
+    "bank_lip_feet": {"type": "hf_project", "inputs": {"points": "bank_lip_sizes", "terrain": "ground"}, "params": {"offset": 0.016, "sample": "linear"}},
+    "bank_boulders": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "bank_lip_feet"}, "params": {"random_yaw": true}},
+    "gravel_chip": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER + 21", "flat": "=0.4 + 0.17 * $ITER", "wear": 0.14, "bedding": 0.73, "detail": 3}},
+    "gravel_kinds": {"type": "foreach", "inputs": {"body": "gravel_chip"}, "params": {"count": 3, "mode": "pack"}},
+    "gravel_spots": {"type": "scatter", "inputs": {"surface": "bank_mulch"}, "params": {"count": 1040, "seed": 290}},
+    "gravel_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "gravel_spots"},
+      "params": {
+        "code": "r = rand(@id, 3); @pscale = 0.025 + 0.065 * r + 0.14 * r * r * r * r * r * r; @Cd = lerp(vec3(0.21, 0.13, 0.08), vec3(1.23, 0.87, 0.63), rand(@id, 4));"
+      }
+    },
+    "bank_gravel": {"type": "copy_to_points", "inputs": {"geometry": "gravel_kinds", "points": "gravel_sizes"}, "params": {"random_yaw": true, "align_to_normal": true}},
+    "sedge": {
+      "type": "grass_tuft",
+      "params": {"height": 0.84, "blades": 159, "width": 0.01, "spread": 0.13, "droop": "=0.45 + 0.12 * $ITER", "color": [0.031, 0.094, 0.016], "color2": [0.216, 0.329, 0.062], "seed": "=$ITER + 81", "lod": 0, "materials": "teven/sedge"}
+    },
+    "sedge_kinds": {"type": "foreach", "inputs": {"body": "sedge"}, "params": {"count": 3, "mode": "pack"}},
+    "sedge_spots": {"type": "curve_resample", "inputs": {"curve": "bank_rows"}, "params": {"spacing": 0.64}},
+    "sedge_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "sedge_spots"},
+      "params": {
+        "code": "k = @elemnum + 779; i@id = k; i@variant = floor(rand(k) * 3); @P += vec3(0.64 * rand(k, 1) - 0.32, 0, 0.64 * rand(k, 2) - 0.32); clump = smoothstep(-0.41, 0.16, fbm(@P * 0.42, 2)); @pscale = 0.35 + 0.43 * rand(k, 3) + 0.68 * clump; @Cd = lerp(vec3(0.54, 0.71, 0.5), vec3(1.28, 1.12, 0.89), rand(k, 4));"
+      }
+    },
+    "sedge_feet": {"type": "hf_project", "inputs": {"points": "sedge_sizes", "terrain": "ground"}, "params": {"offset": 0.04, "sample": "linear"}},
+    "bank_sedges": {"type": "copy_to_points", "inputs": {"geometry": "sedge_kinds", "points": "sedge_feet"}, "params": {"random_yaw": true}},
     "bridge": {
       "type": "arch_bridge",
       "params": {
@@ -53,38 +117,19 @@
         "abutment": 1.7,
         "springing": 0.25,
         "deck": 0.28,
-        "parapet": 0.24,
-        "color": [0.21, 0.19, 0.165],
-        "road_color": [0.3, 0.29, 0.28],
+        "parapet": 0.2,
+        "color": [0.28, 0.258, 0.235],
+        "road_color": [0.15, 0.145, 0.135],
         "seed": 3,
         "materials": "teven/bridge"
       }
     },
     "bridge_at": {"type": "points", "params": {"points": "-9.87 139.1 111.54, 68.06 142.35 135", "columns": "x z yaw"}},
     "bridge_feet": {"type": "hf_project", "inputs": {"points": "bridge_at", "terrain": "ground"}, "params": {"offset": -0.15}},
-    "bridge_stone": {
-      "type": "surface",
-      "inputs": {"in": "bridge"},
-      "params": {
-        "name": "teven/bridge-stone",
-        "base_color": [0.2, 0.165, 0.12],
-        "roughness": 0.95,
-        "pattern": "tiles",
-        "pattern_plane": "xy",
-        "pattern_scale": 0.17,
-        "pattern_aspect": 1.9,
-        "pattern_gap": 0.022,
-        "pattern_bond": 0.37,
-        "pattern_variation": 0.75,
-        "pattern_color": [0.06, 0.055, 0.045],
-        "pattern_bump": 0.012
-      },
-      "note": "Weathered sandstone rubble in rough courses, dark in the joints: the whole bridge is one stone, road and all."
-    },
     "bridges": {
       "type": "copy_to_points",
-      "inputs": {"geometry": "bridge_stone", "points": "bridge_feet"},
-      "note": "The stone arches on the second and third holes, where legacy/worlds/teven/crossing.js found them: snapped to the burn and square to its banks."
+      "inputs": {"geometry": "bridge", "points": "bridge_feet"},
+      "note": "The arches on the second and third holes stand square to the burn at the sites in legacy/worlds/teven/crossing.js. Low kerbs, pale fieldstone and a curved deck follow the club's course footage."
     },
     "buildings": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "building", "shape": "outlines"}},
     "bunker_bowls": {
@@ -157,29 +202,34 @@
     "cart_feet": {"type": "hf_project", "inputs": {"points": "cart_at", "terrain": "ground"}},
     "cartpath": {
       "type": "surface",
-      "inputs": {"in": "cartpath_lay"},
+      "inputs": {"in": "cartpath_wear"},
       "params": {
         "name": "teven/path",
         "roughness": 0.95,
-        "base_color": [0.46, 0.42, 0.36],
+        "base_color": [0.17, 0.15, 0.132],
         "pattern": "noise",
         "pattern_space": "world",
         "pattern_scale": 0.06,
-        "pattern_color": [0.36, 0.33, 0.29],
+        "pattern_color": [0.094, 0.083, 0.067],
         "pattern_bump": 0.004
       }
     },
-    "cartpath_lay": {"type": "hf_drape", "inputs": {"shapes": "paths", "terrain": "ground"}, "params": {"spacing": 1.0, "offset": 0.035, "half_width": 1.15}},
+    "cartpath_lay": {"type": "hf_drape", "inputs": {"shapes": "paths", "terrain": "ground"}, "params": {"spacing": 0.56, "offset": 0.035, "half_width": 1.15, "crown": 0.012}},
+    "cartpath_wear": {
+      "type": "wrangle",
+      "inputs": {"in": "cartpath_lay"},
+      "params": {"code": "grit = fbm(@P * 0.52, 3); edge = 1 - smoothstep(0, 0.36, @inside); @Cd = lerp(vec3(0.85, 0.87, 0.89), vec3(1.32, 1.18, 0.96), edge) * (1 + 0.24 * grit);"}
+    },
     "cartpath_matref": {
       "type": "material",
       "params": {
         "name": "teven/path",
         "roughness": 0.95,
-        "base_color": [0.46, 0.42, 0.36],
+        "base_color": [0.17, 0.15, 0.132],
         "pattern": "noise",
         "pattern_space": "world",
         "pattern_scale": 0.06,
-        "pattern_color": [0.36, 0.33, 0.29],
+        "pattern_color": [0.094, 0.083, 0.067],
         "pattern_bump": 0.004
       }
     },
@@ -196,15 +246,16 @@
       "note": "Where legacy/worlds/teven/terrace.js put the house: its long side 72 degrees off east, the glass front looking down the ninth."
     },
     "clubhouse_at": {"type": "points", "params": {"points": "-78.0 22.9 58.4 108", "columns": "x y z yaw"}},
-    "clubhouse_model": {"type": "asset:building/clubhouse"},
+    "clubhouse_model": {"type": "asset:building/clubhouse", "params": {"seed": 8}},
     "country": {"type": "material_assign", "inputs": {"in": "wide_paint", "material": "turf"}},
     "course": {"type": "material_assign", "inputs": {"in": "ground_paint", "material": "turf"}},
     "cover_masks": {
       "type": "wrangle",
       "inputs": {"in": "cover_patch"},
       "params": {
-        "code": "wet = max(@mud, @pond); hard = max(max(@road, @path), max(@bunker, max(@green, @tee))); @m_turf = max(@fairway, @semi) * (1 - wet) * (1 - hard); @m_rough = (1 - max(@fairway, @semi)) * (1 - wet) * (1 - hard); tb = smoothstep(8, 6, length(vec3(@P.x + 88.2, 0, @P.z - 78.66))); @m_turf = max(@m_turf, tb); @m_rough = @m_rough * (1 - tb);"
-      }
+        "code": "edge = max(max(max(max(max(max(24 - length(vec3(@P.x - (-90), 0, @P.z - (78))), 27 - length(vec3(@P.x - (-58), 0, @P.z - (52)))), 22 - length(vec3(@P.x - (70), 0, @P.z - (146)))), 22 - length(vec3(@P.x - (46), 0, @P.z - (157)))), 20 - length(vec3(@P.x - (42), 0, @P.z - (18)))), 14 - length(vec3(@P.x - (-37), 0, @P.z - (55)))), 10 - length(vec3(@P.x - (-29), 0, @P.z - (-123)))); soft = smoothstep(1, 7, edge + 1.8 * noise(@P * 0.4)); dx = @P.x + 78; dz = @P.z - 58.4; across = abs(0.309017 * dx + 0.951057 * dz); front = 0.951057 * dx - 0.309017 * dz; house = smoothstep(0, 0.75, max(across - 16, abs(front - 0.55) - 7.4)); wet = max(@mud, @pond); hard = max(max(@road, @path), max(@bunker, max(@green, @tee))); allow = soft * house * (1 - smoothstep(0.05, 0.67, wet)) * (1 - smoothstep(0.01, 0.33, hard)); mown = max(max(@fairway, @semi), smoothstep(8, 6, length(vec3(@P.x + 88.2, 0, @P.z - 78.66)))); @m_turf = mown * allow; @m_rough = (1 - mown) * allow;"
+      },
+      "note": "Feather the blade density into the painted grass over the outer six metres. Leave the clubhouse, paving, sand, water and deck clear."
     },
     "cover_patch": {
       "type": "blast",
@@ -218,17 +269,17 @@
     "cover_rough": {
       "type": "ground_cover",
       "inputs": {"surface": "cover_masks"},
-      "params": {"kind": "rough", "mask": "m_rough", "lod": 1, "limit": 200000, "materials": "teven/rough", "seed": 4, "patchiness": 0.25}
+      "params": {"kind": "rough", "mask": "m_rough", "lod": 1, "limit": 200000, "materials": "teven/rough", "seed": 4, "height": 0.14, "density": 1.25, "patchiness": 0.33, "patch_size": 2.3, "tint": [1.45, 1.32, 0.92]}
     },
     "cover_tee": {
       "type": "ground_cover",
       "inputs": {"surface": "teeing_lay"},
-      "params": {"kind": "turf", "lod": 1, "limit": 200000, "height": 0.02, "materials": "teven/tee-turf", "seed": 5}
+      "params": {"kind": "turf", "lod": 1, "limit": 200000, "height": 0.016, "tint": [1.72, 1.5, 1.05], "materials": "teven/tee-turf", "seed": 5}
     },
     "cover_turf": {
       "type": "ground_cover",
       "inputs": {"surface": "cover_masks"},
-      "params": {"kind": "turf", "mask": "m_turf", "lod": 1, "limit": 520000, "materials": "teven/turf", "seed": 3, "patch_size": 4}
+      "params": {"kind": "turf", "mask": "m_turf", "lod": 1, "limit": 520000, "materials": "teven/turf", "seed": 3, "patch_size": 2.7, "height": 0.032, "patchiness": 0.1, "tint": [1.68, 1.48, 0.95]}
     },
     "creek": {
       "type": "survey_features",
@@ -252,13 +303,28 @@
         "speed": 0.35,
         "name": "maguires-creek",
         "color": [0.03, 0.045, 0.04],
-        "clarity": 0.7,
-        "wave_height": 0.012,
+        "clarity": 0.54,
+        "wave_height": 0.0028,
         "wave_length": 0.5
       }
     },
     "driver": {"type": "asset:golf/golfer", "params": {"time": "=2.0 + $T"}},
-    "eltham": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "id=1582727236", "shape": "lines", "clip": 330}},
+    "eltham_n": {
+      "type": "switch",
+      "inputs": {"in": ["eltham_across", "eltham_south"]},
+      "params": {"index": "=$ITER"},
+      "note": "Survey 173020023 continues into 1137318219 through the course. Leave 6.4 m clear on both sides at the cart crossing between the eighth green and ninth tee."
+    },
+    "eltham_s": {
+      "type": "switch",
+      "inputs": {"in": ["eltham_to_drive", "eltham_from_drive", "eltham_south"]},
+      "params": {"index": "=$ITER"},
+      "note": "On the clubhouse side only, leave the entrance open for 5.4 m either side of the junction at 46.29, 7.45."
+    },
+    "eltham_across": {"type": "curve", "params": {"points": "-152.15 -199.25, -49.2 -119.78, 46.29 7.45, 109.875 92.18"}},
+    "eltham_to_drive": {"type": "curve", "params": {"points": "-152.15 -199.25, -49.2 -119.78, 43.049 3.131"}},
+    "eltham_from_drive": {"type": "curve", "params": {"points": "49.531 11.769, 109.875 92.18"}},
+    "eltham_south": {"type": "curve", "params": {"points": "113.717 97.299, 159.45 158.24, 276.39 321.03"}},
     "fairways": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "golf=fairway", "shape": "outlines"}},
     "fairways_smooth": {"type": "curve_chaikin", "inputs": {"curve": "fairways"}, "params": {"iterations": 2}},
     "far": {
@@ -297,18 +363,20 @@
     "fence_even_s": {"type": "curve_resample", "inputs": {"curve": "fence_line_s"}, "params": {"spacing": 2.4}},
     "fence_ground_n": {"type": "hf_project", "inputs": {"points": "fence_even_n", "terrain": "ground"}},
     "fence_ground_s": {"type": "hf_project", "inputs": {"points": "fence_even_s", "terrain": "ground"}},
-    "fence_line_n": {"type": "curve_offset", "inputs": {"curve": "eltham"}, "params": {"distance": -6.2}},
-    "fence_line_s": {"type": "curve_offset", "inputs": {"curve": "eltham"}, "params": {"distance": 6.2}},
-    "fence_n": {
+    "fence_line_n": {"type": "curve_offset", "inputs": {"curve": "eltham_n"}, "params": {"distance": -6.2}},
+    "fence_line_s": {"type": "curve_offset", "inputs": {"curve": "eltham_s"}, "params": {"distance": 6.2}},
+    "fence_n": {"type": "foreach", "inputs": {"body": "fence_run_n"}, "params": {"count": 2}},
+    "fence_s": {"type": "foreach", "inputs": {"body": "fence_run_s"}, "params": {"count": 3}},
+    "fence_run_n": {
       "type": "fence",
       "inputs": {"curve": "fence_ground_n"},
-      "params": {"style": "post_rail", "height": 1.15, "spacing": 2.4, "rails": 3, "color": [0.2, 0.16, 0.12], "seed": 3, "materials": "teven/fence"},
+      "params": {"style": "post_rail", "height": 1.15, "spacing": 2.4, "rails": 3, "color": [0.095, 0.065, 0.045], "seed": "=3 + $ITER", "materials": "teven/fence"},
       "note": "Eltham Road is fenced on both sides through the course (legacy dress.js), 6.2 m from its centre line."
     },
-    "fence_s": {
+    "fence_run_s": {
       "type": "fence",
       "inputs": {"curve": "fence_ground_s"},
-      "params": {"style": "post_rail", "height": 1.15, "spacing": 2.4, "rails": 3, "color": [0.2, 0.16, 0.12], "seed": 4, "materials": "teven/fence"}
+      "params": {"style": "post_rail", "height": 1.15, "spacing": 2.4, "rails": 3, "color": [0.095, 0.065, 0.045], "seed": "=5 + $ITER", "materials": "teven/fence"}
     },
     "fig": {"type": "asset:plant/fig", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")", "age": 22}},
     "figs": {"type": "foreach", "inputs": {"body": "fig"}, "params": {"count": 3, "mode": "pack"}},
@@ -465,7 +533,7 @@
       "type": "wrangle",
       "inputs": {"in": "ground_mesh"},
       "params": {
-        "code": "n = fbm(@P * 0.06, 3) * 0.5 + 0.5; n2 = fbm(@P * 0.4 + vec3(17, 0, 5), 2) * 0.5 + 0.5; n3 = fbm(@P * 1.7 + vec3(3, 0, 41), 2) * 0.5 + 0.5; rough = lerp(vec3(0.085, 0.15, 0.035), vec3(0.2, 0.25, 0.07), n) * (0.7 + 0.35 * n2 + 0.3 * n3); semi = lerp(vec3(0.12, 0.215, 0.05), vec3(0.17, 0.27, 0.065), n) * (0.86 + 0.28 * n3); stripe = 0.88 + 0.24 * smoothstep(-0.2, 0.2, sin((@P.x * 0.6 + @P.z * 0.8) * 1.0472)); c = lerp(rough, semi, @semi); c = lerp(c, vec3(0.17, 0.31, 0.07) * stripe * (0.95 + 0.1 * n), @fairway); c = lerp(c, vec3(0.19, 0.34, 0.08), @collar); c = lerp(c, vec3(0.2, 0.36, 0.09), @tee); c = lerp(c, vec3(0.22, 0.4, 0.11), @green); c = lerp(c, vec3(0.55, 0.47, 0.32), @bunker); c = lerp(c, vec3(0.2, 0.2, 0.13), 0.45 * @road); c = lerp(c, vec3(0.3, 0.3, 0.2), 0.4 * @path); c = lerp(c, lerp(vec3(0.08, 0.06, 0.04), vec3(0.14, 0.11, 0.065), n2), max(@mud, @pond)); @Cd = c;"
+        "code": "n = fbm(@P * 0.052, 3); n2 = fbm(@P * 0.32 + vec3(17, 0, 5), 2); n3 = fbm(@P * 1.25 + vec3(3, 0, 41), 2); dry = smoothstep(-0.28, 0.44, n + 0.35 * n2); rough = lerp(vec3(0.056, 0.126, 0.024), vec3(0.19, 0.225, 0.053), dry) * (1 + 0.34 * n2 + 0.31 * n3); semi = lerp(vec3(0.092, 0.192, 0.029), vec3(0.17, 0.255, 0.05), dry) * (1 + 0.24 * n3); stripe = 0.92 + 0.16 * smoothstep(-0.4, 0.4, sin((@P.x * 0.6 + @P.z * 0.8) * 1.0472 + n * 0.18)); c = lerp(rough, semi, @semi); c = lerp(c, lerp(vec3(0.103, 0.239, 0.038), vec3(0.178, 0.305, 0.053), dry) * stripe * (1 + 0.22 * n2 + 0.14 * n3), @fairway); c = lerp(c, vec3(0.095, 0.205, 0.026), @collar); c = lerp(c, vec3(0.155, 0.315, 0.047), @tee); c = lerp(c, vec3(0.158, 0.3, 0.067), @green); c = lerp(c, vec3(0.51, 0.417, 0.265), @bunker); c = lerp(c, vec3(0.089, 0.077, 0.066), 0.85 * @road); c = lerp(c, vec3(0.146, 0.133, 0.107), 0.84 * @path); c = lerp(c, lerp(vec3(0.033, 0.022, 0.013), vec3(0.119, 0.071, 0.04), 0.5 + 0.8 * n2), max(@mud, @pond)); @Cd = c;"
       },
       "note": "Colours by layer: mottled rough, the first cut, fairways mown in 6 m stripes, mud at the water, a dusty verge beside roads. Greens, tees, sand, roads and paths are laid over this as their own meshes."
     },
@@ -509,11 +577,18 @@
     "horizon": {"type": "material_assign", "inputs": {"in": "far_paint", "material": "turf"}},
     "house_cut": {
       "type": "hf_flatten",
+      "inputs": {"in": "house_rear_cut", "shapes": "house_landing"},
+      "params": {"level": "value", "value": 21.46, "falloff": 2.25},
+      "note": "Apron at the feet of both flights of eight 180 mm risers, 1.44 m below the tiled verandah."
+    },
+    "house_landing": {"type": "curve", "params": {"points": "-74.466 74.059, -65.937 47.809, -61.229 49.339, -69.758 75.588", "closed": true}},
+    "house_rear_cut": {
+      "type": "hf_flatten",
       "inputs": {"in": "land", "shapes": "house_pad"},
       "params": {"level": "value", "value": 22.779999999999998, "falloff": 2.2},
       "note": "The clubhouse is cut into the slope: its floor is level with the ground behind the plinth and 2.5 m below the first tee."
     },
-    "house_pad": {"type": "curve", "params": {"points": "-88.35 68.92, -80.2 43.81, -71.55 46.62, -79.7 71.73", "closed": true}},
+    "house_pad": {"type": "curve", "params": {"points": "-88.356 68.914, -80.198 43.807, -67.568 47.91, -75.726 73.018", "closed": true}},
     "land": {
       "type": "survey_terrain",
       "params": {"path": "places/teven/survey", "span": 800, "cell": 1, "blend": 90},
@@ -575,7 +650,14 @@
       "inputs": {"in": "road_bed", "curves": "paths"},
       "params": {"half_width": 1.15, "falloff": 1.5, "elevation": "terrain", "smooth": 4, "spacing": 2}
     },
-    "paths": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "golf=cartpath", "shape": "lines", "clip": 392}},
+    "paths": {"type": "wrangle", "inputs": {"in": "paths_bends"}, "params": {"class": "prim", "code": "f@width = 2.3;"}},
+    "paths_bends": {"type": "curve_chaikin", "inputs": {"curve": "paths_samples"}, "params": {"iterations": 2}},
+    "paths_samples": {"type": "curve_resample", "inputs": {"curve": "paths_survey"}, "params": {"spacing": 3}},
+    "paths_survey": {
+      "type": "survey_features",
+      "params": {"path": "places/teven/survey", "where": "golf=cartpath, !id=469866627|1137374302", "shape": "lines", "clip": 392},
+      "note": "The entrance and parking loop take cars and are paved with the roads."
+    },
     "people": {
       "type": "copy_to_points",
       "inputs": {"geometry": ["driver", "putter", "stand_a", "stand_b", "stand_c", "walk_a", "walk_b"], "points": "people_floor"},
@@ -584,7 +666,7 @@
     "people_at": {
       "type": "points",
       "params": {
-        "points": "-88.2 78.66 136 0, -90.78 75.85 200 2, -90.82 74.57 215 3, -41.0 53.6 350 1, -43.6 51.4 60 4, -12.0 101.5 62 5, -10.9 100.3 62 6, 170.2 100.6 285 2, -77.39 67.22 150 3, -77.78 66.15 330 4",
+        "points": "-88.2 78.66 136 0, -90.78 75.85 200 2, -90.82 74.57 215 3, -41.0 53.6 350 1, -43.6 51.4 60 4, -12.0 101.5 62 5, -10.9 100.3 62 6, 170.2 100.6 285 2, -73.42 68.09 52 3, -72.574 67.428 232 4",
         "columns": "x z yaw variant"
       }
     },
@@ -629,11 +711,11 @@
       "params": {
         "name": "teven/green",
         "roughness": 0.95,
-        "base_color": [0.2, 0.37, 0.1],
+        "base_color": [0.146, 0.263, 0.051],
         "pattern": "stripes",
         "pattern_space": "world",
         "pattern_scale": 2.4,
-        "pattern_color": [0.215, 0.395, 0.108],
+        "pattern_color": [0.173, 0.306, 0.063],
         "pattern_direction": [0.8, 0, -0.6]
       }
     },
@@ -641,7 +723,7 @@
     "rain": {"type": "asset:plant/rainforest-tree", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
     "rains": {"type": "foreach", "inputs": {"body": "rain"}, "params": {"count": 3, "mode": "pack"}},
     "reach": {"type": "curve", "params": {"points": "-392 -392, 392 -392, 392 392, -392 392", "closed": true}},
-    "reed": {"type": "asset:plant/reed", "params": {"seed": "=$ITER", "lod": 1}},
+    "reed": {"type": "asset:plant/reed", "params": {"seed": "=$ITER", "height": 1.13, "lod": 1}},
     "reed_kinds": {"type": "foreach", "inputs": {"body": "reed"}, "params": {"count": 3, "mode": "pack"}},
     "reed_sizes": {
       "type": "wrangle",
@@ -681,7 +763,19 @@
       "inputs": {"in": "car_park_level", "curves": "roads"},
       "params": {"half_width": 3.05, "falloff": 3, "elevation": "terrain", "smooth": 6, "spacing": 4}
     },
-    "roads": {
+    "roads": {"type": "merge", "inputs": {"in": ["roads_through", "roads_drive"]}},
+    "roads_drive": {"type": "wrangle", "inputs": {"in": "roads_drive_bends"}, "params": {"class": "prim", "code": "f@width = 4.78;"}},
+    "roads_drive_bends": {"type": "curve_chaikin", "inputs": {"curve": "roads_drive_samples"}, "params": {"iterations": 2}},
+    "roads_drive_samples": {"type": "curve_resample", "inputs": {"curve": "roads_drive_survey"}, "params": {"spacing": 4}},
+    "roads_drive_survey": {
+      "type": "survey_features",
+      "params": {"path": "places/teven/survey", "where": "id=469866627|1137374302", "shape": "lines", "clip": 109},
+      "note": "Keep the entrance, parking loop and drive to the turn at x = -108.24 m behind the clubhouse, as in legacy/worlds/teven/arrival.js. The rest of the mapped line jumps across the course."
+    },
+    "roads_through": {"type": "wrangle", "inputs": {"in": "roads_bends"}, "params": {"class": "prim", "code": "f@width = 6.1;"}},
+    "roads_bends": {"type": "curve_chaikin", "inputs": {"curve": "roads_samples"}, "params": {"iterations": 1}},
+    "roads_samples": {"type": "curve_resample", "inputs": {"curve": "roads_survey"}, "params": {"spacing": 12}},
+    "roads_survey": {
       "type": "survey_features",
       "params": {"path": "places/teven/survey", "where": "highway=secondary|tertiary|unclassified|residential|service", "shape": "lines", "clip": 392}
     },
@@ -708,7 +802,7 @@
     "sky": {
       "type": "scene_environment",
       "inputs": {"scene": "assembled"},
-      "params": {"weather": "=ch(\"../weather\")", "hour": "=ch(\"../hour\")", "fog_scale": 0.4, "latitude": -28.80635, "longitude": 153.4839, "month": 12, "day": 28, "utc_offset": 11},
+      "params": {"weather": "=ch(\"../weather\")", "hour": "=ch(\"../hour\")", "fog_scale": 0.23, "latitude": -28.80635, "longitude": 153.4839, "month": 12, "day": 28, "utc_offset": 11},
       "note": "Teven, New South Wales, on 28 December (daylight saving, UTC+11)."
     },
     "stand_a": {
@@ -738,13 +832,13 @@
     "stick": {"type": "sweep", "inputs": {"curve": "stick_line"}, "params": {"radius": 0.014, "sides": 6}},
     "stick_line": {"type": "line", "params": {"from": [0, 0, 0], "to": [0, 2.13, 0], "points": 2}},
     "stick_paint": {"type": "wrangle", "inputs": {"in": "stick"}, "params": {"code": "@Cd = vec3(0.9, 0.9, 0.86);"}},
-    "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.5 + 0.07 * $ITER"}},
-    "stone_kinds": {"type": "foreach", "inputs": {"body": "stone"}, "params": {"count": 6, "mode": "pack"}},
+    "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.42 + 0.32 * rand($ITER, 8)", "wear": "=0.09 + 0.28 * rand($ITER, 9)", "bedding": 0.97, "detail": 6}},
+    "stone_kinds": {"type": "foreach", "inputs": {"body": "stone"}, "params": {"count": 8, "mode": "pack"}},
     "stone_sizes": {
       "type": "wrangle",
       "inputs": {"in": "stone_spots"},
       "params": {
-        "code": "r = rand(@id); big = @to_creek < 9 ? 1.7 : 1; i@variant = floor(rand(@id, 4) * 6); @pscale = (0.28 + 0.5 * r + 0.6 * r * r * r * r * r * r) * big; @P.y -= 0.1 * @pscale; warm = lerp(vec3(0.7, 0.55, 0.4), vec3(1.15, 0.92, 0.7), rand(@id, 1)); grey = lerp(vec3(0.5, 0.5, 0.5), vec3(0.9, 0.9, 0.88), rand(@id, 2)); @Cd = rand(@id, 3) < 0.6 ? warm : grey;"
+        "code": "r = rand(@id); big = @to_creek < 9 ? 1.55 : 1; i@variant = floor(rand(@id, 4) * 8); @pscale = (0.25 + 0.55 * r + 0.53 * r * r * r * r * r * r) * big; v@scale = vec3(0.86 + 0.39 * rand(@id, 5), 0.73 + 0.36 * rand(@id, 6), 0.61 + 0.55 * rand(@id, 7)); @P.y -= 0.073 * @pscale; @N = normalize(@N + vec3(0, 1.6, 0)); warm = lerp(vec3(0.6, 0.37, 0.23), vec3(1.47, 1.13, 0.74), rand(@id, 1)); grey = lerp(vec3(0.31, 0.27, 0.21), vec3(0.93, 0.86, 0.79), rand(@id, 2)); @Cd = rand(@id, 3) < 0.76 ? warm : grey;"
       },
       "note": "The rock-lined burns of the legacy course, and larger stones along Maguires Creek."
     },
@@ -753,19 +847,20 @@
       "inputs": {"terrain": "ground", "region": "reach"},
       "params": {"spacing": 0.55, "density": "rim", "density_scale": 0.8, "layers": "to_creek", "seed": 11}
     },
-    "stones": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "stone_sizes"}, "params": {"random_yaw": true}},
+    "loose_stones": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "stone_sizes"}, "params": {"random_yaw": true, "align_to_normal": true}},
+    "stones": {"type": "merge", "inputs": {"in": ["loose_stones", "bank_boulders", "bank_gravel", "bank_earth"]}},
     "streams": {"type": "merge", "inputs": {"in": ["creek", "burn_a", "burn_b"]}},
     "tarmac": {
       "type": "surface",
-      "inputs": {"in": "tarmac_lay"},
+      "inputs": {"in": "tarmac_wear"},
       "params": {
         "name": "teven/road",
         "roughness": 0.85,
-        "base_color": [0.085, 0.085, 0.09],
+        "base_color": [0.054, 0.051, 0.047],
         "pattern": "noise",
         "pattern_space": "world",
         "pattern_scale": 0.05,
-        "pattern_color": [0.14, 0.14, 0.14],
+        "pattern_color": [0.098, 0.092, 0.083],
         "pattern_bump": 0.003
       }
     },
@@ -777,17 +872,22 @@
       "note": "Beyond the course the roads run on over the coarse ground to the edge of the survey."
     },
     "tarmac_far_lay": {"type": "hf_drape", "inputs": {"shapes": "roads_all", "terrain": "wide"}, "params": {"spacing": 6, "offset": 0.2, "half_width": 3.05}},
-    "tarmac_lay": {"type": "hf_drape", "inputs": {"shapes": "roads", "terrain": "ground"}, "params": {"spacing": 1.5, "offset": 0.04, "half_width": 3.05}},
+    "tarmac_lay": {"type": "hf_drape", "inputs": {"shapes": "roads", "terrain": "ground"}, "params": {"spacing": 0.95, "offset": 0.04, "half_width": 3.05, "crown": 0.034, "crown_width": 2.4}},
+    "tarmac_wear": {
+      "type": "wrangle",
+      "inputs": {"in": "tarmac_lay"},
+      "params": {"code": "wear = fbm(@P * 0.23, 3); edge = 1 - smoothstep(0, 0.72, @inside); @Cd = lerp(vec3(1, 1, 1), vec3(1.76, 1.6, 1.32), edge) * (1 + 0.29 * wear);"}
+    },
     "tarmac_matref": {
       "type": "material",
       "params": {
         "name": "teven/road",
         "roughness": 0.85,
-        "base_color": [0.085, 0.085, 0.09],
+        "base_color": [0.054, 0.051, 0.047],
         "pattern": "noise",
         "pattern_space": "world",
         "pattern_scale": 0.05,
-        "pattern_color": [0.14, 0.14, 0.14],
+        "pattern_color": [0.098, 0.092, 0.083],
         "pattern_bump": 0.003
       }
     },
@@ -798,11 +898,11 @@
       "params": {
         "name": "teven/tee",
         "roughness": 0.95,
-        "base_color": [0.18, 0.34, 0.085],
+        "base_color": [0.134, 0.273, 0.035],
         "pattern": "stripes",
         "pattern_space": "world",
         "pattern_scale": 1.6,
-        "pattern_color": [0.19, 0.36, 0.09],
+        "pattern_color": [0.166, 0.312, 0.051],
         "pattern_direction": [0.6, 0, 0.8]
       }
     },
@@ -845,9 +945,9 @@
         "roughness": 0.92,
         "pattern": "noise",
         "pattern_space": "world",
-        "pattern_scale": 0.3,
-        "pattern_color": [0.66, 0.7, 0.58],
-        "pattern_bump": 0.03
+        "pattern_scale": 0.215,
+        "pattern_color": [0.51, 0.63, 0.46],
+        "pattern_bump": 0.024
       }
     },
     "tussock": {"type": "asset:plant/tussock", "params": {"seed": "=$ITER", "lod": 1}},
@@ -856,7 +956,7 @@
       "type": "wrangle",
       "inputs": {"in": "tussock_spots"},
       "params": {
-        "code": "i@variant = floor(rand(@id) * 3); @pscale = 0.6 + 0.8 * rand(@id, 1); @Cd = lerp(vec3(0.7, 0.9, 0.65), vec3(1.2, 1.15, 0.8), rand(@id, 2));"
+        "code": "i@variant = floor(rand(@id) * 3); @pscale = 0.53 + 0.85 * rand(@id, 1); @Cd = lerp(vec3(0.23, 0.58, 0.34), vec3(0.83, 0.97, 0.63), rand(@id, 2));"
       }
     },
     "tussock_spots": {
@@ -864,7 +964,8 @@
       "inputs": {"terrain": "ground", "region": "reach"},
       "params": {"spacing": 0.9, "density": "reedy", "density_scale": 0.6, "seed": 43}
     },
-    "tussocks": {"type": "copy_to_points", "inputs": {"geometry": "tussock_kinds", "points": "tussock_sizes"}, "params": {"random_yaw": true}},
+    "wild_tussocks": {"type": "copy_to_points", "inputs": {"geometry": "tussock_kinds", "points": "tussock_sizes"}, "params": {"random_yaw": true}},
+    "tussocks": {"type": "merge", "inputs": {"in": ["wild_tussocks", "bank_sedges"]}},
     "view_aerial": {
       "type": "scene_camera",
       "inputs": {"scene": "view_entrance", "terrain": "ground"},
@@ -880,8 +981,20 @@
     "view_clubhouse": {
       "type": "scene_camera",
       "inputs": {"scene": "view_poinciana", "terrain": "ground"},
-      "params": {"name": "clubhouse", "position": [-59.5, 23.5, 51.5], "target": [-79, 24.0, 58.9], "above_ground": false, "fov": 56},
-      "note": "Clubhouse."
+      "params": {"name": "clubhouse", "position": [-50.139, 23.1, 62.616], "target": [-70.924, 24.14, 59.437], "above_ground": false, "fov": 49},
+      "note": "The glazed pro shop, the bar and the open dining terrace from the ninth."
+    },
+    "view_pro_shop": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_clubhouse", "terrain": "ground"},
+      "params": {"name": "pro-shop", "position": [-70.971, 24.416, 53.239], "target": [-59.502, 23.536, 56.966], "above_ground": false, "fov": 52},
+      "note": "From the aisle between the fitting shafts and ball cartons towards the ninth green."
+    },
+    "view_bar": {
+      "type": "scene_camera",
+      "inputs": {"scene": "view_pro_shop", "terrain": "ground"},
+      "params": {"name": "bar", "position": [-70.009, 24.43, 60.408], "target": [-75.275, 24.287, 64.122], "above_ground": false, "fov": 56},
+      "note": "Across the bar and the open servery from inside the glazing."
     },
     "view_creek": {
       "type": "scene_camera",
@@ -904,7 +1017,7 @@
     "view_hole_1": {
       "type": "scene_camera",
       "inputs": {"scene": "view_putting", "terrain": "ground"},
-      "params": {"name": "hole-1", "position": [-80, 10, 59], "target": [-165, 1, 154], "above_ground": true, "fov": 44},
+      "params": {"name": "hole-1", "position": [-82.4, 10.4, 61.65], "target": [-165, 1, 154], "above_ground": true, "fov": 44},
       "note": "Hole 1 from behind its tee."
     },
     "view_hole_2": {
@@ -981,8 +1094,8 @@
     },
     "view_terrace": {
       "type": "scene_camera",
-      "inputs": {"scene": "view_clubhouse", "terrain": "ground"},
-      "params": {"name": "terrace", "position": [-75.4, 24.38, 68.6], "target": [-69.46, 24.0, 69.47], "above_ground": false, "fov": 46.75},
+      "inputs": {"scene": "view_bar", "terrain": "ground"},
+      "params": {"name": "terrace", "position": [-75.25, 24.34, 70.744], "target": [-69.736, 23.75, 71.474], "above_ground": false, "fov": 46.75},
       "note": "From the terrace: standing on the verandah, looking down the ninth."
     },
     "walk_a": {

@@ -404,7 +404,7 @@ pub fn register(registry: &mut Registry) {
         NodeDef::new(
             "arch_bridge",
             "build",
-            "A stone arch bridge along X, centred on the origin and standing on y = 0: arches with voussoirs, piers, spandrel walls, a road and parapets. The road is at `springing + rise + deck`.",
+            "A stone arch bridge along X, centred on the origin and standing on y = 0, with voussoirs, piers, spandrel walls, a road and parapets. The road meets `springing + rise + deck` at the crown. A single span up to 3.5 m wide with parapets over 0 and up to 0.4 m high slopes down to both banks.",
         )
         .param(ParamDef::float("span", 8.0).range(1.0, 80.0).doc("Clear span of each arch in metres."))
         .param(ParamDef::float("rise", 3.0).range(0.3, 40.0).doc("Height of the arch from springing to crown, in metres."))
@@ -705,6 +705,48 @@ mod tests {
             .iter()
             .any(|p| (p.x - centre).abs() < 1.5 && p.y < 2.5 && p.y > 0.1);
         assert!(!blocked, "the arch is open");
+    }
+
+    #[test]
+    fn arch_bridge_footpath_has_a_crown_and_seeded_stonework() {
+        let make = |seed| {
+            one(
+                "arch_bridge",
+                &format!(
+                    r#""span":5.4,"rise":0.95,"width":2.55,"abutment":1.7,"springing":0.25,"deck":0.28,"parapet":0.2,"seed":{seed}"#
+                ),
+            )
+        };
+        let bridge = make(3);
+        assert_eq!(bridge.positions(), make(3).positions());
+        assert_ne!(bridge.positions(), make(4).positions());
+        assert_eq!(bridge.materials.len(), 4, "mortar, fieldstone, arch stones and deck");
+        let names = bridge.prims().strings("material").unwrap();
+        assert!(names.iter().all(|name| bridge.materials.contains_key(name)));
+        let road = bridge.group(AttribClass::Prim, "road").unwrap();
+        let ring = bridge.group(AttribClass::Prim, "voussoir").unwrap();
+        let mut crown = 0.0f32;
+        let mut toe = f32::MAX;
+        let mut faces = [false; 2];
+        let mut triangles = 0;
+        for i in 0..bridge.num_prims() {
+            let points = bridge.prim_points(i);
+            triangles += points.len() - 2;
+            for &j in points {
+                let p = bridge.positions()[j as usize];
+                assert!(p.is_finite());
+                if road[i] != 0 {
+                    crown = crown.max(p.y);
+                    toe = toe.min(p.y);
+                }
+                if ring[i] != 0 && p.z.abs() > 1.32 {
+                    faces[usize::from(p.z > 0.0)] = true;
+                }
+            }
+        }
+        assert!((crown - 1.48).abs() < 1e-4 && toe < 1.1, "road from {toe} to {crown}");
+        assert_eq!(faces, [true, true], "projecting arch stones on both sides");
+        assert!(triangles < 30_000, "footbridge costs {triangles} triangles");
     }
 
     #[test]

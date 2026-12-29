@@ -5,7 +5,7 @@ use super::parts::{glass_material, metal, wall_material};
 use crate::util::kit::Mesh;
 use wurld_core::material::PatternLayer;
 use wurld_core::math::{atan2, cos, sin};
-use wurld_core::{Geometry, Material, NoiseSpec, Pattern, PatternSpace, PrimKind, Rng, Vec3};
+use wurld_core::{Geometry, Material, NoiseSpec, Pattern, PatternSpace, PrimKind, Rng, Vec2, Vec3};
 
 /// The path a fence or railing follows: the first polyline of `curve`, or a
 /// straight run of `length` along X centred on the origin.
@@ -463,9 +463,136 @@ pub struct BridgeSpec {
     pub prefix: String,
 }
 
+/// Trim a stone to a joint or the edge of an opening. Adjacent stones
+/// share the cut before their edges are chipped back.
+fn trim_stone(polygon: &[Vec2], distance: impl Fn(Vec2) -> f32) -> Vec<Vec2> {
+    let mut out = Vec::with_capacity(polygon.len() + 1);
+    let Some(mut a) = polygon.last().copied() else {
+        return out;
+    };
+    let mut da = distance(a);
+    for &b in polygon {
+        let db = distance(b);
+        if da * db < 0.0 {
+            out.push(a.lerp(b, da / (da - db)));
+        }
+        if db >= 0.0 {
+            out.push(b);
+        }
+        (a, da) = (b, db);
+    }
+    out
+}
+
+/// Position and outward direction of a vertical bed of mortar. The inside
+/// of a parapet points towards the road, the outside towards the water.
+#[derive(Clone, Copy)]
+struct Facing {
+    z: f32,
+    side: f32,
+    base: f32,
+}
+
+/// Split face, chipped bevel and a short return into the mortar bed.
+/// The same winding in XY is used on both sides of the bridge.
+fn bridge_stone(mesh: &mut Mesh, rng: &mut Rng, face: &[Vec2], plane: Facing, proud: f32) {
+    if face.len() < 3 {
+        return;
+    }
+    let centre = face.iter().copied().sum::<Vec2>() / face.len() as f32;
+    // Pale grey granite with occasional iron-stained pieces, and a darker
+    // green cast on stones in the splash zone.
+    let warmth = if rng.f32() < 0.14 {
+        rng.range(0.12, 0.29)
+    } else {
+        rng.range(-0.13, 0.07)
+    };
+    let damp = (1.0 - (centre.y + plane.base) / 0.65).clamp(0.0, 1.0);
+    let tint = Vec3::new(1.0 + warmth, 1.0, 1.0 - warmth * 1.4)
+        * rng.range(0.62, 1.32)
+        * Vec3::ONE.lerp(Vec3::new(0.38, 0.48, 0.36), damp);
+    let point = |p: Vec2, depth: f32| Vec3::new(p.x, p.y + plane.base, plane.z + plane.side * depth);
+    let crown = point(centre, proud + rng.range(0.001, 0.006));
+    let tilt = Vec2::new(rng.range(-0.056, 0.056), rng.range(-0.056, 0.056));
+    let mut rim = Vec::with_capacity(2 * face.len());
+    let mut bevel = |edge: Vec2, rng: &mut Rng| {
+        let scale = edge.distance(centre).max(0.075);
+        let lip = edge.lerp(centre, rng.range(0.002, 0.005) / scale);
+        let front = edge.lerp(centre, rng.range(0.008, 0.019) / scale);
+        let height = proud + (edge - centre).dot(tilt).clamp(-0.005, 0.005) + rng.range(-0.002, 0.002);
+        rim.push([point(lip, -0.003), point(lip, height - 0.006), point(front, height)]);
+    };
+    for (i, &p) in face.iter().enumerate() {
+        let prev = face[(i + face.len() - 1) % face.len()];
+        let next = face[(i + 1) % face.len()];
+        for q in [prev, next] {
+            bevel(p.lerp(q, rng.range(0.012, 0.235)), rng);
+        }
+        // Some longer edges break inward where a flake split off.
+        if p.distance_squared(next) > 0.14 * 0.14 && rng.f32() < 0.4 {
+            let chip = p.lerp(next, rng.range(0.34, 0.66));
+            bevel(chip.lerp(centre, rng.range(0.03, 0.16)), rng);
+        }
+    }
+    if plane.side < 0.0 {
+        rim.reverse();
+    }
+    for (i, a) in rim.iter().enumerate() {
+        let b = rim[(i + 1) % rim.len()];
+        mesh.tint(tint * 0.65).quad_p(a[0], b[0], b[1], a[1]);
+        mesh.tint(tint * 0.85).quad_p(a[1], b[1], b[2], a[2]);
+        mesh.tint(tint * rng.range(0.95, 1.04)).tri_p(crown, a[2], b[2]);
+    }
+}
+
+/// Jitter one seed per cell, then bisect neighbouring pairs to fit polygonal
+/// rubble. Only the two nearest rows and columns can meet a cell. Limit the
+/// grid as a whole so a long viaduct does not grow millions of small stones.
+fn rubble(mesh: &mut Mesh, rng: &mut Rng, size: Vec2, pitch: f32, plane: Facing, opening: impl Fn(Vec2) -> f32) {
+    let cols = ((size.x / (1.4 * pitch)).round() as usize).clamp(1, 88);
+    let rows = ((size.y / pitch).round() as usize).clamp(1, 16);
+    let spacing = size / Vec2::new(cols as f32, rows as f32);
+    let seeds: Vec<_> = (0..rows * cols)
+        .map(|i| {
+            Vec2::new(
+                (i % cols) as f32 + rng.range(0.18, 0.82),
+                (i / cols) as f32 + rng.range(0.18, 0.82),
+            )
+        })
+        .collect();
+    for (i, &p) in seeds.iter().enumerate() {
+        let (x, y) = (i % cols, i / cols);
+        let mut cell = vec![
+            Vec2::ZERO,
+            Vec2::X * cols as f32,
+            Vec2::new(cols as f32, rows as f32),
+            Vec2::Y * rows as f32,
+        ];
+        for row in y.saturating_sub(2)..=(y + 2).min(rows - 1) {
+            for col in x.saturating_sub(2)..=(x + 2).min(cols - 1) {
+                let other = seeds[row * cols + col];
+                if other != p {
+                    let mid = (p + other) * 0.5;
+                    let towards = p - other;
+                    if cell.iter().any(|&v| (v - mid).dot(towards) < 0.0) {
+                        cell = trim_stone(&cell, |v| (v - mid).dot(towards));
+                    }
+                }
+            }
+        }
+        for pt in &mut cell {
+            *pt = *pt * spacing - Vec2::X * (size.x * 0.5);
+        }
+        let stone = trim_stone(&cell, &opening);
+        let proud = rng.range(0.014, 0.025);
+        bridge_stone(mesh, rng, &stone, plane, proud);
+    }
+}
+
 /// A stone arch bridge along X, centred on the origin, standing on y = 0.
-/// The road is at `springing + rise + deck`.
+/// The road meets `springing + rise + deck` at the crown.
 pub fn arch_bridge(mesh: &mut Mesh, spec: &BridgeSpec) {
+    let first = mesh.p.len();
     let mut rng = Rng::new(spec.seed as u64 ^ 0xb21d);
     let arches = spec.arches.max(1);
     let (span, rise) = (spec.span.max(0.5), spec.rise.clamp(0.05, spec.span * 0.5));
@@ -475,15 +602,19 @@ pub fn arch_bridge(mesh: &mut Mesh, spec: &BridgeSpec) {
     let radius = (span * span * 0.25 + rise * rise) / (2.0 * rise);
     let half_angle = atan2(span * 0.5, radius - rise);
     let segments = 16;
-    let wall = mesh.define(
-        &spec.prefix,
-        "masonry",
-        Material {
-            roughness: 0.93,
-            ..wall_material("stone", spec.color)
-        },
-    );
-    let ring = crate::util::kit::named_by_content(&spec.prefix, "voussoir", stone_material(spec.color * 1.12));
+    let footbridge = arches == 1 && spec.width <= 3.5 && spec.parapet > 0.0 && spec.parapet <= 0.4;
+    let depth = (span * 0.07).clamp(0.22, 0.6).min(spec.deck * 0.78);
+    let fieldstone = |color: Vec3| {
+        let mut mat = stone_material(color * 1.22);
+        if let Some(layer) = &mut mat.pattern {
+            layer.color = color * Vec3::new(0.42, 0.38, 0.34);
+            layer.bump = 0.008;
+        }
+        mat
+    };
+    let ring = mesh.define(&spec.prefix, "voussoir", fieldstone(spec.color * 1.04));
+    let stone = mesh.define(&spec.prefix, "masonry", fieldstone(spec.color));
+    let wall = mesh.define(&spec.prefix, "mortar", stone_material(spec.color * 0.68));
     let face = |mesh: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
         // The same quad on the front (+Z) and, mirrored, on the back.
         let z = Vec3::Z * hz;
@@ -516,6 +647,7 @@ pub fn arch_bridge(mesh: &mut Mesh, spec: &BridgeSpec) {
         Vec3::new(-x0, top, hz),
     );
     for arch in 0..arches {
+        mesh.material(&wall).group("spandrel").tint(Vec3::ONE);
         let left = x0 + spec.abutment + arch as f32 * (span + spec.pier);
         let centre = Vec3::new(left + span * 0.5, spec.springing + rise - radius, 0.0);
         if arch + 1 < arches {
@@ -525,7 +657,6 @@ pub fn arch_bridge(mesh: &mut Mesh, spec: &BridgeSpec) {
             let angle = -half_angle + 2.0 * half_angle * t;
             centre + Vec3::new(sin(angle), cos(angle), 0.0) * r
         };
-        mesh.material(&wall).group("spandrel").tint(Vec3::ONE);
         for i in 0..segments {
             let (a, b) = (
                 on_arc(i as f32 / segments as f32, radius),
@@ -553,80 +684,122 @@ pub fn arch_bridge(mesh: &mut Mesh, spec: &BridgeSpec) {
             );
         }
         // The ring of wedge stones round the arch, proud of the wall, with a keystone.
-        mesh.material(&ring.name).group("voussoir");
-        let depth = (span * 0.07).clamp(0.22, 0.6);
-        let count = (((2.0 * half_angle * radius) / (depth * 0.75)).round() as usize).max(5) | 1;
+        mesh.material(&ring).group("voussoir");
+        let target = if footbridge { 0.26 } else { (depth * 0.8).max(0.25) };
+        let count = (((2.0 * half_angle * radius) / target).round() as usize).clamp(5, 65) | 1;
+        let mut t0 = 0.0;
         for i in 0..count {
             let key = i == count / 2;
-            let (t0, t1) = (i as f32 / count as f32, (i + 1) as f32 / count as f32);
-            let (inner, outer) = (
-                radius - 0.01,
-                radius + depth * if key { 1.35 } else { rng.range(0.92, 1.05) },
-            );
-            let proud = if key { 0.07 } else { 0.035 };
-            mesh.tint(Vec3::splat(rng.range(0.8, 1.1)));
-            for side in [1.0f32, -1.0] {
-                let (z0, z1) = (Vec3::Z * (side * (hz - 0.1)), Vec3::Z * (side * (hz + proud)));
-                let (a, b, c, d) = (
-                    on_arc(t0, inner),
-                    on_arc(t1, inner),
-                    on_arc(t1, outer),
-                    on_arc(t0, outer),
-                );
-                let mut quad = |p: [Vec3; 4]| {
-                    if side > 0.0 {
-                        mesh.quad_p(p[0], p[1], p[2], p[3]);
-                    } else {
-                        mesh.quad_p(p[3], p[2], p[1], p[0]);
-                    }
+            let t1 = if i + 1 == count {
+                1.0
+            } else {
+                (i as f32 + 1.0 + rng.range(-0.20, 0.20)) / count as f32
+            };
+            // The key is slightly taller and further forward than its neighbours.
+            let outer = radius + depth * if key { 1.16 } else { rng.range(0.86, 1.11) };
+            let face = [
+                on_arc(t0, radius - 0.012).truncate(),
+                on_arc(t1, radius - 0.012).truncate(),
+                on_arc(t1, outer).truncate(),
+                on_arc(t0, outer).truncate(),
+            ];
+            for side in [1.0, -1.0] {
+                let proud = if key { 0.057 } else { rng.range(0.037, 0.048) };
+                let plane = Facing {
+                    z: side * hz,
+                    side,
+                    base: 0.0,
                 };
-                quad([a + z1, b + z1, c + z1, d + z1]);
-                quad([d + z1, c + z1, c + z0, d + z0]);
-                quad([a + z0, a + z1, d + z1, d + z0]);
-                quad([b + z1, b + z0, c + z0, c + z1]);
-                quad([a + z0, b + z0, b + z1, a + z1]);
+                bridge_stone(mesh, &mut rng, &face, plane, proud);
             }
+            t0 = t1;
         }
     }
-    mesh.tint(Vec3::ONE);
-    // A string course at road level, then the parapets with their coping.
-    mesh.material(&ring.name).group("string_course");
+    // Dress both faces down to the water. Clip the stonework just behind
+    // the raised ring so no stones hang in the opening between the piers.
+    let pitch = if footbridge {
+        0.21
+    } else {
+        (span * 0.047).clamp(0.32, 0.8)
+    };
+    let opening = |p: Vec2| {
+        let stride = span + spec.pier;
+        let first = x0 + spec.abutment + span * 0.5;
+        let arch = ((p.x - first) / stride).round().clamp(0.0, (arches - 1) as f32);
+        let dx = (p.x - first - arch * stride).abs();
+        let dy = (p.y - (spec.springing + rise - radius)).max(0.0);
+        let arch = (dx * dx + dy * dy).sqrt() - radius - depth * 0.84;
+        arch.max(dx - span * 0.5)
+    };
+    let pt = if footbridge { 0.21f32 } else { 0.32 }.min(hz * 0.4);
+    let sections = if footbridge { 32 } else { 1 };
+    let position = |i: usize| x0 + total * (i as f32 / sections as f32);
     for side in [1.0f32, -1.0] {
-        let z = side * hz;
-        mesh.cuboid(
-            Vec3::new(x0, top - 0.14, z.min(z + side * 0.06)),
-            Vec3::new(-x0, top, z.max(z + side * 0.06)),
+        let (zi, zo) = (side * (hz - pt), side * hz);
+        mesh.material(&stone).group("spandrel");
+        let outer = Facing { z: zo, side, base: 0.0 };
+        rubble(
+            mesh,
+            &mut rng,
+            Vec2::new(total, top + spec.parapet),
+            pitch,
+            outer,
+            opening,
         );
-    }
-    let pt = 0.32f32.min(hz * 0.4);
-    if spec.parapet > 0.0 {
-        for side in [1.0f32, -1.0] {
-            mesh.material(&wall).group("parapet");
-            let (zi, zo) = (side * (hz - pt), side * hz);
+        mesh.tint(Vec3::ONE);
+        if !footbridge {
+            mesh.material(&ring).group("string_course");
             mesh.cuboid(
-                Vec3::new(x0, top, zi.min(zo)),
-                Vec3::new(-x0, top + spec.parapet, zi.max(zo)),
+                Vec3::new(x0, top - 0.12, zo.min(zo + side * 0.045)),
+                Vec3::new(-x0, top, zo.max(zo + side * 0.045)),
             );
-            mesh.material(&ring.name).group("coping");
-            let mut x = x0;
-            while x < -x0 - 1e-3 {
-                let mut b = (x + rng.range(0.7, 1.1)).min(-x0);
-                if -x0 - b < 0.35 {
-                    b = -x0;
-                }
-                mesh.tint(Vec3::splat(rng.range(0.82, 1.08)));
-                mesh.cuboid(
-                    Vec3::new(x + 0.005, top + spec.parapet, zi.min(zo) - 0.04),
-                    Vec3::new(b - 0.005, top + spec.parapet + 0.12, zi.max(zo) + 0.04),
-                );
-                x = b;
+        }
+        if spec.parapet <= 0.0 {
+            continue;
+        }
+        mesh.material(&wall).group("parapet");
+        let cap = top + spec.parapet;
+        for i in 0..sections {
+            mesh.cuboid(
+                Vec3::new(position(i), top, zi.min(zo)),
+                Vec3::new(position(i + 1), cap, zi.max(zo)),
+            );
+        }
+        // The inside of each kerb is faced too, visible from the deck.
+        mesh.material(&stone);
+        let inside = Facing {
+            z: zi,
+            side: -side,
+            base: top,
+        };
+        rubble(mesh, &mut rng, Vec2::new(total, spec.parapet), pitch, inside, |_| 1.0);
+        mesh.material(&ring).group("coping");
+        let mut x = x0;
+        while x < -x0 - 1e-3 {
+            let length = if footbridge {
+                rng.range(0.22, 0.43)
+            } else {
+                rng.range(0.55, 0.95)
+            };
+            let mut b = (x + length).min(-x0);
+            if -x0 - b < length * 0.4 {
+                b = -x0;
             }
-            // End pillars.
+            let overhang = rng.range(0.043, 0.058);
+            let thick = if footbridge { 0.065 } else { 0.12 };
+            mesh.tint(Vec3::splat(rng.range(0.74, 1.16)));
+            mesh.cuboid(
+                Vec3::new(x + 0.004, cap - 0.004, zi.min(zo) - overhang),
+                Vec3::new(b - 0.004, cap + thick + rng.range(-0.009, 0.009), zi.max(zo) + overhang),
+            );
+            x = b;
+        }
+        if !footbridge {
             mesh.tint(Vec3::ONE);
             for end in [x0, -x0 - pt - 0.12] {
                 mesh.cuboid(
-                    Vec3::new(end, top, zi.min(zo) - 0.06),
-                    Vec3::new(end + pt + 0.12, top + spec.parapet + 0.3, zi.max(zo) + 0.06),
+                    Vec3::new(end, top, zi.min(zo) - 0.065),
+                    Vec3::new(end + pt + 0.12, cap + 0.3, zi.max(zo) + 0.065),
                 );
             }
         }
@@ -642,10 +815,21 @@ pub fn arch_bridge(mesh: &mut Mesh, spec: &BridgeSpec) {
     );
     mesh.group("road");
     let inner = if spec.parapet > 0.0 { hz - pt } else { hz };
-    mesh.quad_p(
-        Vec3::new(x0, top, inner),
-        Vec3::new(-x0, top, inner),
-        Vec3::new(-x0, top, -inner),
-        Vec3::new(x0, top, -inner),
-    );
+    for i in 0..sections {
+        mesh.quad_p(
+            Vec3::new(position(i), top, inner),
+            Vec3::new(position(i + 1), top, inner),
+            Vec3::new(position(i + 1), top, -inner),
+            Vec3::new(position(i), top, -inner),
+        );
+    }
+    // Narrow single spans with low kerbs are footbridges. The deck
+    // descends to the banks while the crown and footings stay in place.
+    if footbridge {
+        let drop = (rise * 0.62).min(total * 0.065);
+        for p in &mut mesh.p[first..] {
+            let u = p.x / x0;
+            p.y -= drop * u * u * (p.y / top).min(1.0);
+        }
+    }
 }

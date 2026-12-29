@@ -8,14 +8,16 @@
     "tags": ["rock", "stone", "river", "bank", "natural"],
     "licence": "CC0-1.0",
     "author": "WURLD",
-    "source": "Procedural: a block rounded most of the way to a sphere, broken into planes by coarse noise and pitted by fine noise.",
-    "description": "A water-worn bank stone, blocky rather than round, with a third of it below the ground so it sits half-sunk at a waterline. Tint copies with `Cd` for warm and grey stones side by side.",
+    "source": "Procedural block with cellular fractures, pitting, sloping bedding planes and mineral stains.",
+    "description": "A partly buried bank stone. Lower the wear for angular rubble and raise the bedding for layered sandstone. Tint copies with Cd for warm and grey stones side by side.",
     "preview": {"camera": {"name": "preview", "position": [2.0, 1.1, 2.4], "target": [0, 0.2, 0], "fov": 35}},
     "bounds": {"min": [-0.55, -0.23, -0.4], "max": [0.5, 0.4, 0.42]}
   },
   "params": [
     {"name": "size", "type": "float", "default": 1, "min": 0.1, "max": 10, "doc": "Width in metres."},
     {"name": "flat", "type": "float", "default": 0.62, "min": 0.3, "max": 1, "doc": "Height as a fraction of the width."},
+    {"name": "wear", "type": "float", "default": 0.72, "min": 0, "max": 1, "doc": "Rounding of the edges by running water."},
+    {"name": "bedding", "type": "float", "default": 0, "min": 0, "max": 1, "doc": "Strength of the sloping layers and weathering on the exposed faces."},
     {"name": "detail", "type": "int", "default": 9, "min": 3, "max": 24, "doc": "Quads along each edge of the starting block."},
     {"name": "seed", "type": "int", "default": 0, "doc": "Changes the shape."}
   ],
@@ -24,24 +26,32 @@
     "round": {
       "type": "wrangle",
       "inputs": {"in": "block"},
-      "params": {"code": "n = normalize(@P); @P = lerp(@P * 0.82, n * 0.5, 0.72) * ch(\"../size\");"},
-      "note": "Most of the way from a block to a sphere, so the stone keeps shoulders."
+      "params": {"code": "n = normalize(@P); @P = lerp(@P * 0.82, n * 0.5, ch(\"../wear\")) * ch(\"../size\");"}
     },
     "planes": {
       "type": "noise_displace",
       "inputs": {"in": "round"},
-      "params": {"amplitude": "=ch(\"../size\") * 0.2", "frequency": "=0.9 / ch(\"../size\")", "octaves": 2, "kind": "worley", "seed": "=ch(\"../seed\")"}
+      "params": {"amplitude": "=ch(\"../size\") * (0.11 + 0.125 * ch(\"../wear\"))", "frequency": "=0.9 / ch(\"../size\")", "octaves": 2, "kind": "worley", "seed": "=ch(\"../seed\")"}
     },
     "pits": {
       "type": "noise_displace",
       "inputs": {"in": "planes"},
       "params": {"amplitude": "=ch(\"../size\") * 0.035", "frequency": "=5 / ch(\"../size\")", "octaves": 3, "seed": "=ch(\"../seed\") + 17"}
     },
+    "cleavage": {
+      "type": "wrangle",
+      "inputs": {"in": "pits"},
+      "params": {
+        "code": "k = ch(\"../seed\"); a = ch(\"../bedding\"); s = ch(\"../size\"); q = @P / s; offset = vec3(11 * rand(k, 1), 7 * rand(k, 2), 13 * rand(k, 3)); n = fbm(q * 3.8 + offset, 3); bed = q.y + q.x * 0.12 + 0.07 * n; seam = smoothstep(0.1, 0.015, abs(bed + 0.14 - 0.28 * rand(k, 6))); slope = q.x * (rand(k, 4) - 0.5) * 0.36 + q.z * (rand(k, 5) - 0.5) * 0.22; chip = max(0, abs(q.x) + abs(q.z) + 0.73 * abs(q.y) - 0.82 + 0.16 * n); @P += a * s * (vec3(-0.048 * q.x * seam, slope, -0.048 * q.z * seam) - q * (0.72 * chip)); oxide = lerp(vec3(0.49, 0.37, 0.26), vec3(1.45, 1.42, 1.34), smoothstep(-0.4, 0.27, n)); moss = smoothstep(0.11, 0.43, fbm(q * 3.1 - offset, 2)) * smoothstep(-0.3, 0.1, q.y); @Cd = lerp(vec3(1, 1, 1), lerp(oxide, vec3(0.34, 0.5, 0.22), moss) * (1 - 0.25 * seam), a);"
+      },
+      "note": "The softer seam weathers to a shallow recess. Lichen collects in patches on upper surfaces."
+    },
     "squash": {
       "type": "transform",
-      "inputs": {"in": "pits"},
+      "inputs": {"in": "cleavage"},
       "params": {"scale": [1, "=ch(\"../flat\")", "=0.78 + 0.3 * rand(ch(\"../seed\"))"], "translate": [0, "=ch(\"../size\") * ch(\"../flat\") * 0.14", 0]}
     },
+    "edges": {"type": "normals", "inputs": {"in": "squash"}, "params": {"crease": "=28 + 150 * ch(\"../wear\")"}},
     "stone": {
       "type": "material",
       "params": {
@@ -55,7 +65,7 @@
         "pattern_bump": 0.006
       }
     },
-    "out": {"type": "material_assign", "inputs": {"in": "squash", "material": "stone"}}
+    "out": {"type": "material_assign", "inputs": {"in": "edges", "material": "stone"}}
   },
   "output": "out"
 }

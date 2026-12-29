@@ -506,3 +506,39 @@ fn drape_fills_outlines_and_ribbons_on_the_ground() {
         assert!((0.0..=1.5 + 1e-4).contains(&d));
     }
 }
+
+#[test]
+fn paved_ribbons_clear_grid_peaks_and_diagonal_ridges() {
+    use crate::curve::shapes::xz;
+
+    for (formula, ridge) in [("abs(@P.x) + abs(@P.z)", false), ("abs(@P.x - @P.z)", true)] {
+        let geo = cook_geometry(&format!(
+            r#"{{
+                "flat": {{ "type": "hf_create", "params": {{ "size": [9, 0, 9], "cell": 1 }} }},
+                "hill": {{ "type": "hf_wrangle", "inputs": {{ "in": "flat" }}, "params": {{ "code": "@height = max(0, 1 - ({formula}));" }} }},
+                "road": {{ "type": "curve", "params": {{ "points": "-2.25 -0.45, 2.25 0.45", "width": 1.7 }} }},
+                "out": {{ "type": "hf_drape", "inputs": {{ "shapes": "road", "terrain": "hill" }}, "params": {{ "spacing": 1.5, "offset": 0.04 }} }}
+            }}"#
+        ));
+        let width = xz(geo.positions()[0]).distance(xz(geo.positions()[2]));
+        assert!((width - 1.7).abs() < 1e-5, "curve width spans the whole road");
+        assert_eq!(geo.num_prims(), 12, "clearance keeps the existing topology");
+        for i in 0..geo.num_prims() {
+            let [a, b, c] = std::array::from_fn(|k| geo.positions()[geo.prim_points(i)[k] as usize]);
+            for u in 0..=16 {
+                for v in 0..=16 - u {
+                    let p = a + (b - a) * (u as f32 / 16.0) + (c - a) * (v as f32 / 16.0);
+                    // The six ground triangles at the isolated peak form a hexagonal pyramid.
+                    let diagonal = (p.x - p.z).abs();
+                    let d = if ridge {
+                        diagonal
+                    } else {
+                        diagonal.max(p.x.abs()).max(p.z.abs())
+                    };
+                    let ground = (1.0 - d).max(0.0);
+                    assert!(p.y >= ground + 0.0099, "road at {p:?} clips into {ground}");
+                }
+            }
+        }
+    }
+}

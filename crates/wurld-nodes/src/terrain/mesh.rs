@@ -68,7 +68,7 @@ pub(super) fn register(registry: &mut Registry) {
         .input("terrain", ValueType::HeightField)
         .param(ParamDef::float("spacing", 1.0).range(0.05, 50.0).doc("Longest edge of the mesh in metres. Match the heightfield's cell so it hugs the ground."))
         .param(ParamDef::float("offset", 0.03).range(-5.0, 5.0).doc("Height above the ground in metres, so the mesh does not fight the ground under it."))
-        .param(ParamDef::float("half_width", 1.0).range(0.01, 100.0).doc("Half the width of the ribbon along open curves, in metres. A curve's `width` attribute overrides it."))
+        .param(ParamDef::float("half_width", 1.0).range(0.01, 100.0).doc("Half the width of the ribbon along open curves, in metres. A curve's `width` attribute gives the full width instead."))
         .param(ParamDef::float("grow", 0.0).range(-20.0, 20.0).doc("Widens ribbons by this many metres on each side; negative narrows."))
         .param(ParamDef::float("crown", 0.0).range(-2.0, 2.0).doc("Extra height in the middle of a shape, falling to none at its edge over `crown_width`: a cambered road, or a hollow when negative."))
         .param(ParamDef::float("crown_width", 1.0).range(0.01, 100.0).doc("Distance from the edge over which `crown` is reached, in metres."))
@@ -258,6 +258,57 @@ fn mesh(c: &mut Cook) -> CookResult {
     Ok(geo.into())
 }
 
+/// Greatest height of the ground above a ribbon triangle. Both meshes are
+/// piecewise planar, so a maximum is at a vertex of either mesh or where
+/// their edges cross. Work in cell coordinates, with elevation in z.
+fn penetration(height: &Field, triangle: [Vec3; 3]) -> f32 {
+    let grid = height.grid();
+    let [a, b, c] = triangle.map(|p| ((xz(p) - grid.min) / grid.cell - 0.5).extend(p.y));
+    let (nx, nz) = (grid.nx as i32, grid.nz as i32);
+    let gap = |p: Vec3| {
+        // hf_mesh splits a full-resolution quad from NW to SE.
+        let (i, j) = (p.x.floor() as i32, p.y.floor() as i32);
+        let (u, v) = (p.x - i as f32, p.y - j as f32);
+        let side = if u > v {
+            height.at(i + 1, j)
+        } else {
+            height.at(i, j + 1)
+        };
+        height.at(i, j) * (1.0 - u.max(v)) + side * (u - v).abs() + height.at(i + 1, j + 1) * u.min(v) - p.z
+    };
+    let mut peak = gap(a).max(gap(b)).max(gap(c));
+    for (p, q) in [(a, b), (b, c), (c, a)] {
+        for (s, t, low, high) in [
+            (p.x, q.x, 0, nx - 1),
+            (p.y, q.y, 0, nz - 1),
+            (p.x - p.y, q.x - q.y, 1 - nz, nx - 1),
+        ] {
+            let start = (s.min(t).floor() as i32).saturating_add(1).max(low);
+            let end = (s.max(t).ceil() as i32).min(high + 1);
+            for k in start..end {
+                peak = peak.max(gap(p.lerp(q, (k as f32 - s) / (t - s))));
+            }
+        }
+    }
+    // Grid vertices strictly inside the triangle can also be local peaks.
+    let (ab, ac) = ((b - a).truncate(), (c - a).truncate());
+    let area = ab.perp_dot(ac);
+    if area.abs() > 1e-10 {
+        let lo = a.min(b).min(c).ceil().as_ivec3();
+        let hi = a.max(b).max(c).floor().as_ivec3();
+        for j in lo.y.max(0)..=hi.y.min(nz - 1) {
+            for i in lo.x.max(0)..=hi.x.min(nx - 1) {
+                let ap = Vec2::new(i as f32, j as f32) - a.truncate();
+                let (u, v) = (ap.perp_dot(ac) / area, ab.perp_dot(ap) / area);
+                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                    peak = peak.max(height.at(i, j) - (a.z + u * (b.z - a.z) + v * (c.z - a.z)));
+                }
+            }
+        }
+    }
+    peak
+}
+
 fn drape(c: &mut Cook) -> CookResult {
     let input = c.geometry("shapes")?;
     let terrain: Arc<HeightField> = heightfield(c, "terrain")?;
@@ -269,6 +320,7 @@ fn drape(c: &mut Cook) -> CookResult {
     let mut inside: Vec<f32> = Vec::new();
     let mut uvs: Vec<Vec2> = Vec::new();
     let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut ribbons = Vec::new();
     for shape in shapes(&input) {
         let first = flat.len() as u32;
         if shape.closed {
@@ -308,7 +360,7 @@ fn drape(c: &mut Cook) -> CookResult {
             }
             flat.extend(local);
         } else {
-            let half = (shape.width.unwrap_or(c.f32("half_width")) + grow).max(0.01);
+            let half = (shape.width.map_or(c.f32("half_width"), |w| w * 0.5) + grow).max(0.01);
             let line = resample(&shape.points, false, spacing);
             if line.len() < 2 {
                 continue;
@@ -331,6 +383,7 @@ fn drape(c: &mut Cook) -> CookResult {
                 }
             }
             let row = across as u32 + 1;
+            let start = triangles.len();
             for i in 0..line.len() as u32 - 1 {
                 for k in 0..across as u32 {
                     let (a, b) = (first + i * row + k, first + i * row + k + 1);
@@ -339,6 +392,9 @@ fn drape(c: &mut Cook) -> CookResult {
                     triangles.push([b, d, e]);
                 }
             }
+            if offset > 0.0 && crown >= 0.0 {
+                ribbons.push(start..triangles.len());
+            }
         }
     }
     let mut geo = Geometry::new();
@@ -346,6 +402,23 @@ fn drape(c: &mut Cook) -> CookResult {
         let lift = crown * wurld_core::math::smoothstep(0.0, crown_width, d);
         Vec3::new(p.x, height.linear(p.x, p.y) + offset + lift, p.y)
     }));
+    if !ribbons.is_empty() {
+        // Reserve a quarter of the lift between samples. Share each
+        // correction across neighbours without adding any triangles.
+        let mut raise = vec![0.0f32; flat.len()];
+        for range in ribbons {
+            for &tri in &triangles[range] {
+                let points = tri.map(|i| geo.positions()[i as usize]);
+                let correction = penetration(height, points) + offset * 0.25;
+                for i in tri {
+                    raise[i as usize] = raise[i as usize].max(correction);
+                }
+            }
+        }
+        for (p, dy) in geo.positions_mut().iter_mut().zip(raise) {
+            p.y += dy;
+        }
+    }
     for [a, b, d] in triangles {
         // Face up whichever way the outline or the ribbon was drawn.
         let (pa, pb, pd) = (flat[a as usize], flat[b as usize], flat[d as usize]);
