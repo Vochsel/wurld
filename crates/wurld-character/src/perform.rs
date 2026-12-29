@@ -63,6 +63,17 @@ fn blink(t: f32) -> f32 {
 }
 
 impl Performance {
+    /// Reads a performance and checks the names of its face channels.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let p: Self = serde_json::from_str(text).map_err(|e| format!("performance: {e}"))?;
+        for name in p.keys.iter().flat_map(|k| k.face.keys()) {
+            if !Expression::is_channel(name) {
+                return Err(format!("performance: `{name}` is not a face channel"));
+            }
+        }
+        Ok(p)
+    }
+
     /// The value of a track at `t`, easing between the keys that set it.
     fn track<T: Copy>(&self, t: f32, start: T, get: impl Fn(&Key) -> Option<T>, mix: impl Fn(T, T, f32) -> T) -> T {
         let mut value = start;

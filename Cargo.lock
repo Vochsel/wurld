@@ -474,6 +474,7 @@ name = "wurld-nodes"
 version = "0.1.0"
 dependencies = [
  "wurld-anim",
+ "wurld-character",
  "wurld-core",
  "wurld-fx",
  "wurld-graph",

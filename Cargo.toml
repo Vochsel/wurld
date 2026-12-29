@@ -13,6 +13,7 @@ wurld-core = { path = "crates/wurld-core" }
 wurld-graph = { path = "crates/wurld-graph" }
 wurld-nodes = { path = "crates/wurld-nodes" }
 wurld-anim = { path = "crates/wurld-anim" }
+wurld-character = { path = "crates/wurld-character", default-features = false }
 wurld-fx = { path = "crates/wurld-fx" }
 wurld-render = { path = "crates/wurld-render" }
 wurld-gpu = { path = "crates/wurld-gpu" }

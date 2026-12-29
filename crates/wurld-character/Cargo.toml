@@ -7,7 +7,6 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-default = ["parallel"]
 parallel = ["dep:rayon"]
 
 [dependencies]
@@ -19,3 +18,8 @@ rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
 wurld-render.workspace = true
+rayon.workspace = true
+
+[[example]]
+name = "lookdev"
+required-features = ["parallel"]

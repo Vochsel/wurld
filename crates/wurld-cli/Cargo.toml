@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 wurld-core.workspace = true
 wurld-graph = { workspace = true, features = ["parallel"] }
-wurld-nodes.workspace = true
+wurld-nodes = { workspace = true, features = ["parallel"] }
 wurld-anim.workspace = true
 wurld-render = { workspace = true, features = ["parallel"] }
 wurld-gpu.workspace = true
