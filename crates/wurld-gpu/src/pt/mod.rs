@@ -36,7 +36,7 @@ pub(crate) const MATERIAL_QUADS: u32 = 11;
 /// the eight a WebGPU shader stage may bind.
 const MOST_PAGES: u64 = 7;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PtOptions {
     /// Take a software adapter (Mesa's lavapipe, SwiftShader) when there is no other.
     /// Without this, [`PathTracer::new`] fails on a machine that has no graphics hardware,
@@ -48,16 +48,6 @@ pub struct PtOptions {
     /// Pixels along the side of the square a single dispatch covers, so that a heavy
     /// frame is a number of short jobs to the GPU rather than one long one. 0 picks.
     pub tile: u32,
-}
-
-impl Default for PtOptions {
-    fn default() -> Self {
-        Self {
-            allow_software: false,
-            page_bytes: 0,
-            tile: 0,
-        }
-    }
 }
 
 /// What the device is, for reports.
@@ -81,6 +71,10 @@ struct Loaded {
 
 /// A progressive path tracer on a graphics device.
 pub struct PathTracer {
+    /// Kept for as long as the device: a browser stops answering a device whose instance is gone.
+    _instance: wgpu::Instance,
+    /// The first error the device reported by itself: a lost device, or a call it refused.
+    trouble: Arc<Mutex<Option<String>>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     info: AdapterInfo,
@@ -162,9 +156,21 @@ fn pack_materials(materials: &[Arc<Material>], alphas: &[f32], shadow_alphas: &[
     words
 }
 
+/// Whether an adapter that does not call itself a CPU is one by its name: browsers report
+/// SwiftShader, and some drivers lavapipe, as an ordinary device.
+fn software_name(info: &wgpu::AdapterInfo) -> bool {
+    let text = format!("{} {} {}", info.name, info.driver, info.driver_info).to_lowercase();
+    ["swiftshader", "llvmpipe", "lavapipe", "software", "basic render"]
+        .iter()
+        .any(|name| text.contains(name))
+}
+
+/// What a callback leaves for [`Mapped`], and who to wake.
+type MappedState = Arc<Mutex<(Option<Result<(), wgpu::BufferAsyncError>>, Option<Waker>)>>;
+
 /// Resolves when a buffer has been mapped, also where nothing can block (a browser).
 struct Mapped {
-    state: Arc<Mutex<(Option<Result<(), wgpu::BufferAsyncError>>, Option<Waker>)>>,
+    state: MappedState,
 }
 
 impl std::future::Future for Mapped {
@@ -209,7 +215,7 @@ impl PathTracer {
         let info = AdapterInfo {
             name: found.name.clone(),
             backend: backend_name(found.backend),
-            software: found.device_type == wgpu::DeviceType::Cpu,
+            software: found.device_type == wgpu::DeviceType::Cpu || software_name(&found),
         };
         if info.software && !options.allow_software {
             return Err(GpuError::NoAdapter(format!(
@@ -252,7 +258,20 @@ impl PathTracer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let trouble = Arc::new(Mutex::new(None::<String>));
+        let noted = trouble.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            let mut first = noted.lock().expect("no panics hold this lock");
+            first.get_or_insert(format!("the graphics device was lost ({reason:?}): {message}"));
+        });
+        let noted = trouble.clone();
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            let mut first = noted.lock().expect("no panics hold this lock");
+            first.get_or_insert(error.to_string());
+        }));
         Ok(Self {
+            _instance: instance,
+            trouble,
             device,
             queue,
             info,
@@ -461,6 +480,24 @@ impl PathTracer {
         Ok(())
     }
 
+    /// Resolves when everything queued by [`Self::step`] has been traced. Natively `step`
+    /// has already waited; in a browser it only queues, and a host awaits this between
+    /// steps so that the work it has asked for stays short.
+    pub async fn wait(&self) {
+        let state = Arc::new(Mutex::new((None, None::<Waker>)));
+        let shared = state.clone();
+        self.queue.on_submitted_work_done(move || {
+            let mut state = shared.lock().expect("no panics hold this lock");
+            state.0 = Some(Ok(()));
+            if let Some(waker) = state.1.take() {
+                waker.wake();
+            }
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = Mapped { state }.await;
+    }
+
     async fn read_accumulation(&self) -> Result<(Vec<[f32; 4]>, &Loaded), GpuError> {
         let Some(loaded) = &self.loaded else {
             return Err(GpuError::Device("no scene is loaded".into()));
@@ -488,7 +525,11 @@ impl PathTracer {
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(device_error)?;
-        Mapped { state }.await.map_err(device_error)?;
+        if let Err(error) = (Mapped { state }).await {
+            // What went wrong before says more than that the read failed.
+            let earlier = self.trouble.lock().expect("no panics hold this lock").clone();
+            return Err(device_error(earlier.unwrap_or_else(|| error.to_string())));
+        }
         let quads: Vec<[f32; 4]> =
             bytemuck::pod_collect_to_vec(&staging.get_mapped_range(..).map_err(device_error)?[..]);
         staging.unmap();

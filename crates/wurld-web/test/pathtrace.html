@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- A page for trying and testing the progressive path tracer of wurld-web. Served by
+     pathtrace.mjs, which also builds ./pkg. Query: device=auto|gpu|cpu, size=96x54,
+     samples=8, workers=0|n (CPU: n workers share the tiles), place=<id>. -->
+<meta charset="utf-8" />
+<title>WURLD path trace</title>
+<style>
+  body { background: #181818; color: #ddd; font: 13px system-ui, sans-serif; margin: 12px; }
+  canvas { image-rendering: pixelated; width: 640px; background: #000; display: block; margin-bottom: 8px; }
+</style>
+<canvas id="view"></canvas>
+<div id="status">loading</div>
+<script type="module" src="./pathtrace.js"></script>

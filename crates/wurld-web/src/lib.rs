@@ -10,6 +10,10 @@
 //! `{"ok":false,"error":{...}}` instead of throwing, and the error names the
 //! node, parameter or input it is about.
 //!
+//! A [`PathTrace`] path traces the session's scene a step at a time: on the GPU where the
+//! browser has WebGPU, where the picture gains samples, else on the CPU, where it fills
+//! tile by tile (see [`trace`]).
+//!
 //! Cooking is one call that runs to completion. Hosts keep their interface
 //! live by running the session in a worker (`web/src/engine/worker.ts`) and
 //! drawing to an `OffscreenCanvas` from there; on the main thread a host can
@@ -17,6 +21,7 @@
 
 mod engine;
 pub mod preview;
+pub mod trace;
 
 pub use engine::{Engine, error_json, scene_info, top_node};
 use wasm_bindgen::prelude::*;
@@ -279,6 +284,181 @@ impl Viewport {
             s.frames,
             self.renderer.settings().msaa
         )
+    }
+}
+
+/// A progressive path trace of a session's scene. Made by [`create_path_trace`].
+///
+/// ```js
+/// const pt = await createPathTrace(session, 640, 360, 64, cameraJson, time, 'auto')
+/// while (!pt.done()) {
+///   await pt.step()                       // a few samples (GPU) or one tile (CPU)
+///   context.putImageData(new ImageData(new Uint8ClampedArray(await pt.pixels()), 640, 360), 0, 0)
+/// }
+/// pt.free()
+/// ```
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub struct PathTrace {
+    cpu: Option<trace::CpuTrace>,
+    gpu: Option<wurld_gpu::pt::PathTracer>,
+    samples: u32,
+    exposure: f32,
+    adapter: String,
+}
+
+/// Starts a path trace of the scene on show. `camera` is JSON, or empty for the scene's
+/// first camera. `device` is `auto` (WebGPU on graphics hardware, else the CPU), `gpu`
+/// (WebGPU on whatever adapter the browser offers; an error without one) or `cpu`.
+///
+/// The call builds the scene for tracing, which for a large place takes seconds; run it
+/// in a worker. A trace is of the scene as it was: start another after a cook.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(js_name = createPathTrace)]
+pub async fn create_path_trace(
+    session: &Session,
+    width: u32,
+    height: u32,
+    samples: u32,
+    camera: String,
+    time: f32,
+    device: String,
+) -> Result<PathTrace, JsError> {
+    let (scene, _) = session
+        .engine
+        .scene()
+        .ok_or_else(|| JsError::new("nothing has been cooked yet"))?;
+    let settings = trace::trace_settings(width, height, samples, &camera, time).map_err(js_error)?;
+    let mut made = PathTrace {
+        cpu: None,
+        gpu: None,
+        samples: settings.samples,
+        exposure: scene.environment.exposure,
+        adapter: "cpu".into(),
+    };
+    match device.as_str() {
+        "cpu" => {}
+        "auto" | "gpu" => {
+            {
+                let options = wurld_gpu::pt::PtOptions {
+                    allow_software: device == "gpu",
+                    ..Default::default()
+                };
+                let opened = match wurld_gpu::pt::PathTracer::new(options).await {
+                    Ok(mut tracer) => tracer.set_scene(scene, &settings).map(|()| tracer),
+                    Err(error) => Err(error),
+                };
+                match opened {
+                    Ok(tracer) => {
+                        made.adapter = tracer.adapter().name.clone();
+                        made.gpu = Some(tracer);
+                        return Ok(made);
+                    }
+                    // `auto` falls back: no WebGPU, a software adapter, or a scene too large.
+                    Err(error) if device == "gpu" => return Err(JsError::new(&error.to_string())),
+                    Err(_) => {}
+                }
+            }
+        }
+        other => {
+            return Err(JsError::new(&format!(
+                "`{other}` is not a device; write auto, cpu or gpu"
+            )));
+        }
+    }
+    made.cpu = Some(trace::CpuTrace::new(scene, &settings));
+    Ok(made)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+impl PathTrace {
+    /// `gpu` or `cpu`: where this trace runs.
+    pub fn device(&self) -> String {
+        if self.cpu.is_some() { "cpu" } else { "gpu" }.into()
+    }
+
+    /// The graphics adapter's name, or `cpu`.
+    pub fn adapter(&self) -> String {
+        self.adapter.clone()
+    }
+
+    /// Does a little more and resolves to the progress, 0 to 1. On the GPU: `budget` more
+    /// samples through every pixel (0 picks: 1 at first, then 4). On the CPU: the next
+    /// tile, at the full sample count; `budget` is ignored.
+    pub async fn step(&mut self, budget: u32) -> Result<f32, JsError> {
+        if let Some(tracer) = &mut self.gpu {
+            let done = tracer.samples_done();
+            let most = self.samples.saturating_sub(done);
+            let wanted = if budget > 0 {
+                budget
+            } else if done == 0 {
+                1
+            } else {
+                4
+            };
+            tracer
+                .step(wanted.min(most))
+                .map_err(|e| JsError::new(&e.to_string()))?;
+            tracer.wait().await;
+            return Ok(self.progress());
+        }
+        if let Some(cpu) = &mut self.cpu {
+            cpu.step();
+        }
+        Ok(self.progress())
+    }
+
+    /// How far the trace is, 0 to 1: samples of the count asked for, or tiles of the frame.
+    pub fn progress(&self) -> f32 {
+        if let Some(tracer) = &self.gpu {
+            return tracer.samples_done() as f32 / self.samples.max(1) as f32;
+        }
+        self.cpu.as_ref().map_or(1.0, trace::CpuTrace::progress)
+    }
+
+    pub fn done(&self) -> bool {
+        self.progress() >= 1.0
+    }
+
+    /// The picture so far through the default grade: RGBA8, sRGB, rows from the top. On the
+    /// CPU, pixels of tiles not traced yet have alpha 0.
+    pub async fn pixels(&self) -> Result<Vec<u8>, JsError> {
+        if let Some(tracer) = &self.gpu {
+            let beauty = tracer.read_beauty().await.map_err(|e| JsError::new(&e.to_string()))?;
+            return Ok(trace::graded(&beauty, self.exposure));
+        }
+        Ok(self.cpu.as_ref().map(trace::CpuTrace::pixels).unwrap_or_default())
+    }
+
+    /// CPU only, for sharing a frame between workers: how many tiles the frame has (0 on the GPU).
+    #[wasm_bindgen(js_name = tileCount)]
+    pub fn tile_count(&self) -> u32 {
+        self.cpu.as_ref().map_or(0, trace::CpuTrace::tile_count)
+    }
+
+    /// CPU only: a tile's `[x, y, width, height]`.
+    #[wasm_bindgen(js_name = tileRect)]
+    pub fn tile_rect(&self, index: u32) -> Vec<u32> {
+        self.cpu
+            .as_ref()
+            .map_or(Vec::new(), |cpu| cpu.tile_rect(index).to_vec())
+    }
+
+    /// CPU only: traces a tile and returns its linear RGB without keeping it. A worker
+    /// posts the result to the worker that gathers the frame.
+    #[wasm_bindgen(js_name = renderTile)]
+    pub fn render_tile(&self, index: u32) -> Vec<f32> {
+        self.cpu.as_ref().map_or(Vec::new(), |cpu| cpu.render_tile(index))
+    }
+
+    /// CPU only: puts a tile another worker traced into this frame; `step` then skips it.
+    #[wasm_bindgen(js_name = putTile)]
+    pub fn put_tile(&mut self, index: u32, rgb: Vec<f32>) -> Result<(), JsError> {
+        match &mut self.cpu {
+            Some(cpu) => cpu.put_tile(index, &rgb).map_err(js_error),
+            None => Err(JsError::new("tiles belong to a CPU trace")),
+        }
     }
 }
 
