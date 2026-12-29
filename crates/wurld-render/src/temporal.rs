@@ -229,7 +229,9 @@ pub fn accumulate(centre: &TemporalFrame, others: &[(i32, &TemporalFrame)], reac
                     sum[1] + other.motion[j][1] * weight,
                 ]
             });
-            let error = 0.5 * step.abs() * (there[0] - mx).hypot(there[1] - my) / PATH_ERROR;
+            let error =
+                0.5 * step.abs() * ((there[0] - mx) * (there[0] - mx) + (there[1] - my) * (there[1] - my)).sqrt()
+                    / PATH_ERROR;
             let on_path = 1.0 / (1.0 + 2.0 * error * error);
             let allowed = AGREE * (centre.soft_noise[i] + fetch1(&other.soft_noise, &place)).sqrt()
                 + AGREE_LEVEL * (level + 0.02);
@@ -283,14 +285,11 @@ pub fn accumulate(centre: &TemporalFrame, others: &[(i32, &TemporalFrame)], reac
         )
     };
     let pixels = crate::rows(w as u32, h as u32, &pixel);
-    let fill = |image: &mut Image, which: fn(&([f32; 4], [f32; 4], [f32; 4], f32)) -> [f32; 4]| {
-        for (p, q) in image.pixels.iter_mut().zip(&pixels) {
-            *p = which(q);
-        }
-    };
-    fill(&mut out.beauty, |q| q.0);
-    fill(&mut out.albedo, |q| q.1);
-    fill(&mut out.normal, |q| q.2);
+    for (i, q) in pixels.iter().enumerate() {
+        out.beauty.pixels[i] = q.0;
+        out.albedo.pixels[i] = q.1;
+        out.normal.pixels[i] = q.2;
+    }
     out.variance = pixels.iter().map(|q| q.3).collect();
     out
 }
