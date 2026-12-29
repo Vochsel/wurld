@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
+use wurld_core::material::Fibre;
+use wurld_core::math::{exp, ln};
 use wurld_core::{
     Aabb, AttribClass, Environment, Geometry, Light, Mat4, Material, Pattern, PatternSpace, PrimKind, Scene, Vec3,
     Vec4, names,
@@ -38,6 +40,8 @@ pub(crate) struct MaterialUniform {
     pub pattern_a: [f32; 4],
     pub pattern_b: [f32; 4],
     pub pattern_color: [f32; 4],
+    pub scatter: [f32; 4],
+    pub layers: [f32; 4],
 }
 
 #[repr(C)]
@@ -117,6 +121,13 @@ fn material_uniform(material: &Material) -> MaterialUniform {
         pattern_a: [0.0; 4],
         pattern_b: [0.0; 4],
         pattern_color: [0.0; 4],
+        scatter: v4(material.scatter_radius, material.shell as u32 as f32),
+        layers: [
+            material.coat,
+            material.coat_roughness,
+            material.sheen,
+            material.sheen_roughness,
+        ],
     };
     if let Some(layer) = &material.pattern {
         let (i, a) = pack_pattern(&layer.pattern);
@@ -667,6 +678,19 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
     }
 }
 
+/// The colour of a mass of fibres with a tint on top of the pigment: the fit of
+/// Chiang et al. 2016 that the path tracer's fibres use, read the other way.
+fn mass_color(fibre: &Fibre, tint: Vec3) -> Vec3 {
+    let b = fibre.radial_roughness;
+    let b2 = b * b;
+    let k = 5.969 - 0.215 * b + 2.532 * b2 - 10.73 * b2 * b + 5.574 * b2 * b2 + 0.245 * b2 * b2 * b;
+    let amount = -ln((1.0 - fibre.melanin).max(1e-4));
+    let pigment = Vec3::new(0.419, 0.697, 1.37).lerp(Vec3::new(0.187, 0.4, 1.05), fibre.redness) * amount;
+    // Strands lit from outside look brighter than the inside of the mass the fit describes.
+    let through = |pigment: f32| (2.4 * exp(-k * pigment.sqrt())).min(1.0);
+    Vec3::new(through(pigment.x), through(pigment.y), through(pigment.z)) * tint
+}
+
 /// Bare points with `pscale` become particles, by the same rule as the path tracer; polylines become ribbons.
 fn curves_and_points(geometry: &Geometry) -> (Vec<LocalSprite>, Vec<RibbonVertex>, Vec<u32>) {
     let points = geometry.points();
@@ -711,9 +735,17 @@ fn curves_and_points(geometry: &Geometry) -> (Vec<LocalSprite>, Vec<RibbonVertex
         if geometry.prim_kind(prim) != PrimKind::Polyline || line.len() < 2 {
             continue;
         }
-        let glow = prim_materials
-            .and_then(|m| geometry.materials.get(m.get(prim)))
-            .map_or(Vec3::ZERO, |m| m.emission);
+        let material = prim_materials.and_then(|m| geometry.materials.get(m.get(prim)));
+        let glow = material.map_or(Vec3::ZERO, |m| m.emission);
+        let base_color = material.map_or(Vec3::ONE, |m| m.base_color);
+        // Hair and yarn are solid; trails and sparks glow or fade and are blended.
+        let solid = glow == Vec3::ZERO && emission.is_none() && alphas.is_none() && ages.is_none();
+        let fibre = material.and_then(|m| m.fibre.as_ref());
+        let kind = match fibre {
+            Some(_) if solid => 2.0,
+            _ if solid => 1.0,
+            _ => 0.0,
+        };
         let base = vertices.len() as u32;
         for (i, &point) in line.iter().enumerate() {
             let p = point as usize;
@@ -722,13 +754,18 @@ fn curves_and_points(geometry: &Geometry) -> (Vec<LocalSprite>, Vec<RibbonVertex
             let tangent = (after - before).normalize_or_zero();
             let half = 0.5 * widths.map_or_else(|| scales.map_or(0.02, |s| s[p] * 2.0), |w| w[p]);
             let color = colors.map_or(Vec3::ONE, |c| c[p]);
+            let color = match fibre {
+                Some(fibre) if kind == 2.0 => mass_color(fibre, color),
+                _ => color * base_color,
+            };
+            let along = i as f32 / (line.len() - 1) as f32;
             let glow = glow + emission.map_or(Vec3::ZERO, |e| e[p]);
             for side in [-1.0, 1.0] {
                 vertices.push(RibbonVertex {
                     position: positions[p].extend(half * side).to_array(),
                     tangent: tangent.extend(alpha(p)).to_array(),
-                    color: color.extend(0.0).to_array(),
-                    glow: glow.extend(0.0).to_array(),
+                    color: color.extend(kind).to_array(),
+                    glow: glow.extend(along).to_array(),
                 });
             }
             if i > 0 {
@@ -764,7 +801,12 @@ fn add_curves_and_points(
         RibbonVertex {
             position: p.extend(v.position[3] * scale).to_array(),
             tangent: t.extend(v.tangent[3]).to_array(),
-            color: [v.color[0] * tint.x, v.color[1] * tint.y, v.color[2] * tint.z, 0.0],
+            color: [
+                v.color[0] * tint.x,
+                v.color[1] * tint.y,
+                v.color[2] * tint.z,
+                v.color[3],
+            ],
             glow: v.glow,
         }
     }));
