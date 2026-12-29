@@ -16,12 +16,21 @@
     {"name": "hour", "type": "float", "default": 7.75, "min": 0, "max": 24, "doc": "Local hour of day at 28.8 S on 28 December. Sets where the sun stands."},
     {"name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "coastal", "mist", "overcast", "rain", "golden_hour", "night"], "doc": "The sky: clear, scattered coastal cloud, valley mist, overcast, rain, a low evening sun, or moonlight."},
     {"name": "erosion", "type": "int", "default": 120000, "min": 0, "max": 1000000, "doc": "Raindrops that carve the hillsides. 0 leaves the smooth legacy ground."},
-    {"name": "tree_lod", "type": "int", "default": 2, "min": 0, "max": 3, "doc": "Level of detail of the trees: 0 hero, 1 mid, 2 far, 3 distant stand-ins."}
+    {"name": "tree_lod", "type": "int", "default": 2, "min": 0, "max": 3, "doc": "Level of detail of the trees: 0 hero, 1 mid, 2 far, 3 distant stand-ins."},
+    {"name": "wind", "type": "string", "default": "3", "doc": "Wind speed in metres per second: a number, or keys over the shot as `seconds:value` (`0:3 2:14 5:6` is a gust rising and passing). 3 is a light breeze, 8 fresh, 14 a gale."},
+    {"name": "wind_direction", "type": "string", "default": "115", "doc": "Compass bearing the wind blows towards, in degrees: a number or keys."},
+    {"name": "gustiness", "type": "string", "default": "0.6", "doc": "0 is steady air; 1 swings between lulls and gusts of twice the mean. Gusts travel downwind through the trees."}
   ],
   "nodes": {
+    "trees_blown": {"type": "wind", "inputs": {"geometry": "trees"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}, "note": "Wind is keyed per shot through the place's `wind`, `wind_direction` and `gustiness`. Every tree, reed and tussock leans and shakes with the gust passing over it, and carries velocities for motion blur."},
+    "far_trees_blown": {"type": "wind", "inputs": {"geometry": "far_trees"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
+    "reeds_blown": {"type": "wind", "inputs": {"geometry": "reeds"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
+    "ferns_blown": {"type": "wind", "inputs": {"geometry": "ferns"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
+    "tufts_blown": {"type": "wind", "inputs": {"geometry": "tufts"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
+    "tussocks_blown": {"type": "wind", "inputs": {"geometry": "tussocks"}, "params": {"speed": "=ch(\"../wind\")", "direction": "=ch(\"../wind_direction\")", "gustiness": "=ch(\"../gustiness\")", "gust_size": 45, "variants": 3}},
     "assembled": {
       "type": "scene_output",
-      "inputs": {"geometry": ["ground", "trees", "stones", "pebbles", "reeds", "ferns", "tufts", "tussocks", "far_trees"], "water": "river"}
+      "inputs": {"geometry": ["ground", "trees_blown", "stones", "pebbles", "reeds_blown", "ferns_blown", "tufts_blown", "tussocks_blown", "far_trees_blown"], "water": "river"}
     },
     "bank": {
       "type": "hf_noise",
