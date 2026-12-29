@@ -615,7 +615,10 @@ fn build_chunks(
     let extent = Aabb::from_points(items.iter().map(|i| &i.centre));
     let size = extent.size().max(Vec3::splat(1e-3));
     // About 128 chunks a draw, so a few hundred tests cull millions of instances.
-    let chunk_size = (items.len() / 128).next_power_of_two().clamp(8, 4096);
+    // A heavy mesh, such as a whole tree, is a chunk of its own: each is culled and sized
+    // by itself, so a ceiling on triangles keeps the near ones.
+    let least = if mesh.triangles >= 2000 { 1 } else { 8 };
+    let chunk_size = (items.len() / 128).next_power_of_two().clamp(least, 4096);
     for (n, item) in items.iter_mut().enumerate() {
         let u = ((item.centre.x - extent.min.x) / size.x * 65535.0) as u32;
         let v = ((item.centre.z - extent.min.z) / size.z * 65535.0) as u32;

@@ -205,7 +205,6 @@ pub(crate) struct Inner {
     layouts: SceneLayouts,
     frame_parts: FrameParts,
     frame_buffer: wgpu::Buffer,
-    frame_stride: u32,
     frame_bind_group: wgpu::BindGroup,
     black: wgpu::TextureView,
     shadow_view: wgpu::TextureView,
@@ -457,7 +456,34 @@ impl View {
             }
         }
         if limit > 0 {
-            // A ceiling: the largest on screen first, and nothing once it is reached.
+            // A ceiling. First every chunk is thinned, the small on screen the most: a wood
+            // keeps its near trees and loses some of the far ones, not whole kinds of thing.
+            let weigh = |picks: &[(u32, u32, u32, f32)], k: f32| -> usize {
+                picks
+                    .iter()
+                    .map(|p| {
+                        let keep = (k * p.3).min(1.0);
+                        ((p.2 as f32 * keep).ceil() as usize).max(1) * scene.draws[p.0 as usize].triangles as usize
+                    })
+                    .sum()
+            };
+            // Where even one of each chunk is too much, thinning cannot do it: see below.
+            if weigh(&picks, f32::MAX) > limit && weigh(&picks, 0.0) <= limit {
+                // The share kept is `k` times the size in pixels, at most all: find `k`.
+                let (mut low, mut high) = (0.0f32, 1.0f32);
+                for _ in 0..24 {
+                    let k = (low + high) * 0.5;
+                    if weigh(&picks, k) > limit {
+                        high = k;
+                    } else {
+                        low = k;
+                    }
+                }
+                for pick in &mut picks {
+                    pick.2 = ((pick.2 as f32 * (low * pick.3).min(1.0)).ceil() as u32).max(1);
+                }
+            }
+            // Otherwise the largest on screen come first, and nothing once it is reached.
             let mut order: Vec<usize> = (0..picks.len()).collect();
             order.sort_by(|&a, &b| picks[b].3.total_cmp(&picks[a].3).then(a.cmp(&b)));
             let mut left = limit;
@@ -818,7 +844,6 @@ impl Inner {
             layouts,
             frame_parts,
             frame_buffer,
-            frame_stride,
             frame_bind_group,
             black,
             shadow_view,
@@ -2073,6 +2098,8 @@ impl Inner {
         let limit = match (self.settings.triangle_limit, self.settings.quality) {
             (0, Quality::Auto) => 6_000_000,
             (0, Quality::Smooth) => 4_000_000,
+            // No machine draws the thousand million triangles a wood asks for.
+            (0, Quality::High) => 16_000_000,
             (limit, _) => limit,
         };
         let scale = height as f32 / (2.0 * tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5));

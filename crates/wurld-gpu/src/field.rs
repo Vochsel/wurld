@@ -242,7 +242,7 @@ impl WaterLevels {
             }
         }
         let mut texels = vec![0u16; n * n * 4];
-        for (texel, level) in texels.chunks_exact_mut(4).zip(&levels) {
+        for (texel, level) in texels.as_chunks_mut::<4>().0.iter_mut().zip(&levels) {
             texel[0] = f16_bits(*level);
         }
         Some(Self {

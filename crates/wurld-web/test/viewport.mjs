@@ -2,7 +2,7 @@
 // SwiftShader, so it runs without a GPU) and checks that each quality gives a picture:
 // no error, not black, not blank.
 //
-//   node crates/wurld-web/test/viewport.mjs [--no-build] [--auto] [--verbose] [place ...]
+//   node crates/wurld-web/test/viewport.mjs [--no-build] [--auto|--high] [--verbose] [--serve] [place ...]
 //
 // Screenshots land in test/out/viewport-<place>-<quality>.png.
 
@@ -85,7 +85,7 @@ const browser = await chromium.launch({
 mkdirSync(out, { recursive: true })
 const failures = []
 for (const place of places.length ? places : ['pebble-flat']) {
-  for (const quality of args.includes('--auto') ? ['auto'] : ['smooth', 'auto', 'high']) {
+  for (const quality of args.includes("--auto") ? ["auto"] : args.includes("--high") ? ["high"] : ["smooth", "auto", "high"]) {
     const page = await browser.newPage()
     const errors = []
     page.on('pageerror', (error) => errors.push(String(error)))

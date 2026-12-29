@@ -121,7 +121,8 @@ pub struct GpuSettings {
     /// A ceiling the budget does not have: the budget only thins what is small on screen,
     /// so a forest of heavy trees still draws hundreds of millions of triangles. Beyond
     /// this many, the instances smallest on screen are left out altogether: the distance
-    /// of a heavy place empties. For software rasterisers and tests. 0 is no ceiling.
+    /// of a heavy place thins and then empties. 0 is the ceiling of the quality: 4 million
+    /// at `smooth`, 6 at `auto`, 16 at `high`.
     pub triangle_limit: usize,
     /// Most mesh placements to keep on the GPU. A scene with more (a forest
     /// of trees with leaves) is thinned as [`flat::flatten`] describes.

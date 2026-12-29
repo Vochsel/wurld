@@ -112,7 +112,6 @@ pub(crate) struct Fine {
     /// Half size: clouds (light, and in alpha what they let through) and sunlit air.
     pub cloud: wgpu::TextureView,
     pub shaft: wgpu::TextureView,
-    pub half: (u32, u32),
     pub air_group: wgpu::BindGroup,
     pub composite_group: wgpu::BindGroup,
     /// A copy of the opaque scene for water to look through and reflect.
@@ -220,7 +219,6 @@ impl Targets {
                 ao,
                 cloud,
                 shaft,
-                half,
                 copy,
                 history,
                 glow,
