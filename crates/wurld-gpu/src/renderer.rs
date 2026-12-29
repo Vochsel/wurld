@@ -423,7 +423,11 @@ impl Inner {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("wurld"),
-                required_limits: base.using_resolution(adapter.limits()),
+                // The hair of a few characters goes past the default size of a buffer.
+                required_limits: wgpu::Limits {
+                    max_buffer_size: adapter.limits().max_buffer_size,
+                    ..base.using_resolution(adapter.limits())
+                },
                 ..Default::default()
             })
             .await
