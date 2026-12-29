@@ -6,7 +6,8 @@
 //! shapes. They work on any [`Head`], and hair, lashes and brows follow by
 //! going through the same function as the skin.
 
-use crate::head::{EyePoint, Head};
+use crate::eye::cornea_bulge;
+use crate::head::{EyePoint, Head, libm_asin};
 use wurld_core::math::{exp, smoothstep};
 use wurld_core::{Quat, Vec3};
 
@@ -147,6 +148,8 @@ struct Side {
     squint: f32,
     wide: f32,
     look_up: f32,
+    /// Which way the eye looks, with the outer side as +X on both sides.
+    gaze: Vec3,
     dimple: f32,
     frown: f32,
     lower_down: f32,
@@ -193,6 +196,11 @@ impl<'a> FaceRig<'a> {
                 squint: v("eyeSquint"),
                 wide: v("eyeWide"),
                 look_up: e.gaze(sign).1,
+                gaze: {
+                    let (yaw, pitch) = e.gaze(sign);
+                    let d = Quat::from_rotation_y(yaw) * (Quat::from_rotation_x(-pitch) * Vec3::Z);
+                    Vec3::new(d.x * sign, d.y, d.z)
+                },
                 dimple: v("mouthDimple"),
                 frown: v("mouthFrown"),
                 lower_down: v("mouthLowerDown"),
@@ -383,14 +391,16 @@ impl<'a> FaceRig<'a> {
     pub fn lash_point(&self, rest: Vec3, root_azimuth: f32, upper: bool) -> Vec3 {
         let side = if rest.x >= 0.0 { 1.0 } else { -1.0 };
         let e = self.head.around_eye(rest);
-        let shift = self.lid_shift(root_azimuth, upper, self.sides[usize::from(rest.x < 0.0)]);
-        self.head.from_eye(
+        let c = self.sides[usize::from(rest.x < 0.0)];
+        let shift = self.lid_shift(root_azimuth, upper, c);
+        let p = self.head.from_eye(
             EyePoint {
                 elevation: e.elevation + shift,
                 ..e
             },
             side,
-        )
+        );
+        self.over_cornea(p, side, c)
     }
 
     /// Slides the lids over the eyeball.
@@ -411,10 +421,11 @@ impl<'a> FaceRig<'a> {
         let inside = if upper { e.elevation < up } else { e.elevation > low };
         let follow = if inside { 1.0 } else { smoothstep(0.75, 0.0, past) };
         let moved = EyePoint {
-            elevation: e.elevation + shift * follow,
+            // Thicker skin turns less, but always about the eye: a straight path would cut into it.
+            elevation: e.elevation + shift * follow * near,
             ..e
         };
-        p += (h.from_eye(moved, side) - h.from_eye(e, side)) * near;
+        p += h.from_eye(moved, side) - h.from_eye(e, side);
         // Deformation elsewhere must not push the lid into the ball.
         let now = h.around_eye(p);
         let least = r * 1.012 + 0.02;
@@ -427,7 +438,20 @@ impl<'a> FaceRig<'a> {
                 side,
             );
         }
-        p
+        self.over_cornea(p, side, c) * near + p * (1.0 - near)
+    }
+
+    /// Lifts a point of a lid over the bulge of the cornea, wherever the eye looks.
+    fn over_cornea(&self, p: Vec3, side: f32, c: Side) -> Vec3 {
+        let out = (Vec3::new(p.x * side, p.y, p.z) - self.head.eye).normalize_or_zero();
+        let off = out.cross(c.gaze).length();
+        if out.dot(c.gaze) <= 0.0 {
+            return p;
+        }
+        // Slightly wider than any iris, to keep clear of its rim.
+        let t = libm_asin(off.min(1.0)) / 0.80;
+        let lift = self.head.shape.eye_radius * 1.1 * cornea_bulge(t);
+        p + Vec3::new(out.x * side, out.y, out.z) * lift
     }
 
     /// The rotation of an eyeball on this side.
@@ -480,6 +504,52 @@ mod tests {
         let open = gap(&Expression::default());
         let shut = gap(&Expression::default().with("eyeBlink", 1.0));
         assert!(open > 2.0 && shut < 0.15, "open {open}, shut {shut}");
+    }
+
+    #[test]
+    fn a_closed_lid_covers_the_cornea() {
+        let head = Head::new(FaceShape::default());
+        let r = head.shape.eye_radius;
+        for (yaw, pitch) in [(0.0, 0.0), (0.4, 0.0), (-0.4, -0.3), (0.2, 0.3)] {
+            let mut shut = Expression::default().with("eyeBlink", 1.0);
+            shut.look_one("Left", 1.0, yaw, pitch);
+            let rig = FaceRig::new(&head, &shut);
+            let gaze = rig.eye_rotation(&shut, 1.0) * Vec3::Z;
+            for i in 0..200 {
+                let (azimuth, k) = (-0.4 + 0.08 * (i % 10) as f32, (i / 10) as f32);
+                let (up, _) = head.lid_margins(azimuth);
+                let lid = EyePoint {
+                    azimuth,
+                    elevation: up + 0.01 + 0.03 * k,
+                    radius: r + 0.1,
+                };
+                let q = rig.point(head.from_eye(lid, 1.0)) - head.eye;
+                let t = libm_asin(q.normalize().cross(gaze).length().min(1.0)) / 43f32.to_radians();
+                let clear = q.length() - r * (1.0 + cornea_bulge(t));
+                assert!(clear > 0.0, "{clear} cm at {azimuth}, {k} looking {yaw}, {pitch}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blink_keeps_the_layers_of_the_lid_in_order() {
+        let head = Head::new(FaceShape::default());
+        let r = head.shape.eye_radius;
+        let shut = Expression::default().with("eyeBlink", 1.0);
+        let rig = FaceRig::new(&head, &shut);
+        let (up, _) = head.lid_margins(0.0);
+        let under = r * 1.012 + 0.02 + r * cornea_bulge(0.0);
+        for i in 0..40 {
+            for depth in [0.25, 0.6, 1.0, 1.4] {
+                let rest = EyePoint {
+                    azimuth: 0.0,
+                    elevation: up + 0.02 * i as f32,
+                    radius: r + depth,
+                };
+                let far = (rig.point(head.from_eye(rest, 1.0)) - head.eye).length();
+                assert!(far > under, "skin {depth} cm out ends {} cm out", far - r);
+            }
+        }
     }
 
     #[test]
