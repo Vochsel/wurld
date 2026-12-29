@@ -962,19 +962,33 @@ async function start() {
   }
 
   let revealed = false
+  let firstDrawn = 0
+  const probe = document.createElement('canvas')
+  probe.width = probe.height = 8
+  /** Whether a frame has reached the page: a drawn frame can take a moment to be shown. */
+  function onShow() {
+    firstDrawn ||= performance.now()
+    const g = probe.getContext('2d', { willReadFrequently: true })!
+    g.clearRect(0, 0, 8, 8)
+    g.drawImage(canvas, 0, 0, 8, 8)
+    return g.getImageData(0, 0, 8, 8).data.some((value, i) => i % 4 < 3 && value > 0)
+  }
   function loop(t: number) {
     if (page.loadError) return
-    const dt = clamp((t - last) * 0.001, 0, 0.07)
+    // Keys move by a capped step, so a stalled frame is not a leap; glides
+    // and flights keep to the clock.
+    const real = clamp((t - last) * 0.001, 0, 0.5)
+    const dt = Math.min(real, 0.07)
     last = t
     try {
       const phase = globe?.phase ?? null
       if (!phase || globe!.opacity < 1) {
         if (pending && !cooking) void recook()
-        if (tour && !tour.paused) seek(tour.time + dt)
-        if (nav.step(dt)) dirty = true
+        if (tour && !tour.paused) seek(tour.time + real)
+        if (nav.step(dt, real)) dirty = true
         strideLevel += ((nav.walking ? clamp(nav.strode / Math.max(dt, 1e-3) / 3, 0, 1) : 0) - strideLevel) * Math.min(1, dt * 6)
         if (!still) {
-          state.time += dt
+          state.time += real
           if (revealed) void animate()
         }
         // Water and cloud move, so frames keep coming unless asked for one still.
@@ -982,13 +996,13 @@ async function start() {
         dirty = false
         map?.update(nav.eye[0], nav.eye[2], nav.bearing())
       }
-      if (globe?.tick(dt)) {
+      if (globe?.tick(real)) {
         if (phase !== globe.phase) space()
         const h = globe.altitude
         el('distance').textContent = h > 2000 ? Math.round(h / 1000).toLocaleString('en-AU') + ' km' : Math.round(h) + ' m'
       }
       sound.scene?.frame(soundField())
-      if (!revealed && drawn > 0) {
+      if (!revealed && drawn > 0 && (onShow() || t - firstDrawn > 4000)) {
         revealed = true
         veil.classList.add('gone')
         page.ready = true

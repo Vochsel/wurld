@@ -54,6 +54,10 @@ export class Nav {
     this.listen()
   }
 
+  get gliding() {
+    return !!this.glide
+  }
+
   get moving() {
     return !!this.glide || this.pressed.size > 0 || this.pointers.size > 0
   }
@@ -136,11 +140,12 @@ export class Nav {
   }
 
   /** A frame's worth of glide and keys. Returns whether the camera changed. */
-  step(dt: number): boolean {
+  step(dt: number, real = dt): boolean {
     this.strode = 0
     if (this.glide) {
       const g = this.glide
-      g.t = Math.min(1, g.t + dt / g.seconds)
+      // A glide keeps to the clock even when frames are slow.
+      g.t = Math.min(1, g.t + real / g.seconds)
       const s = g.t * g.t * (3 - 2 * g.t)
       this.eye = mix(g.from.eye, g.to.eye, s)
       this.focus = mix(g.from.focus, g.to.focus, s)

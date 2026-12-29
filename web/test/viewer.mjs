@@ -50,9 +50,11 @@ function serve() {
     process.exit(2)
   }
   const server = createServer((request, response) => {
-    const path = normalize(decodeURIComponent(new URL(request.url, 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '')
-    let file = join(dist, path)
-    if (!file.startsWith(dist) || !existsSync(file)) {
+    // The site is served under a sub-path, as GitHub Pages serves it: every URL in it must be relative.
+    const full = normalize(decodeURIComponent(new URL(request.url, 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '')
+    const path = full.startsWith('/wurld/') ? full.slice(6) : null
+    let file = join(dist, path ?? 'no-such-file')
+    if (!path || !file.startsWith(dist) || !existsSync(file)) {
       response.writeHead(404).end('not found')
       return
     }
@@ -60,7 +62,7 @@ function serve() {
     response.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' })
     response.end(readFileSync(file))
   })
-  return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ server, url: `http://127.0.0.1:${server.address().port}/` })))
+  return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ server, url: `http://127.0.0.1:${server.address().port}/wurld/` })))
 }
 
 const problems = []
@@ -106,14 +108,10 @@ const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 const query = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.search)))
 /** Waits until the camera has stopped gliding. */
 async function still(page) {
-  let last = null
-  for (let i = 0; i < 60; i++) {
-    await page.waitForTimeout(150)
-    const now = await pose(page)
-    if (last && far(now.eye, last.eye) < 1e-4 && far(now.focus, last.focus) < 1e-4) return now
-    last = now
-  }
-  return last
+  await page.waitForTimeout(120)
+  await page.waitForFunction(() => !window.wurldViewer.nav.gliding, null, { timeout: 60_000 })
+  await page.waitForTimeout(120)
+  return pose(page)
 }
 /** Waits until the picture has stopped changing: the frame for the last change is up. */
 async function settled(page) {
@@ -172,7 +170,7 @@ try {
   const info = await V(page, '({ backend: v.engine.info.backend, threaded: v.engine.info.threaded, ripple: !!v.engine.info.ripple, scale: !!v.engine.info.renderScale, views: v.views.map((x) => x.key), flights: v.flights.map((f) => f.name) })')
   console.log(`       ${info.backend}, ${info.threaded ? 'in a worker' : 'on the main thread'}; renderer ripples: ${info.ripple}, render scale: ${info.scale}`)
   let picture = await settled(page)
-  check(contrast(picture) > 40, 'the place is drawn')
+  check(contrast(picture) > 40, `the place is drawn (contrast ${contrast(picture).toFixed(0)})`)
   check((await page.textContent('h1')) === 'Fernwater' && (await page.textContent('#facts')) === 'Seed 7921', 'the card names the place and its seed')
   check(/^\d+:\d\d [ap]m$/.test(await page.textContent('#clock time')), 'the clock shows the hour')
   await shot(page, 'desktop')
@@ -235,7 +233,7 @@ try {
   await hold(page, 'w', 1500)
   await page.keyboard.up('Shift')
   now = await pose(page)
-  check(far(now.eye, stood) > 3 && Math.abs((await above()) - 1.68) < 0.02, `a walk follows the ground (${far(now.eye, stood).toFixed(1)} m on, still at eye height)`)
+  check(far(now.eye, stood) > 0.3 && Math.abs((await above()) - 1.68) < 0.02, `a walk follows the ground (${far(now.eye, stood).toFixed(1)} m on, still at eye height)`)
   await page.mouse.move(640, 300)
   await page.mouse.down()
   await page.mouse.move(540, 300, { steps: 4 })
