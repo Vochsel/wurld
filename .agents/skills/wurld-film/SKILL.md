@@ -1,9 +1,30 @@
 ---
 name: wurld-film
-description: Make a whole film with WURLD from a brief, automatically. Runs the production pipeline (story, layout, assets, animation, fx, lighting, render, comp, edit, sound, deliver, QC) with `wurld make`, reads the review, fixes and repeats. Use for "make a film/animation/trailer of ...", to continue or re-render a production, or to find where a production stands. Points to the other wurld-* skills for each department.
+description: Make a whole film with WURLD from a brief, automatically. Runs the production pipeline (story, layout, assets, animation, fx, lighting, render, comp, edit, sound, deliver, QC) with `wurld make`, reads the review, fixes and repeats. Use for "make a film/animation/trailer of ...", to continue or re-render a production, or to find where a production stands. Includes the Teven WebGPU Max reel and points to the other wurld-* skills for each department.
 ---
 
 # Make a film
+
+## Capture Teven with the Rust viewport
+
+For the nine-hole showcase, use the [WebGPU film workflow](../../../docs/ARCHITECTURE.md#a-teven-film-from-the-realtime-renderer). It uses the [same survey as the Three.js course](../wurld-place/SKILL.md#survey-sources-and-teven). The camera, motion capture timing and cuts live in `web/scripts/teven-edit.mjs`. The stereo mix in `teven-mix.mjs` uses the recordings in `legacy/sound/`.
+
+With the web dependencies, Playwright, a hardware WebGPU Chromium, ffmpeg and ffprobe installed, run these commands from `web/`.
+
+```sh
+npm run wasm
+node test/teven-reel.mjs
+node scripts/teven-reel.mjs board
+node scripts/teven-reel.mjs film
+node scripts/teven-master.mjs
+node scripts/teven-master.mjs --short
+```
+
+- Max fixes sun projections and plant detail across each take. Inspect moving shots, especially the tree over the bridge in `valley`, shadows passing beneath the ball in `one` and grass in `wildflowers`. Use `QUALITY=high` on the capture command for an interactive-quality comparison.
+- The default film cache is `.cache/teven-reel/film/` at the repo root. It is keyed by shot name. Choose a fresh `REEL_DIR` for a new configuration and use that directory for assembly too. After an interruption, append the unfinished shot names, for example `node scripts/teven-reel.mjs film drive one`. A `.part.mp4` is incomplete. Keep the GPU free of other test runs while recording.
+- Use `THROUGH=one node scripts/teven-master.mjs` for an opening preview. Verify both the stroke and sound at 8.30 seconds in the master and 1.20 seconds in the short. Inspect the putt, cup drop and fade as well. The two deliverables go to local `shots/` and existing exports are preserved. Pass another output name to keep a new revision.
+
+## Assemble a production
 
 A **production** is a folder: `library/productions/<id>/` with
 

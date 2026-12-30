@@ -22,7 +22,7 @@ where the time went: `cook 0.00 s, render 1.24 s, finish 0.24 s`. LOOK at the pi
 
 ## Films
 
-A whole film goes through the pipeline (`wurld-film`). One story or shot directly:
+For Teven in the Rust WebGPU viewer, follow [the Max capture steps](../wurld-film/SKILL.md#capture-teven-with-the-rust-viewport). Other whole films use the production pipeline (`wurld-film`). To render one story or shot directly, run
 
 ```sh
 wurld film library/places/pebble-flat/morning.story.json --list
