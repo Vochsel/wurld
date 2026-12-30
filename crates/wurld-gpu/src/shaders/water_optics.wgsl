@@ -154,8 +154,14 @@ fn refract_bed(in: WaterOut, v: vec3<f32>, n: vec3<f32>, depth: f32, body: vec3<
     // Same per-channel extinction as the path tracer, in units of half visibility.
     let tint = water.color.rgb;
     let pass_color = clamp(tint / max(max(tint.r, tint.g), max(tint.b, 1e-4)), vec3<f32>(0.05), vec3<f32>(1.0));
-    let transmit = exp2(-(1.6 - pass_color) * (through / clarity));
+    let channel = smooth01(0.015, 0.21, in.speed);
+    let column = max(0.0, -ray.y) * through;
+    let transmit = exp2(-(1.6 - pass_color) * ((through + channel * 0.31 * column) / clarity));
     var bed = textureSampleLevel(scene_copy, screen_sampler, at, 0.0).rgb;
+    // The opaque buffer still contains the dry specular response.
+    // It fades out as soon as the stone is submerged.
+    let shine = max(bed.r, max(bed.g, bed.b));
+    bed /= 1.0 + 1.8 * shine * channel * smoothstep(0.001, 0.042, column);
     // Keep the stones under the moving refraction, off exposed boulders
     // and out of deep water. Unresolved gravel returns to the bed colour.
     if submerged && in.speed > 0.0 && footprint < 0.036 && through < 2.0 * clarity {

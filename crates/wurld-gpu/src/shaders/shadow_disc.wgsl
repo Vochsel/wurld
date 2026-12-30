@@ -44,5 +44,10 @@ fn shadow_disc(uv: vec2<f32>, z: f32, split: f32, radius: f32, frag: vec2<f32>,
         let down = textureSampleCompareLevel(shadow_map, shadow_sampler, clamp(uv - b, lo, hi), depth);
         outer = 0.5 * outer + 0.25 * (up + down);
     }
-    return mix(centre, outer, 0.86 * smoothstep(0.35, 1.0, size));
+    // Compare at the ring's depth on the central ray too. A trunk or
+    // shoe can cover it below a much higher branch seen by the search.
+    // That near coverage blocks the entire disc, even if the ring is lit.
+    let far = textureSampleCompareLevel(shadow_map, shadow_sampler, clamp(uv, lo, hi), depth);
+    let contact = clamp(1.0 - (far - centre), 0.0, 1.0);
+    return mix(centre, contact * outer, 0.86 * smoothstep(0.35, 1.0, size));
 }

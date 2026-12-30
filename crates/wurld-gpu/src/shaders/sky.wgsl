@@ -62,9 +62,7 @@ fn cloud_sheet(dir: vec3<f32>, pixel: f32, background: vec3<f32>) -> vec3<f32> {
     let toward = sun.xz * (0.5 * thickness / (spread * max(sun.y, 0.25)));
     let shade = cloud_noise(at + toward, seed, footprint);
     let direct = exp(-max(shade - threshold, 0.0) * 13.0 * frame.clouds.w);
-    let silver = 1.0 + 1.5 * pow(max(dot(dir, sun), 0.0), 6.0);
-    let ground = sky_irradiance(vec3<f32>(0.0, -1.0, 0.0));
-    let lit = frame.sun_color.rgb * (0.11 + 0.52 * direct) * silver + ground * (0.55 * broken) + frame.sh[0].rgb;
+    let lit = cloud_sheet_light(dot(dir, sun), direct, broken);
     let thin = mask * mix(1.0, 0.48 + 0.52 * mask, broken);
     let opacity = thin * min(1.0, 1.5 * frame.clouds.w) * (1.0 - smoothstep(fade.x, fade.y, range));
     return mix(background, lit, opacity * (1.0 - smoothstep(frame.clouds.y, frame.clouds.z, frame.camera.y)));
@@ -83,15 +81,8 @@ fn fs_main(in: SkyOut) -> SkyLit {
     let ray = (frame.inv_view_proj * vec4<f32>(in.ndc, 0.0, 1.0)).xyz;
     let inv_length = inverseSqrt(dot(ray, ray));
     let dir = ray * inv_length;
-    var color = sky_radiance(dir);
+    var color = sky_background(dir);
     let sun = frame.sun_dir.xyz;
-    // The full sky table also supplies the scene's diffuse lighting.
-    // Keep a little more blue in the visible air around the low sun,
-    // outside the disc and its central aureole. Leave solid decks alone.
-    let daylight = low_daylight();
-    let alignment = dot(dir, sun);
-    let side = smoothstep(0.52, 0.96, alignment) * (1.0 - smoothstep(0.98, 1.0, alignment));
-    color *= 1.0 + daylight * smoothstep(0.025, 0.18, dir.y) * side * vec3<f32>(-0.41, -0.17, 0.13);
 
     // The sun's disc, as bright as the tone map can show.
     if dir.y > -0.01 {
@@ -119,14 +110,6 @@ fn fs_main(in: SkyOut) -> SkyLit {
         color = cloud_sheet(dir, inv_length / frame.proj.y, color);
     }
 
-    // Fog between the camera and the far distance.
-    color = mix(color, mist_light(30000.0), fog_amount(frame.camera.xyz + dir * 30000.0));
-    // Sunlit haze at grazing angles is brighter and less saturated
-    // than the high blue dome. Protect the direct solar disc.
-    let clear_air = daylight * (1.0 - smoothstep(0.16, 0.91, alignment));
-    let horizon = 1.0 - smoothstep(0.073, 0.272, abs(dir.y));
-    let tint = mix(vec3<f32>(-0.22, -0.057, 0.045), vec3<f32>(0.62, 0.97, 1.08), horizon);
-    let forward = daylight * smoothstep(0.45, 0.96, alignment) * (1.0 - smoothstep(0.994, 1.0, alignment));
-    color *= 1.0 + clear_air * tint + forward * vec3<f32>(-0.23, -0.06, 0.12);
+    color = sky_path(dir, color);
     return SkyLit(vec4<f32>(color, 1.0), vec4<f32>(0.0));
 }

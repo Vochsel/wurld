@@ -20,6 +20,8 @@ export async function compile(doc, bytes) {
     open(){},
   }
   const trees = forestList(ground)
+  // woodland() attaches the original seeded seasonal growth to this group.
+  trees.group = new THREE.Group()
   const settings = { people: true, quality: 'high', seed: 1 }
   // The first slice is the actual two-metre maintenance map read by
   // both the blade and soil shaders, including the heading at each hole.
@@ -35,5 +37,22 @@ export async function compile(doc, bytes) {
   for (const t of trees.ridges) trees.list.push(t)
   const views = recipe.views(W)
   const forms = KINDS.flatMap(kind => [1, 2].map(form => ({ kind, form, height: HABIT[kind].tall })))
+  // Only the poinciana by the crossing has the extra summer flowering.
+  // Keep its planting, hue and root intact. The new form joins the
+  // summer stems to the stock tree in its own frame before placement.
+  const bloom = trees.group.children.find(mesh => mesh.children.some(c => c.isLOD))
+  if (!bloom) throw new Error('Missing summer flowering in the Teven plan')
+  const { x, z } = bloom.position
+  const stand = trees.list.findLast(t => t[0] === x && t[2] === z)
+  if (!stand) throw new Error('Flowering tree has no matching root')
+  const stock = stand[7]
+  const { kind, form, height } = forms[stock]
+  // WTR1 reconstructs a perpendicular Z axis for each blossom. Apply
+  // the inverse anisotropic crown width only after decoding those axes.
+  const sy = Math.fround(height) / Math.fround(stand[3])
+  const sx = sy / Math.fround(stand[5])
+  const local = { scale: [sx, sy, sx].map(Math.fround), rotate: [0, Math.fround(-stand[4] * 180 / Math.PI), 0] }
+  stand[7] = forms.length
+  forms.push({ kind: kind + '_bloom', form, height, stock, bloom, local })
   return { W, views, layers, forms }
 }

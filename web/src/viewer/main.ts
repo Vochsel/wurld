@@ -1052,7 +1052,7 @@ async function start() {
       if (!phase || globe!.opacity < 1) {
         if (pending && !cooking) void recook()
         if (tour && !tour.paused && (!actors || revealed)) seek(tour.time + real)
-        if (nav.step(dt, real)) dirty = true
+        if (nav.step(real, t)) dirty = true
         strideLevel += ((nav.walking ? clamp(nav.strode / Math.max(dt, 1e-3) / 3, 0, 1) : 0) - strideLevel) * Math.min(1, dt * 6)
         if (actors) {
           // Start once the view is on screen. The flight transport controls
@@ -1067,8 +1067,14 @@ async function start() {
           if (revealed) void animate()
         }
         // Water and cloud move, so frames keep coming unless asked for one still.
-        if (actors) engine.setCamera(nav.camera(), environmentTime, state.time)
-        else if (dirty || !still) engine.setCamera(nav.camera(), state.time)
+        if (actors) {
+          // The Fairway drive and putt have keys every 1/120 s. Sample
+          // only the nearest key for this display frame. In particular
+          // their impacts (188 and 140) need not fall on a 24 Hz tick.
+          const close = entry.id === 'teven' && (current.key === 'tee' || current.key === 'putting')
+          const rate = close && state.time < 3 ? 120 : 24
+          engine.setCamera(nav.camera(), environmentTime, Math.round(state.time * rate) / rate)
+        } else if (dirty || !still) engine.setCamera(nav.camera(), state.time)
         dirty = false
         map?.update(nav.eye[0], nav.eye[2], nav.bearing())
       }

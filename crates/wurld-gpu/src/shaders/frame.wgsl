@@ -8,6 +8,11 @@ struct Light {
     cone: vec4<f32>,      // cos of the inner half angle
 }
 
+struct Pane {
+    plane: vec4<f32>,
+    rect: vec4<f32>,
+}
+
 struct Frame {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -46,8 +51,13 @@ struct Frame {
     reflected_view_proj: mat4x4<f32>,
     fog_sun: vec4<f32>,     // the part of the fog's light that comes straight from the sun
     canopy: vec4<f32>,      // min x, min z, inverse width (zero without trees), reference elevation
+    hills: array<vec4<f32>, 2>, // XZ to sun-aligned UV, elevation origin and sample interval
     forest_sun: array<vec4<f32>, 3>, // world to light coordinates for the standing forest
     grade: vec4<f32>,       // exposure scale, green chroma compression, lens fall-off, ACES SDR
+    room_origin: vec4<f32>, // minimum corner, probe spacing (zero disables)
+    room_span: vec4<f32>,   // world-space size of the light grid
+    outlook: vec4<f32>,     // centre of largest pane and 1 for glazing
+    panes: array<Pane, 8>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -72,6 +82,24 @@ const PI: f32 = 3.14159265;
 @group(0) @binding(11) var grain_sampler: sampler;
 @group(0) @binding(12) var sprig_map: texture_2d_array<f32>;
 @group(0) @binding(13) var mineral_map: texture_3d<f32>;
+@group(0) @binding(14) var room_field: texture_3d<f32>;
+@group(0) @binding(15) var landscape: texture_2d<f32>;
+
+// Probe centres are in the air between solid walls. Sample on the
+// receiving side and blend back to open daylight across the guard cells.
+fn room_light(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let step = frame.room_origin.w;
+    let outside = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if step <= 0.0 { return outside; }
+    let p = world + 0.7 * step * n - frame.room_origin.xyz;
+    let edge = min(p, frame.room_span.xyz - p);
+    let clearance = min(edge.x, min(edge.y, edge.z));
+    if clearance <= 0.0 { return outside; }
+    let sample = textureSampleLevel(room_field, screen_sampler, p / frame.room_span.xyz, 0.0);
+    let light = 1.22 * sample.rgb * sample.rgb;
+    let open = 0.11 + 0.89 * sample.a;
+    return mix(outside, vec4<f32>(light, open), smoothstep(0.0, 2.5 * step, clearance));
+}
 
 // ---- depth -----------------------------------------------------------
 
@@ -142,6 +170,24 @@ fn canopy_light(world: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(open, blocked);
 }
 
+// The spare alpha planes of the two solar tiles carry the distant
+// terrain horizon and the distance light travelled from the blocker.
+// Sample in world space. This shadow cannot swim with the camera.
+fn hill_sun(world: vec3<f32>) -> f32 {
+    let pitch = frame.hills[1].w;
+    if pitch <= 0.0 || frame.sun_color.w < 0.5 { return 1.0; }
+    let p = vec3<f32>(world.xz, 1.0);
+    let uv = vec2<f32>(dot(frame.hills[0].xyz, p), dot(frame.hills[1].xyz, p));
+    let guard = 1.0 / f32(textureDimensions(canopy_map, 0).x);
+    if any(abs(uv - 0.5) > vec2<f32>(0.5 - guard)) { return 1.0; }
+    let at = vec2<f32>(0.0, 0.5) + 0.5 * uv;
+    let top = textureSampleLevel(canopy_map, screen_sampler, at, 0.0).a;
+    let clearance = (world.y - frame.hills[0].w) - top + 0.038 * pitch;
+    let reach = textureSampleLevel(canopy_map, screen_sampler, at + vec2<f32>(0.5, 0.0), 0.0).a;
+    let penumbra = max(0.07 * pitch, reach * sqrt(max(0.0, 2.0 * (1.0 - frame.sun_dir.w))));
+    return smoothstep(-penumbra, penumbra, clearance);
+}
+
 // Blend the two estimates of the same occlusion exactly once. Fading
 // the last cascade to white and multiplying by a second fade introduces
 // a bright band in a fully shaded forest. The handoff follows view depth,
@@ -152,7 +198,9 @@ fn canopy_sun(world: vec3<f32>, resolved: f32, cover: f32) -> f32 {
     let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
     let far = smoothstep(0.78 * end, end, depth);
     let near_light = resolved * (1.0 - 0.35 * cover);
-    return mix(near_light, 1.0 - 0.95 * cover, far);
+    // Both projections can see the same hill. Intersect visibility
+    // instead of multiplying two independently filtered penumbrae.
+    return min(hill_sun(world), mix(near_light, 1.0 - 0.95 * cover, far));
 }
 
 // Fraction of sunlight that the clouds let through to a point under them.
@@ -283,10 +331,60 @@ fn mist_light(distance_m: f32) -> vec3<f32> {
     return frame.fog_color.rgb * (1.0 + vec3<f32>(1.42, 2.13, 2.86) * (column * low_daylight()));
 }
 
+// The visible sky and its reflection follow the same path. Near the
+// horizon an oblique view stays within the sunlit layer. Facing the
+// source, the dome already contains the forward aerosol lobe.
+fn sky_clearance(dir: vec3<f32>, sunward: f32) -> f32 {
+    return mix(smoothstep(0.10, 0.304, dir.y), smoothstep(0.012, 0.13, dir.y), sunward);
+}
+
+fn sky_background(dir: vec3<f32>) -> vec3<f32> {
+    let mu = dot(dir, frame.sun_dir.xyz);
+    let sunward = smoothstep(0.5, 0.925, mu);
+    let core = smoothstep(0.984, 0.99975, mu);
+    // Retain the solar aureole. Away from it, reduce the dome's broad
+    // multiple-scattering fill most strongly at long wavelengths.
+    let clear = low_daylight() * sky_clearance(dir, sunward) * (1.0 - 0.77 * core);
+    let fill = mix(vec3<f32>(0.62, 0.34, 0.21), vec3<f32>(0.80, 0.51, 0.02), sunward);
+    return sky_radiance(dir) * (1.0 - fill * clear);
+}
+
+fn sky_mist(dir: vec3<f32>, range: f32) -> vec3<f32> {
+    // Use the distance into the valley mist for its illumination, not
+    // the distance into space. Half a scale height bounds the bright
+    // column on an ascending ray. Fog extinction still uses the integral.
+    let local = range / (1.0 + 2.0 * range * frame.fog.z * max(0.0, dir.y));
+    let sunward = smoothstep(0.5, 0.925, dot(dir, frame.sun_dir.xyz));
+    return mix(mist_light(range), mist_light(local), sky_clearance(dir, sunward));
+}
+
+fn sky_horizon(dir: vec3<f32>) -> vec3<f32> {
+    let side = 1.0 - smoothstep(0.16, 0.91, dot(dir, frame.sun_dir.xyz));
+    let grazing = 1.0 - smoothstep(0.073, 0.272, abs(dir.y));
+    return 1.0 + vec3<f32>(0.62, 0.97, 1.08) * (side * grazing * low_daylight());
+}
+
+fn sky_path(dir: vec3<f32>, background: vec3<f32>) -> vec3<f32> {
+    let fog = fog_amount(frame.camera.xyz + dir * 30000.0);
+    return mix(background, sky_mist(dir, 30000.0), fog) * sky_horizon(dir);
+}
+
+// Both the cheap cloud sheet and off-screen water reflection know
+// the fraction of the direct beam that reaches the cloud base.
+fn cloud_sheet_light(mu: f32, direct: f32, broken: f32) -> vec3<f32> {
+    let toward = max(mu, 0.0);
+    let cube = toward * toward * toward;
+    let silver = 1.0 + 1.5 * cube * cube;
+    let ground = sky_irradiance(vec3<f32>(0.0, -1.0, 0.0));
+    let lit = frame.sun_color.rgb * (0.11 + 0.52 * direct) * silver + ground * (0.55 * broken) + frame.sh[0].rgb;
+    let shade = low_daylight() * broken * (1.0 - direct);
+    return lit * (1.0 - vec3<f32>(0.41, 0.35, 0.21) * shade);
+}
+
 // Fog, then the haze of clear air. A clear pane transmits a scene which already
 // has its fog, so only its reflected share receives more scattered light.
-fn apply_fog_layer(color: vec3<f32>, world: vec3<f32>, opacity: f32) -> vec3<f32> {
-    var out = mix(color, mist_light(distance(world, frame.camera.xyz)) * opacity, fog_amount(world));
+fn apply_haze(misted: vec3<f32>, world: vec3<f32>, opacity: f32) -> vec3<f32> {
+    var out = misted;
     if frame.haze.w > 0.5 {
         let ray = world - frame.camera.xyz;
         let t = length(ray);
@@ -294,9 +392,22 @@ fn apply_fog_layer(color: vec3<f32>, world: vec3<f32>, opacity: f32) -> vec3<f32
         let height = max(frame.camera.y + ray.y * 0.5, 0.0);
         let through = exp(-frame.haze.rgb * (min(t, 2e5) * exp(-height / 6000.0)));
         let level = normalize(vec3<f32>(d.x, max(d.y, 0.0) * 0.15 + 0.015, d.z));
-        out = out * through + (1.0 - through) * opacity * sky_radiance(level);
+        // A low, side-lit ray sees the bright band just above the
+        // horizon. Below the cloud deck an extra aerosol column
+        // accumulates over the first few kilometres. Limit that
+        // path smoothly as the observer looks out of the valley.
+        let side = 1.0 - smoothstep(0.15, 0.88, dot(d, frame.sun_dir.xyz));
+        let column = low_daylight() * side * min(1.0, 2100.0 / max(t, 1.0));
+        let haze = through * mix(vec3<f32>(1.0), through, column);
+        let scattered = sky_radiance(level) * mix(vec3<f32>(1.0), sky_horizon(level), 0.89 * column);
+        out = out * haze + (1.0 - haze) * opacity * scattered;
     }
     return out;
+}
+
+fn apply_fog_layer(color: vec3<f32>, world: vec3<f32>, opacity: f32) -> vec3<f32> {
+    let misted = mix(color, mist_light(distance(world, frame.camera.xyz)) * opacity, fog_amount(world));
+    return apply_haze(misted, world, opacity);
 }
 
 fn apply_fog(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
@@ -378,4 +489,27 @@ fn light_beam(i: u32, world: vec3<f32>) -> Beam {
 
 fn light_total() -> u32 {
     return min(frame.light_count.x, 16u);
+}
+
+// The cloud field stores both coverage and the light reaching its underside.
+// Reuse the sky sheet's lighting and the marched layer's horizon fade.
+fn sky_mirrored(origin: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
+    var sky = sky_background(r);
+    if frame.cloud_field.w < 0.5 || origin.y >= frame.clouds.z {
+        return sky;
+    }
+    let broken = 1.0 - smoothstep(0.12, 0.58, frame.clouds.x);
+    let fade = cloud_fade_range(broken);
+    let reach = max(frame.clouds.y - origin.y, 0.0) * frame.cloud_field.z * length(r.xz) / max(r.y, 1e-5);
+    let below = 1.0 - smoothstep(frame.clouds.y, frame.clouds.z, origin.y);
+    var coverage = 0.0;
+    if reach < fade.y && r.y > 0.0 {
+        let sheet = textureSampleLevel(cloud_map, screen_sampler, cloud_map_uv(origin, r), 0.0).rg;
+        coverage = sheet.g * below * (1.0 - smoothstep(fade.x, fade.y, reach));
+        let lit = cloud_sheet_light(dot(r, frame.sun_dir.xyz), sheet.r, broken);
+        sky = mix(sky, lit, coverage);
+    }
+    let deck = smoothstep(0.6, 0.95, frame.clouds.x) * below;
+    let grey = vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    return mix(sky, grey, 0.72 * deck * (1.0 - (1.0 - coverage) * smoothstep(0.1, 0.35, r.y)));
 }

@@ -22,14 +22,24 @@ fn fs_meter(in: ScreenOut) -> @location(0) vec4<f32> {
         weight[i] = 0.0;
         stops[i] = 0.0;
     }
+    var field = 0.0;
+    var sky_area = 0.0;
     let grid = vec2<i32>(48, 27);
     for (var y = 0; y < grid.y; y++) {
         for (var x = 0; x < grid.x; x++) {
             let uv = (vec2<f32>(f32(x), f32(y)) + 0.5) / vec2<f32>(grid);
-            let c = textureSampleLevel(scene, screen_sampler, uv, 0.0).rgb;
+            let tap = textureSampleLevel(scene, screen_sampler, uv, 0.0);
+            let c = tap.rgb;
             let stop = log2(clamp(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5, 60.0));
             let bin = clamp(i32((stop - DARKEST) * 2.0), 0, BINS - 1);
             // The middle of the picture counts most.
+            // The temporal pass stores sqrt(near/depth) in alpha.
+            // Count distant land and open sky separately. A bright
+            // window or a close subject shouldn't open the aperture.
+            let distance_m = frame.proj.x / max(tap.a * tap.a, 1e-9);
+            let sky = smoothstep(9000.0, 70000.0, distance_m);
+            sky_area += sky;
+            field += (1.0 - sky) * smoothstep(90.0, 340.0, distance_m);
             let d = uv - 0.5;
             let w = 1.0 / (1.0 + 6.0 * dot(d, d));
             count[bin] += 1.0;
@@ -65,7 +75,11 @@ fn fs_meter(in: ScreenOut) -> @location(0) vec4<f32> {
         weights += weight[i];
     }
     let limit = min(7.0 * exp2(-bright), 3.5 * exp2(-upper));
-    var gain = GREY * min(exp2(-sum / weights), (1.0 + 0.38 * headroom) * limit);
+    // Keep the foreground readable against a sunlit horizon. This
+    // correction needs the temporal pass's depth and ACES headroom.
+    let broad = smoothstep(0.082, 0.431, field / total) * smoothstep(0.021, 0.232, sky_area / total);
+    let daylight = frame.effects.x * headroom * broad;
+    var gain = GREY * min(exp2(-sum / weights + 0.72 * daylight), (1.0 + 0.38 * headroom + 0.83 * daylight) * limit);
     // Scenes dimmer than a sunny day are followed half of the way: dusk stays dusk.
     if gain > DAYLIGHT {
         gain = DAYLIGHT * sqrt(gain / DAYLIGHT);

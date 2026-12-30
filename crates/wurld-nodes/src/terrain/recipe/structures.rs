@@ -28,6 +28,17 @@ fn finish(surface: &str, roughness: f32, metallic: f32, subsurface: f32) -> Mate
             material.roughness = 0.08;
         }
         "luminaire" => material.emission = Vec3::new(2.4, 1.92, 1.4),
+        "rush" | "sedge" => {
+            // Tussocks resolve many different waxy faces in one pixel.
+            // Match the small coherent reflection in the source materials.
+            let rush = surface == "rush";
+            material.ior = if rush { 1.13 } else { 1.15 };
+            material.subsurface_color = if rush {
+                Vec3::new(1.14, 1.31, 0.93)
+            } else {
+                Vec3::new(1.02, 1.31, 0.94)
+            };
+        }
         "barkchips" | "bitumen" | "wornRoad" => {
             // The survey carries the road and bank colour. Use the
             // positive relief of the loose material above it for glancing

@@ -1,7 +1,7 @@
 // Run through the survey compiler only. Explore installs the same rock
 // weathering before dress builds the ledges and samples their triangles.
 import '../src/explore/stone.js'
-import { BufferAttribute, Group, InstancedMesh, Vector3 } from 'three'
+import { BufferAttribute, Group, InstancedMesh, Matrix4, Vector3 } from 'three'
 import { clamp, lerp, soft, vnoise } from '../../legacy/src/engine/shared.js'
 import { geologicalNoise } from '../../legacy/src/engine/stone.js'
 
@@ -84,21 +84,31 @@ function finishSurface(mesh, water) {
     const rise = 0.189 * (mottling - 0.5) + 0.073 * (bleed - 0.5)
     const height = y - water(x, z) - rise
     const mark = soft(0.38, 0.055, height)
-    const damp = Math.max(mark, 0.77 * soft(0.336, -0.018, above - rise))
-    const colony = 0.31 * mottling + 0.24 * bleed + 0.45 * grain(x, y * 1.8, z, 6.1, 1)
-    const moss = 0.75 * soft(0.62, 0.81, 1 - colony + 0.214 * damp + 0.104 * streak
-      + 0.093 * base + 0.11 * (patina - 0.5)) * soft(-0.11, 0.025, height) * (1 - 0.72 * soffit)
-    const light = Math.max(0.48, 1 - 0.18 * damp - 0.12 * base - 0.17 * streak - 0.18 * soffit)
-      * (1 - 0.23 * drip - 0.118 * patina)
-    const iron = soft(0.33, 0.72, bleed) * streak
-    const tint = (c, mineral, pale, green) => {
-      const rock = c * light * (1 - mineral * iron) + pale * bleach
-      return lerp(rock, Math.min(rock, green), moss)
+    // A damp band follows the spring of the arch even above flood level.
+    // Keep the low-frequency envelope here so the mineral shader can
+    // resolve the edges of individual colonies at the visible scale.
+    const damp = Math.max(mark, soft(0.358, -0.018, above - rise))
+    const grit = grain(x, y, z, 26.7, 1)
+    const soil = soft(0.48, 0.7, 0.29 * streak + 0.48 * patina + 0.23 * grit)
+    const colony = 0.43 * mottling + 0.24 * grit + 0.33 * grain(x, 1.8 * y, z, 6.1, 1)
+    const moss = soft(0.594, 0.762, 1 - colony + 0.215 * damp + 0.118 * streak
+      + 0.096 * base + 0.11 * (patina - 0.5)) * soft(-0.11, 0.025, height) * (1 - 0.82 * soffit)
+    // Recessed voussoirs see the dark creek instead of the full ground
+    // hemisphere. The arch itself casts the changing direct shadow.
+    const occlusion = 1 - 0.57 * soffit * (1 - soft(1.85, 3.48, Math.abs(s)))
+    const light = Math.max(0.4, 1 - 0.206 * damp - 0.15 * base - 0.26 * streak - 0.103 * bleed)
+      * (1 - 0.284 * drip - 0.125 * patina) * occlusion
+    const iron = soft(0.27, 0.74, 0.69 * bleed + 0.31 * grit) * streak
+    const tint = (c, mineral, pale, green, stain) => {
+      const rock = c * light * (1 - mineral * iron) * (1 - stain * soil) + pale * bleach
+      // The green fraction is a continuous envelope across each block.
+      // A little grit stays on its drier, lighter edges.
+      return lerp(rock, Math.min(rock, green * (0.55 + 0.9 * grit)), 0.925 * moss)
     }
     color.setXYZ(i,
-      tint(color.getX(i), 0.05, 0.076, 0.040),
-      tint(color.getY(i), 0.18, 0.073, 0.056),
-      tint(color.getZ(i), 0.31, 0.065, 0.013))
+      tint(color.getX(i), 0.13, 0.069, 0.036, 0.40),
+      tint(color.getY(i), 0.27, 0.067, 0.052, 0.37),
+      tint(color.getZ(i), 0.41, 0.056, 0.009, 0.51))
   }
 }
 
@@ -150,12 +160,35 @@ function bankTint(item) {
   return tint
 }
 
+// Bake the static part of tussocks.js. Each blade has a different age.
+// Use the middle of the stand's ripeness range on the shared prototype.
+// Its lean and spread still belong to each placement, as does its tint.
+function rushBlades(geometry) {
+  const { position, blade, color } = geometry.attributes
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i), y = position.getY(i), z = position.getZ(i)
+    const t = blade.getY(i), age = blade.getZ(i), stalk = blade.getW(i) > 0.5
+    const spread = 1 + 0.21 * Math.sin(age * 8.43)
+    position.setXYZ(i, x * spread, y * (1.34 - 0.34 * spread), z * spread)
+    const dry = soft(0.731, 0.833, age + 0.12)
+    const tip = soft(0.891, 1, t + 0.108 * age - 0.119 * (1 - dry))
+    const tawny = stalk ? 0 : Math.max(dry * (0.28 + 0.72 * t), 0.71 * tip)
+    const open = lerp(0.56, 1, soft(0, 0.72, y))
+    const straw = 0.22 + 0.78 * t
+    color.setXYZ(i,
+      open * lerp(color.getX(i), 0.197 * straw, tawny),
+      open * lerp(color.getY(i), 0.119 * straw, tawny),
+      open * lerp(color.getZ(i), 0.042 * straw, tawny))
+  }
+}
+
 // The viewer buffers contain at most a camera's worth of instances split
 // across several LODs. Fill a single prototype per shape with every seeded
 // placement, including plants near the entrance, clubhouse and first tee.
 function instances(group, name, source, entries) {
   if (!entries.length) return
-  const geometry = source.geometry
+  const geometry = name === 'rush' ? source.geometry.clone() : source.geometry
+  if (name === 'rush') rushBlades(geometry)
   const material = source.material.clone()
   const mesh = new InstancedMesh(geometry, material, entries.length)
   mesh.name = material.name = name
@@ -166,8 +199,17 @@ function instances(group, name, source, entries) {
     stoneTint(geometry, entries)
     material.vertexColors = true
   }
+  const pose = new Matrix4(), placed = new Matrix4()
   entries.forEach((item, i) => {
-    mesh.setMatrixAt(i, item.transform ?? item.matrix)
+    let transform = item.transform ?? item.matrix
+    if (name === 'rush') {
+      const { x, y, z } = item.habit
+      // The shader's quadratic bend is close to a shear at blade tips.
+      // Hold the root at the original site and leave sway to the renderer.
+      pose.set(x, 0.75 * y, 0, 0, 0, 1.34 - 0.34 * x, 0, 0, 0, 0.75 * z, x, 0, 0, 0, 0, 1)
+      transform = placed.multiplyMatrices(transform, pose)
+    }
+    mesh.setMatrixAt(i, transform)
     mesh.setColorAt(i, bankLevel ? bankTint(item) : item.colour ?? item.tint)
     if (bankLevel) bankLevel.setX(i, item.level)
     if (habit) item.habit.toArray(habit.array, i * 4)

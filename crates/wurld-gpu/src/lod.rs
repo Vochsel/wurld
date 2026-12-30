@@ -30,7 +30,10 @@ const FRONDS: [f32; 8] = [188.0, 120.0, 76.0, 48.0, 30.0, 18.0, 11.0, 6.0];
 /// 128-pixel texture still has enough samples for its finest edges.
 pub(crate) const PRINT_PIXELS: f32 = 96.0;
 /// Those of a whole plant. Larger than the first it is drawn leaf by leaf.
-const PLANT: [f32; 6] = [384.0, 192.0, 96.0, 48.0, 24.0, 12.0];
+const PLANT: [f32; 7] = [384.0, 192.0, 96.0, 48.0, 24.0, 12.0, DISTANT];
+/// Four or five area-weighted sprays for a crown covering only a few
+/// pixels. This last level uses physical screen size, even under load.
+pub(crate) const DISTANT: f32 = 7.0;
 /// Those of the wood of a plant that is drawn leaf by leaf.
 pub(crate) const WOOD: [f32; 2] = [768.0, 512.0];
 /// Triangles a level aims for, for each pixel of the square round the thing.
@@ -977,6 +980,160 @@ pub(crate) fn levels(
     (levels, whole)
 }
 
+/// The surveyed bank clumps consist of curved ribbons, plus the short
+/// bracts on flowering rushes. Cluster neither the thin tips nor the two
+/// sides of a blade. Follow the original bends with fewer pairs of points.
+pub(crate) fn bank_levels(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) -> Option<Vec<Level>> {
+    let (triangles, ranges) = pieces(vertices, indices.as_chunks::<3>().0);
+    let steps = ranges.iter().map(|r| r.len() / 2).max()?;
+    let tiers: &[(f32, usize, usize)] = match steps {
+        12 => &[(120., 86, 4), (50., 41, 3), (25., 19, 2), (12., 9, 2), (6., 4, 1)],
+        6 => &[(62., 13, 3), (27., 8, 2), (12., 4, 2), (6., 3, 1)],
+        _ => return None,
+    };
+    let mut blades = Vec::new();
+    for range in ranges {
+        let piece = &triangles[range];
+        if steps == 12 && piece.len() == 6 {
+            continue; // Delicate bracts stay with the original close mesh.
+        }
+        if piece.len() != 2 * steps {
+            return None;
+        }
+        let mut rows = vec![[piece[0][0], piece[0][1]]];
+        for &[[a, b, c], [x, y, d]] in piece.as_chunks::<2>().0 {
+            if [c, b] != [x, y] || rows.last()? != &[a, b] {
+                return None;
+            }
+            rows.push([c, d]);
+        }
+        blades.push(rows);
+    }
+    if blades.len() <= tiers[0].1 {
+        return None;
+    }
+    // One nested sample across the fans at every level. A missing
+    // neighbour adds breadth, never height or displacement at the base.
+    blades.sort_by_key(|strip| strip[0][0].reverse_bits());
+    let mut levels = Vec::new();
+    for &(pixels, count, segments) in tiers {
+        let width = wurld_core::math::pow(blades.len() as f32 / count as f32, 0.695).min(7.0);
+        let start = indices.len() as u32;
+        for strip in &blades[..count] {
+            for row in 0..=segments {
+                let [a, b] = strip[row * steps / segments].map(|i| vertices[i as usize]);
+                let centre = (v(a.position) + v(b.position)) * 0.5;
+                let i = vertices.len() as u32;
+                for mut corner in [a, b] {
+                    corner.position = centre.lerp(v(corner.position), width).to_array();
+                    vertices.push(corner);
+                }
+                if row > 0 {
+                    indices.extend([i - 2, i - 1, i, i, i - 1, i + 1]);
+                }
+            }
+        }
+        let indices = start..indices.len() as u32;
+        levels.push(Level {
+            pixels,
+            parts: vec![indices.clone()],
+            indices,
+        });
+    }
+    Some(levels)
+}
+
+/// A flower head shares one shoot. Simplifying its petals, filaments and
+/// anthers independently leaves enlarged specks of pollen in mid-air.
+/// Keep a scalloped outline on the actual axis of each corolla instead.
+/// Small green strips support the flowers and the rest are companion leaves.
+pub(crate) fn flower_level(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, radius: f32) -> Option<Level> {
+    let (triangles, ranges) = pieces(vertices, indices.as_chunks::<3>().0);
+    let mut degree = vec![0usize; vertices.len()];
+    let mut heads = Vec::new();
+    let mut strips = Vec::new();
+    for range in ranges {
+        let piece = &triangles[range];
+        if piece.len() == 2 {
+            let c = v(vertices[piece[0][0] as usize].color);
+            if c.y > c.x {
+                strips.push(piece);
+            }
+        } else if piece.len() >= 30 {
+            // A separate disc per flower. The meeting point of all the
+            // petals has the most incident triangles and bears the axis.
+            for &i in piece.iter().flatten() {
+                degree[i as usize] += 1;
+            }
+            let &i = piece.iter().flatten().max_by_key(|&&i| degree[i as usize])?;
+            // In a survey head one sepal and two sides of the claw
+            // join the hub per lobe. Leave other topologies alone.
+            if !degree[i as usize].is_multiple_of(3) {
+                return None;
+            }
+            let lobes = degree[i as usize] / 3;
+            if !(3..=12).contains(&lobes) {
+                return None;
+            }
+            let core = vertices[i as usize];
+            heads.push((core, card(vertices, piece, 0)?, lobes));
+        }
+    }
+    if heads.is_empty() {
+        return None;
+    }
+    let mut support = Vec::new();
+    let mut s = State::default();
+    for strip in strips {
+        let connected = strip.iter().flatten().any(|&i| {
+            let p = v(vertices[i as usize].position);
+            p.length_squared() < 0.000025
+                || heads
+                    .iter()
+                    .any(|(hub, _, _)| p.distance_squared(v(hub.position)) < 0.000025)
+        });
+        if connected {
+            support.extend_from_slice(strip);
+        } else if let Some(leaf) = card(vertices, strip, 0) {
+            s.cards.push(leaf);
+        }
+    }
+    let pixel = radius / 16.0;
+    thin(&mut s.cards, 24, pixel);
+    let mut level = s.write(vertices, indices, 1, PRINT_PIXELS, pixel);
+    indices.extend(support.into_iter().flatten());
+    for (hub, flower, lobes) in heads {
+        let n = v(hub.normal).normalize_or(flower.normal);
+        let mut dir = (flower.along - n * n.dot(flower.along)).normalize_or(n.any_orthonormal_vector());
+        let angle = std::f32::consts::PI / lobes as f32;
+        let (sin, cos) = (wurld_core::math::sin(angle), wurld_core::math::cos(angle));
+        // Match projected surface area. Recover part of the narrowing
+        // of the tips and the sub-pixel spaces between neighbouring petals.
+        let r = 1.27 * (flower.area / (lobes as f32 * sin * 0.47)).sqrt();
+        let pigment = flower.color * Vec3::new(0.625, 0.60, 0.62);
+        let base = vertices.len() as u32;
+        let count = 2 * lobes as u32;
+        vertices.push(Vertex {
+            position: hub.position,
+            normal: (n * 0.63).to_array(),
+            color: (pigment * 0.75).to_array(),
+        });
+        for i in 0..count {
+            let (edge, curl) = if i % 2 == 0 { (1.0, 0.06) } else { (0.47, 0.24) };
+            vertices.push(Vertex {
+                position: (v(hub.position) + (dir * edge + n * curl) * r).to_array(),
+                normal: ((n + dir * 0.31).normalize_or(n) * 0.63).to_array(),
+                color: pigment.to_array(),
+            });
+            indices.extend([base, base + 1 + i, base + 1 + (i + 1) % count]);
+            dir = dir * cos + n.cross(dir) * sin;
+        }
+    }
+    level.indices.end = indices.len() as u32;
+    level.parts[0] = level.indices.clone();
+    Some(level)
+}
+
 /// A mesh as triangles sorted by material.
 pub(crate) struct Mesh<'a> {
     pub vertices: &'a [Vertex],
@@ -1239,6 +1396,84 @@ mod tests {
             normal: Vec3::Z.to_array(),
             color: [shade; 3],
         })
+    }
+
+    #[test]
+    fn bank_ribbons_keep_their_bend_taper_and_tip_colour() {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for i in 0..26 {
+            for j in 0..=6 {
+                let t = j as f32 / 6.0;
+                let k = vertices.len() as u32;
+                for sign in [-1.0, 1.0] {
+                    vertices.push(Vertex {
+                        position: [i as f32 + sign * (0.02 - t * 0.019), t, t * t],
+                        normal: Vec3::Z.to_array(),
+                        color: [t; 3],
+                    });
+                }
+                if j > 0 {
+                    indices.extend([k - 2, k - 1, k, k, k - 1, k + 1]);
+                }
+            }
+        }
+        let mut broken = indices.clone();
+        broken.swap(3, 4);
+        assert!(bank_levels(&mut vertices, &mut broken).is_none());
+        let levels = bank_levels(&mut vertices, &mut indices).unwrap();
+        assert_eq!(levels[0].triangles(), 78);
+        let at = indices[levels[0].indices.start as usize] as usize;
+        let b = &vertices[at..at + 8];
+        assert!(b[2].position[2] < 0.15 && b[4].position[2] > 0.4);
+        assert_eq!(b[0].color, [0.0; 3]);
+        assert_eq!(b[6].color, [1.0; 3]);
+        assert!(b[7].position[0] - b[6].position[0] < 0.1 * (b[1].position[0] - b[0].position[0]));
+        assert!(levels.windows(2).all(|pair| pair[0].triangles() > pair[1].triangles()));
+    }
+
+    #[test]
+    fn blossom_keeps_the_throat_and_petal_count_without_magnifying_anthers() {
+        let mut vertices = vec![Vertex {
+            position: [0.0, 0.1, 0.0],
+            normal: Vec3::Y.to_array(),
+            color: [0.8, 0.04, 0.02],
+        }];
+        let mut indices = Vec::new();
+        for ring in [0.019, 0.05] {
+            for i in 0..15 {
+                let a = std::f32::consts::TAU * i as f32 / 15.0;
+                vertices.push(Vertex {
+                    position: [ring * wurld_core::math::cos(a), 0.1, ring * wurld_core::math::sin(a)],
+                    ..vertices[0]
+                });
+            }
+        }
+        for i in 1..=15 {
+            let j = i % 15 + 1;
+            indices.extend([0, j, i, i, j, i + 15, i + 15, j, j + 15]);
+        }
+        // A small, disconnected yellow triangle next to the flower.
+        vertices.extend(blade().map(|point| Vertex {
+            color: [1.0, 0.9, 0.3],
+            ..point
+        }));
+        indices.extend([31, 32, 33]);
+        let first = indices.len();
+        let level = flower_level(&mut vertices, &mut indices, 0.08).unwrap();
+        assert_eq!(level.triangles(), 10);
+        assert_eq!(level.indices.start as usize, first);
+        assert_eq!(level.pixels, PRINT_PIXELS);
+        for tri in indices[first..].as_chunks::<3>().0 {
+            assert_eq!(vertices[tri[0] as usize].position, vertices[0].position);
+            for &i in tri {
+                let c = vertices[i as usize].color;
+                assert!(c[0] > 4.0 * c[1]);
+            }
+        }
+        let mut strip = vec![0, 1, 2];
+        assert!(flower_level(&mut vertices, &mut strip, 0.08).is_none());
+        assert_eq!(strip, [0, 1, 2]);
     }
 
     #[test]

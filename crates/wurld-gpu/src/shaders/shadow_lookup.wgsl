@@ -80,13 +80,7 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> f32 {
     return lit;
 }
 
-// The same from one tap, for marching through air.
-fn sun_shadow_one(world: vec3<f32>) -> f32 {
-    let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
-    let c = shadow_slice(depth);
-    if c >= i32(frame.shadow.y) {
-        return 1.0;
-    }
+fn shadow_tap(c: i32, world: vec3<f32>) -> f32 {
     let clip = frame.cascade_vp[c] * vec4<f32>(world + frame.sun_dir.xyz * frame.cascade_texel[c], 1.0);
     let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
     if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || clip.z > 1.0 {
@@ -96,4 +90,21 @@ fn sun_shadow_one(world: vec3<f32>) -> f32 {
     let margin = 0.5 * frame.shadow.x;
     let atlas_uv = clamp(origin + uv * 0.5, origin + margin, origin + 0.5 - margin);
     return textureSampleCompareLevel(shadow_map, shadow_sampler, atlas_uv, clip.z);
+}
+
+// Mirrored surfaces and sun shafts use the same split overlap as the
+// main receiver. Only samples within the guard need the second tap.
+fn sun_shadow_one(world: vec3<f32>) -> f32 {
+    let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
+    let c = shadow_slice(depth);
+    let count = i32(frame.shadow.y);
+    let end = frame.cascade_far[c];
+    if c >= count || depth > end { return 1.0; }
+    let lit = shadow_tap(c, world);
+    let start = select(0.0, frame.cascade_far[max(c - 1, 0)], c > 0);
+    let overlap = end - 0.12 * (end - start);
+    if c + 1 < count && depth > overlap {
+        return mix(lit, shadow_tap(c + 1, world), smooth01(overlap, end, depth));
+    }
+    return lit;
 }

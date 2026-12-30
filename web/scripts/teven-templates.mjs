@@ -2,7 +2,7 @@
 // geometry and each form are separate zlib streams, so a graph can load
 // just one tree. The corresponding reader is plant/template.rs.
 import { deflateSync } from 'node:zlib'
-import { Vector3 } from 'three'
+import { Matrix4, Vector3 } from 'three'
 import { KINDS, grow } from '../../legacy/src/engine/plants/grow.js'
 import { templates, twigGeometry } from '../../legacy/src/engine/plants/twig.js'
 
@@ -64,7 +64,7 @@ function short(buffer, offset, x) {
 }
 const colour = (x) => Math.round(255 * Math.sqrt(Math.min(1, Math.max(0, x))))
 
-function encode(g, kind) {
+function encode(g, kind, flower = false) {
   const { position, normal, aux, tissue, tint, color } = g.attributes
   const pigments = tint ?? color
   const shoots = g.userData.sprigs ?? []
@@ -75,7 +75,7 @@ function encode(g, kind) {
   const remap = new Int32Array(position.count)
   let count = 0
   for (let i = 0; i < position.count; i++) remap[i] = aux?.getZ(i) === 1 ? -1 : count++
-  if (!palm && position.count - count !== 4 * shoots.length) throw new Error('Missing shoot geometry')
+  if (!palm && !flower && position.count - count !== 4 * shoots.length) throw new Error('Missing shoot geometry')
   const index = g.index.array
   let n = 0
   for (const i of index) if (remap[i] >= 0) n++
@@ -87,10 +87,10 @@ function encode(g, kind) {
   data.writeUInt32LE(shoots.length, 8)
   // Positions in mm, or 1/16384 of a shoot. Store like quantities
   // together and delta-code the triangle stream before compression.
-  const unit = tissue ? 16384 : 1000
+  const unit = kind === 'sprig' ? 16384 : 1000
   function vertex(j, i, p) {
-    const type = tissue ? (tissue.getZ(i) > 0 ? 1 : 3) : aux.getZ(i) >= 2 ? 2 : aux.getZ(i) > 0 ? 1 : 0
-    const flex = tissue ? tissue.getY(i) : aux.getX(i)
+    const type = flower ? 2 : tissue ? (tissue.getZ(i) > 0 ? 1 : 3) : aux.getZ(i) >= 2 ? 2 : aux.getZ(i) > 0 ? 1 : 0
+    const flex = flower ? 0.94 : tissue ? tissue.getY(i) : aux.getX(i)
     for (let a = 0; a < 3; a++) {
       const component = p ? p.getComponent(a) : position.array[i * 3 + a]
       short(data, 12 + j * 6 + a * 2, component * unit)
@@ -127,10 +127,35 @@ function encode(g, kind) {
   return deflateSync(data, { level: 9 })
 }
 
-export function generateTemplates() {
+// A raceme is one instanced shoot. Use the middle version with the full
+// corollas, anthers and stalks, but just the ribs of the companion leaves.
+// The GPU already thins an instanced shoot according to its projected size.
+function flowering({ kind, form, bloom }, add) {
+  const code = 4
+  if (templates.includes(code)) throw new Error('Flower shoot slot reused')
+  const heads = bloom.children.find(c => c.isLOD).levels.find(l => l.distance === 24)?.object
+  if (!heads?.count || !heads.instanceColor) throw new Error('Missing instanced flower heads')
+  const stems = bloom.geometry
+  if (stems.index.count !== 12 * heads.count) throw new Error('Flower stems do not match heads')
+  const transform = new Matrix4()
+  // Undo the WTR1 leaf reflectance multiplier. These linear tints already
+  // include exposure, and petals transmit 17% rather than the leaf's 31%.
+  const filter = new Vector3(2.86, 2.51, 8.37).multiplyScalar(0.83 / 0.69)
+  stems.userData.sprigs = Array.from({ length: heads.count }, (_, i) => {
+    heads.getMatrixAt(i, transform)
+    const root = new Vector3().setFromMatrixPosition(transform)
+    const axes = [0, 1].map(j => new Vector3().setFromMatrixColumn(transform, j))
+    const tone = new Vector3().fromBufferAttribute(heads.instanceColor, i).divide(filter)
+    return { root, axes, code, tone, aux: [0, 1] }
+  })
+  add('sprig/' + code, heads.geometry, true)
+  add(kind + '/' + form, stems, true)
+}
+
+export function generateTemplates(forms = [], rims = new Map()) {
   const parts = [Buffer.from('WTR1')]
-  function add(key, g) {
-    const data = encode(g, key.split('/')[0])
+  function add(key, g, flower = false) {
+    const data = encode(g, key.split('/')[0], flower)
     const header = Buffer.alloc(5 + key.length)
     header[0] = key.length
     header.write(key, 1)
@@ -139,6 +164,16 @@ export function generateTemplates() {
     g.dispose()
   }
   for (const code of templates) add('sprig/' + code, twigGeometry(code))
-  for (const kind of KINDS) for (const form of [1, 2]) add(kind + '/' + form, grow(kind, form))
+  for (const kind of KINDS) for (const form of [1, 2]) {
+    const key = kind + '/' + form, tree = grow(kind, form)
+    if (tree.userData.slice) {
+      // The builder's lowest ring, quantised exactly like WTR1 positions.
+      const mm = value => Math.round(Math.fround(value) * 1000) / 1000
+      const rim = tree.userData.slice(-1).map(p => p.set(mm(p.x), mm(p.y), mm(p.z)))
+      rims.set(key, rim)
+    }
+    add(key, tree)
+  }
+  for (const form of forms) if (form.bloom) flowering(form, add)
   return Buffer.concat(parts)
 }

@@ -10,7 +10,7 @@ const vector = v => v.toArray().map(Math.fround)
 
 export function syncGraph(source, views, pond, forms, layers, sites) {
   const { nodes } = JSON.parse(source)
-  const actors = actorParams(nodes, sites)
+  const placements = actorParams(nodes, sites)
   const cameras = new Map()
   for (const { key, pose } of views.places) cameras.set(names[key] ?? key, pose)
   for (const { key, pose } of views.stops) cameras.set('hole-' + key, pose)
@@ -19,8 +19,17 @@ export function syncGraph(source, views, pond, forms, layers, sites) {
   // species. Require an explicit graph edit when the set of forms changes.
   const templates = nodes.trees.inputs.geometry
   if (templates.length !== forms.length || templates.some((id, i) => {
-    const { kind, form } = nodes[id].params
-    return kind !== forms[i].kind || form !== forms[i].form
+    const { kind, form, stock } = forms[i]
+    const tree = nodes[id]
+    if (stock !== undefined && (tree.type !== 'merge' || tree.inputs.in[0] !== templates[stock])) return true
+    let template = tree
+    if (stock !== undefined) {
+      const local = tree.inputs.in[1]
+      if (nodes[local]?.type !== 'transform') return true
+      placements[local] = forms[i].local
+      template = nodes[nodes[local].inputs.in]
+    }
+    return template?.params?.kind !== kind || template?.params?.form !== form
   })) throw new Error('Tree forms in the graph must follow the planting order')
   const parts = Object.values(nodes).filter(n => n.type === 'survey_structure').map(n => n.params.layer)
   if (parts.length !== Object.keys(layers).length || Object.keys(layers).some(name => !parts.includes(name)))
@@ -28,9 +37,9 @@ export function syncGraph(source, views, pond, forms, layers, sites) {
 
   let count = 0
   for (const [key, node] of Object.entries(nodes)) {
-    if (node.type !== 'scene_camera' && key !== 'pond_water' && !actors[key]) continue
+    if (node.type !== 'scene_camera' && key !== 'pond_water' && !placements[key]) continue
     const params = node.params
-    if (actors[key]) Object.assign(params, actors[key])
+    if (placements[key]) Object.assign(params, placements[key])
     else if (key === 'pond_water') params.level = Math.fround(pond.level)
     else {
       const pose = cameras.get(params.name)

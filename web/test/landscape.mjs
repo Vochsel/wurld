@@ -1,5 +1,7 @@
 // CPU checks for the real-time landscape. No WebGL context needed.
 import assert from 'node:assert/strict'
+import { Vector3 } from 'three'
+import { closeRoots } from '../scripts/teven-roots.mjs'
 import { hillLight, shadowProfile, sunOptions } from '../src/explore/lighting.js'
 import { standCapacity } from '../src/explore/forest.js'
 
@@ -56,4 +58,14 @@ for (const radius of [72, 220, 480]) {
     assert.ok(count.every((total, k) => total <= cap[k]))
   }
 }
-console.log('Landscape light, shadow extents and forest capacity passed')
+// The long edge lies over a hollow even though both tips are buried.
+const rim = [[-1.5, 0.5], [1.5, 0.5], [0, 1.5]].map(([x, z]) => new Vector3(x, -0.62, z))
+const roots = height => closeRoots([[0, -0.05, 0, 1, 0, 1, 0, 1]],
+  [{ kind: 'fig', form: 1, height: 1 }, { stock: 0 }], new Map([['fig/1', rim]]), height).geometry.attributes.position
+assert.equal(roots(() => 0).count, 0)
+const underside = roots((x, z) => x === 0.5 && z === 0.5 ? -1 : 0)
+assert.ok(underside.count >= 6)
+assert.ok(Math.abs(underside.getY(0) + 0.67) < 1e-6)
+assert.ok(underside.getY(2) < -1.05)
+
+console.log('Landscape light, shadow extents, forest capacity and roots passed')

@@ -22,6 +22,12 @@ pub(super) fn register(registry: &mut Registry) {
         .output(ValueType::Clip)
         .cook(|c| {
             let clip = c.get::<Arc<Clip>>("clip")?;
+            // A separate ClubHead track marks a two-handed capture already
+            // fitted to this rig. Solving again would move both palms and
+            // straighten the elbows independently of the recorded shaft.
+            if clip.tracks.iter().any(|t| t.joint == "ClubHead") {
+                return Ok(clip.into());
+            }
             let skeleton = c.get::<Arc<Skeleton>>("skeleton")?;
             Ok(fit_grip(&clip, &skeleton)?.into())
         }),
@@ -439,6 +445,32 @@ mod tests {
     use wurld_core::Mat4;
 
     #[test]
+    fn fairway_strokes_keep_the_grip_and_square_the_face_at_contact() {
+        for (player, take, hit, reach, height) in [
+            ("fairway/01", "cmu/fairway/drive", 188, 0.906, 0.05991),
+            ("fairway/03", "cmu/fairway/putt", 140, 0.64, 0.01344),
+        ] {
+            let rig = wurld_anim::library::skeleton(player, 1.0).unwrap();
+            let clip = wurld_anim::library::clip(take, 1.0).unwrap();
+            let track = |name: &str| clip.tracks.iter().find(|t| t.joint == name).unwrap();
+            let face = track("ClubHead");
+            assert!(face.translations[hit].distance(Vec3::new(0.0, height, reach)) < 0.001);
+            assert!(face.rotations[hit].w.abs() > 0.99999);
+            assert!(face.translations[hit - 1].x < 0.0 && face.translations[hit + 1].x > 0.0);
+            let hands = ["L Hand", "R Hand"].map(|name| rig.joint_index(name).unwrap());
+            for &time in &face.times {
+                let shaft = sample_track(track("Club"), time, Default::default());
+                let (p, q) = world_transforms(&rig, &sample_clip(&clip, &rig, time));
+                for wrist in hands {
+                    let palm = p[wrist] + q[wrist] * Vec3::new(0.082, 0.025, 0.0);
+                    let gap = (palm - shaft.translation).cross(shaft.rotation * Vec3::Y).length();
+                    assert!(gap < 0.001, "{take} at {time} s, hand off shaft by {gap} m");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn palms_follow_the_recorded_shaft_without_folding_the_arms() {
         let rig = wurld_anim::library::skeleton("rocketbox/male-adult-01", 1.0).unwrap();
         let joint = |name| rig.joint_index(name).unwrap();
@@ -471,9 +503,15 @@ mod tests {
     }
 
     #[test]
-    fn the_same_grip_fits_the_other_rocketbox_rigs_at_impact() {
-        for model in ["female-adult-02", "sports-female-02", "business-male-01"] {
-            let rig = wurld_anim::library::skeleton(&format!("rocketbox/{model}"), 1.0).unwrap();
+    fn the_same_grip_fits_the_other_rigs_at_impact() {
+        for model in [
+            "rocketbox/female-adult-02",
+            "rocketbox/sports-female-02",
+            "rocketbox/business-male-01",
+            "fairway/01",
+            "fairway/03",
+        ] {
+            let rig = wurld_anim::library::skeleton(model, 1.0).unwrap();
             for (id, t) in [("cmu/golf/drive", 2.767), ("cmu/golf/putt", 2.067)] {
                 let source = wurld_anim::library::clip(id, 1.0).unwrap();
                 let fitted = fit_grip(&source, &rig).unwrap();

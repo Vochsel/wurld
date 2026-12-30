@@ -143,8 +143,20 @@ impl Stock<'_> {
     }
 
     fn printed_shoot(&self) -> bool {
-        self.draw.plant.is_none()
-            && matches!(self.levels, [level] if level.pixels == PRINT_PIXELS && level.triangles() == 2)
+        crate::scene::printed_shoot(self.draw.whole, self.levels)
+    }
+
+    /// Rare trees are flattened into separate shoots. Applying the
+    /// loose-prop cutoff to every shoot can erase the whole crown in the
+    /// landscape cascade. Reserve the same light footprint as a whole
+    /// plant, keeping the camera's detail for the geometry choice.
+    fn piece_visible(&self, lens: Lens, radius: f32, pixels: f32) -> bool {
+        match lens {
+            Lens::Perspective => pixels >= GONE,
+            Lens::Parallel(texels) => {
+                pixels >= GONE_SHADOW || (self.printed_shoot() && 2.0 * radius * texels >= GONE_CANOPY)
+            }
+        }
     }
 }
 
@@ -231,7 +243,21 @@ fn tree_choice(
             (diameter * texels.min(scale) * detail).max(silhouette)
         }
     };
-    let mut level = levels.iter().take_while(|l| l.pixels >= pixels).count();
+    // Hundreds of thousands of distant leaves can crowd the visible
+    // reflection out of its budget. Use the last cluster only for truly
+    // tiny crowns. Preserve shadow silhouettes and the normal fade when
+    // the adaptive level would put it on a much larger tree.
+    let threshold = |level: &Level| {
+        if level.pixels == crate::lod::DISTANT {
+            match culling.lens {
+                Lens::Perspective => level.pixels * detail.min(1.0),
+                Lens::Parallel(_) => 0.0,
+            }
+        } else {
+            level.pixels
+        }
+    };
+    let mut level = levels.iter().take_while(|l| threshold(l) >= pixels).count();
     let mut travel = culling.margin[0];
     if culling.lens != Lens::Perspective {
         return (level, 0.0, travel);
@@ -241,7 +267,7 @@ fn tree_choice(
     // a quarter of a fade so a fast flight cannot request whole forests
     // of individual shoots in anticipation of the next camera position.
     let ahead = if moving { travel.min(0.04 * distance) } else { 0.0 };
-    let end = |i: usize| radius * (1.0 + 2.0 * culling.pixels * detail / levels[i].pixels);
+    let end = |i: usize| radius * (1.0 + 2.0 * culling.pixels * detail / threshold(&levels[i]));
     let mut fade = 0.0;
     if level < levels.len() && distance + ahead > 0.84 * end(level) {
         fade = end(level);
@@ -382,23 +408,111 @@ fn raw_of<'a>(draw: &'a MeshDraw, listed: &'a [InstanceRaw], instance: u32) -> &
     }
 }
 
-/// Blend only the small number of sprays close enough to see in 3D.
-/// Whole-tree handovers take precedence so their samples stay complementary.
-fn fade_shoots(lists: &mut [Vec<Pick>], detail: f32, distance: impl Fn(u32) -> f32) {
-    let [fine, printed] = lists else {
-        return;
-    };
-    for pick in fine {
-        let ratio = pick.pixels * detail / PRINT_PIXELS;
-        if pick.fade != 0.0 || ratio >= 1.0 / 0.84 {
-            continue;
+/// An inactive shoot partner, closest crossing first. The sign of the
+/// endpoint identifies the already listed side, as in tree_fade.
+struct PendingShoot {
+    gap: f32,
+    draw: u32,
+    index: usize,
+    end: f32,
+}
+
+struct ShootGuard {
+    detail: f32,
+    moving: bool,
+    travel: f32,
+    pending: Vec<PendingShoot>,
+}
+
+impl ShootGuard {
+    fn new(detail: f32, moving: bool, travel: f32) -> Self {
+        Self {
+            detail,
+            moving,
+            travel,
+            pending: Vec::new(),
         }
-        pick.fade = ratio * distance(pick.instance);
+    }
+
+    fn pair(lists: &mut [Vec<Pick>], index: usize, end: f32) {
+        let level = usize::from(end < 0.0);
+        let pick = &mut lists[level][index];
+        pick.fade = end;
         pick.instance |= SHOOT_FADE;
-        printed.push(Pick {
-            fade: -pick.fade,
-            ..*pick
-        });
+        let partner = Pick { fade: -end, ..*pick };
+        lists[1 - level].push(partner);
+    }
+
+    /// Only printed shoots in a perspective view. Use the same distance
+    /// as the level test, without walking the instance buffers again.
+    fn push(&mut self, lists: &mut [Vec<Pick>], draw: u32, pick: Pick, distance: f32) {
+        let pixels = pick.pixels * self.detail;
+        let level = usize::from(pixels <= PRINT_PIXELS);
+        let index = lists[level].len();
+        lists[level].push(pick);
+        if pick.fade != 0.0 {
+            // Whole-tree transitions already own the complementary samples.
+            return;
+        }
+        let end = pixels / PRINT_PIXELS * distance;
+        let gap = if level == 0 {
+            0.84 * end - distance
+        } else {
+            distance - end
+        };
+        if gap < 0.0 {
+            Self::pair(lists, index, end);
+        } else if gap < self.travel {
+            if self.moving && gap < 0.04 * distance {
+                self.pending.push(PendingShoot {
+                    gap,
+                    draw,
+                    index,
+                    end: if level == 0 { end } else { -end },
+                });
+            } else {
+                self.travel = gap;
+            }
+        }
+    }
+
+    /// Preload only after charging all visible geometry. One extra
+    /// detailed shoot can cost thousands of triangles. Never let a
+    /// dormant partner force the budget to drop a visible transition.
+    fn finish(
+        mut self,
+        picks: &mut PickLists,
+        culling: &Culling,
+        weight: impl Fn(u32, usize) -> usize,
+        out: &mut Selection,
+    ) {
+        out.travel = out.travel.min(self.travel);
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut spare = if culling.limit == 0 {
+            usize::MAX
+        } else {
+            culling.limit.saturating_sub(out.triangles)
+        };
+        if culling.budget > 0 {
+            spare = spare.min(culling.budget / 32);
+        }
+        self.pending.sort_by(|a, b| a.gap.total_cmp(&b.gap));
+        for p in self.pending {
+            if p.gap >= out.travel {
+                break;
+            }
+            let cost = weight(p.draw, usize::from(p.end > 0.0));
+            if cost > spare {
+                // Renew before the closest missing side becomes visible.
+                out.travel = p.gap;
+                break;
+            }
+            Self::pair(picks.draw(p.draw), p.index, p.end);
+            spare -= cost;
+            out.triangles += cost;
+        }
     }
 }
 
@@ -410,7 +524,7 @@ pub(crate) struct Selection {
     pub triangles: usize,
     /// The detail the budget allowed, between `coarsest` and `finest`.
     pub detail: f32,
-    /// Distance to the next tree fade outside this list.
+    /// Distance to the next tree or shoot fade outside this list.
     pub travel: f32,
     /// How much temporary storage the last view used for individual sprays
     /// and wood. Don't retain a second transform buffer in every shadow view.
@@ -515,10 +629,6 @@ pub(crate) fn select_clipped(
         }
     }
 
-    let gone = match culling.lens {
-        Lens::Perspective => GONE,
-        Lens::Parallel(_) => GONE_SHADOW,
-    };
     let weight = |draw: u32, level: usize| {
         let clipped = &coverage[draw as usize];
         if level == 0 && !clipped.spans.is_empty() {
@@ -553,8 +663,29 @@ pub(crate) fn select_clipped(
                     let [low, high] = chunk.ranks;
                     count *= ((share * FADE - low) / (high - low)).clamp(0.0, 1.0);
                 }
-                if !tree && pixels < gone {
+                if !tree && !stock.piece_visible(culling.lens, chunk.instance_radius, pixels) {
                     return 0.0;
+                }
+                // A coarse grouping can span very different shoot sizes.
+                // Charge the actual crossings near the eye. A distant
+                // group is all prints, so its cost remains constant time.
+                if !tree && culling.lens == Lens::Perspective && chunk.thin == 0.0 && stock.printed_shoot() {
+                    let card = stock.weight(1);
+                    let near = (s.near - chunk.instance_reach).max(1e-3);
+                    if size(chunk.instance_radius, near) * detail <= PRINT_PIXELS {
+                        return count as f64 * card as f64;
+                    }
+                    let places = &stock.draw.places[chunk.first as usize..][..chunk.count as usize];
+                    return places
+                        .iter()
+                        .map(|&[x, y, z, radius]| {
+                            let distance = Vec3::new(x, y, z).distance(culling.eye).max(1e-3);
+                            let px = size(radius, distance) * detail;
+                            let model = if px > PRINT_PIXELS { stock.weight(0) } else { 0 };
+                            let print = if px * 0.84 < PRINT_PIXELS { card } else { 0 };
+                            (model + print) as f64
+                        })
+                        .sum();
                 }
                 if !tree {
                     return count as f64 * weight(s.draw, stock.level(pixels * detail)) as f64;
@@ -590,6 +721,7 @@ pub(crate) fn select_clipped(
     let detail = budget_detail(culling, previous, weigh);
     out.detail = detail;
     out.travel = culling.margin[0];
+    let mut shoots = ShootGuard::new(detail, moving, out.travel);
     out.triangles = 0;
     let mut picks = PickLists::new(stocks.iter().map(|s| s.levels.len()), &out.runs);
     out.runs.clear();
@@ -636,21 +768,31 @@ pub(crate) fn select_clipped(
                 }
                 let pixels = size(radius, distance) / keep(raw.detail[1], per_metre).sqrt();
                 let margin = 5.0 * radius + culling.plane_margin(distance);
-                if pixels < gone || !in_view(at, margin) {
+                let shoot = &stocks[spray as usize];
+                if !shoot.piece_visible(culling.lens, radius, pixels) || !in_view(at, margin) {
                     continue;
                 }
                 let instance = listed.len() as u32 | LISTED;
                 listed.push(raw);
-                let level = stocks[spray as usize].level(pixels * detail);
-                picks.draw(spray)[level].push(Pick { instance, pixels, fade });
+                let pick = Pick { instance, pixels, fade };
+                if culling.lens == Lens::Perspective && shoot.printed_shoot() {
+                    shoots.push(picks.draw(spray), spray, pick, distance);
+                } else {
+                    picks.draw(spray)[shoot.level(pixels * detail)].push(pick);
+                }
             }
         } else {
+            // Rank intact casters by the size of their shadow, even if
+            // the tree itself is small in the camera or out of frame.
+            let pixels = match culling.lens {
+                Lens::Perspective => pixels,
+                Lens::Parallel(texels) => 2.0 * chunk.instance_radius * texels,
+            };
             picks.draw(s.draw)[level].push(Pick { instance, pixels, fade });
         }
     }
 
     out.listed_count = listed.len();
-    let mut picked: Vec<(Run, Vec<Pick>)> = Vec::new();
     let mut groups = seen.chunk_by(|a, b| a.draw == b.draw).peekable();
     for (d, stock) in stocks.iter().enumerate() {
         let d = d as u32;
@@ -678,34 +820,51 @@ pub(crate) fn select_clipped(
             };
             if printed || stock.draw.grass_end > 0.0 || (chunk.count > 1 && chunk.sphere.w > 0.12 * s.from) {
                 // Each by its own distance, as the shader will see it.
-                for (instance, &[x, y, z, turn]) in numbered {
+                for (instance, &[x, y, z, measure]) in numbered {
                     let distance = Vec3::new(x, y, z).distance(culling.eye).max(1e-3);
-                    if stock.draw.grass_end > 0.0 {
-                        if distance > turn + culling.margin[0] {
+                    let pixels = if printed {
+                        // The chunk's largest radius can change when a
+                        // Morton cell splits. A shoot's own radius cannot.
+                        let mut pixels = size(measure, distance);
+                        if chunk.thin != 0.0 {
+                            let rank = stock.draw.instances[instance as usize].detail;
+                            let per_metre = culling.pixels * detail / distance;
+                            if per_metre < turn(rank) {
+                                continue;
+                            }
+                            if rank[1] != 0.0 {
+                                pixels /= keep(rank[1], per_metre).sqrt();
+                            }
+                        }
+                        pixels
+                    } else {
+                        if stock.draw.grass_end > 0.0 {
+                            if distance > measure + culling.margin[0] {
+                                continue;
+                            }
+                        } else if culling.pixels * detail < measure * distance {
                             continue;
                         }
-                    } else if culling.pixels * detail < turn * distance {
-                        continue;
-                    }
-                    let share = share_at(distance);
-                    let near = if printed {
-                        distance
-                    } else {
-                        (distance - radius).max(1e-3)
+                        size(radius, (distance - radius).max(1e-3)) / share_at(distance).sqrt()
                     };
-                    let pixels = size(radius, near) / share.sqrt();
-                    if pixels >= gone {
-                        lists[stock.level(pixels * detail)].push(Pick {
+                    // Retain the conservative light-space reserve of the group.
+                    if stock.piece_visible(culling.lens, radius, pixels) {
+                        let pick = Pick {
                             instance,
                             pixels,
                             fade: 0.0,
-                        });
+                        };
+                        if printed && culling.lens == Lens::Perspective {
+                            shoots.push(lists, d, pick, distance);
+                        } else {
+                            lists[stock.level(pixels * detail)].push(pick);
+                        }
                     }
                 }
             } else {
                 let share = share_at(s.near);
                 let pixels = size(radius, s.near) / share.sqrt();
-                if chunk.ranks[0] >= share * FADE || pixels < gone {
+                if chunk.ranks[0] >= share * FADE || !stock.piece_visible(culling.lens, radius, pixels) {
                     continue;
                 }
                 let list = &mut lists[stock.level(pixels * detail)];
@@ -717,12 +876,6 @@ pub(crate) fn select_clipped(
                     fade: 0.0,
                 }));
             }
-        }
-        if printed && culling.lens == Lens::Perspective {
-            fade_shoots(lists, detail, |instance| {
-                let raw = raw_of(stock.draw, &listed, instance);
-                Vec3::from_array(raw.rows.map(|r| r[3])).distance(culling.eye)
-            });
         }
         // Keep the two models of a tree separate. Joining by draw cost would also make a
         // tree's detail jump as other trees enter and leave the view.
@@ -740,7 +893,19 @@ pub(crate) fn select_clipped(
                 lists[finer].extend(moved);
             }
         }
-        for (level, list) in lists.iter_mut().enumerate().filter(|(_, l)| !l.is_empty()) {
+        for (level, list) in lists.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+            out.triangles += list.len() * weight(d, level);
+        }
+    }
+    if culling.lens == Lens::Perspective {
+        shoots.finish(&mut picks, culling, weight, out);
+    } else if culling.limit > 0 && out.triangles > culling.limit {
+        relax_crowns(stocks, &mut picks, &mut out.triangles, culling.limit);
+    }
+    let mut picked: Vec<(Run, Vec<Pick>)> = Vec::new();
+    for (d, span) in picks.draws.into_iter().enumerate() {
+        let d = d as u32;
+        for (level, list) in picks.lists[span].iter_mut().enumerate().filter(|(_, l)| !l.is_empty()) {
             let run = Run {
                 draw: d,
                 level: level as u32,
@@ -750,7 +915,6 @@ pub(crate) fn select_clipped(
                 slice: [0, u32::MAX],
                 weight: weight(d, level),
             };
-            out.triangles += list.len() * run.weight;
             picked.push((run, std::mem::take(list)));
         }
     }
@@ -799,6 +963,55 @@ pub(crate) fn select_clipped(
                 out.runs.extend(spans.iter().map(|&slice| Run { slice, ..run }));
             }
         }
+    }
+}
+
+/// On an overloaded shadow map, release the silhouette reserve before
+/// dropping entire trees. Each step trades one intact crown for the next.
+/// Rank by light texels per detail sample, independent of camera motion.
+/// The small, fixed variation spreads a stand of identical trees through
+/// the order instead of changing a whole row at a time.
+fn relax_crowns(stocks: &[Stock], picks: &mut PickLists, total: &mut usize, limit: usize) {
+    let mut changes = Vec::new();
+    let mut trees = Vec::new();
+    for (d, stock) in stocks.iter().enumerate().filter(|(_, s)| s.draw.whole) {
+        let d = d as u32;
+        for (level, list) in picks.draw(d).iter_mut().enumerate().take(stock.levels.len()) {
+            list.retain(|&pick| {
+                // Parts of a nearer plant can share this mesh. Only
+                // change whole silhouettes, never individual branches.
+                if pick.instance & LISTED != 0 {
+                    return true;
+                }
+                let rank = stock.draw.instances[pick.instance as usize].detail[0];
+                let diameter = pick.pixels * (1.08 - 0.16 * rank);
+                for (i, copy) in stock.levels.iter().enumerate().skip(level) {
+                    changes.push((diameter / copy.pixels, trees.len() as u32, i as u32 + 1));
+                }
+                trees.push((d, level, pick));
+                false
+            });
+        }
+    }
+    // Levels have decreasing pixel thresholds. Each tree's steps are
+    // therefore visited in order, with stable ties across neighbouring trees.
+    changes.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    for (_, index, next) in changes {
+        if *total <= limit {
+            break;
+        }
+        let (d, level, _) = &mut trees[index as usize];
+        let stock = &stocks[*d as usize];
+        let next = next as usize;
+        let before = stock.weight(*level);
+        let after = stock.weight(next);
+        if after < before {
+            *total -= before - after;
+            *level = next;
+        }
+    }
+    for (d, level, pick) in trees {
+        picks.draw(d)[level].push(pick);
     }
 }
 
@@ -861,6 +1074,29 @@ mod tests {
             coarsest: 0.25,
             margin: [15.0, 0.1],
         }
+    }
+
+    #[test]
+    fn last_crown_level_uses_screen_width_instead_of_budget_pressure() {
+        let levels = [12.0, crate::lod::DISTANT].map(|pixels| Level {
+            pixels,
+            indices: 0..3,
+            parts: Vec::new(),
+        });
+        let camera = walking();
+        for detail in [0.14, 0.5, 1.0] {
+            let choose = |d| tree_choice(&levels, 0.5, d, &camera, detail, false);
+            assert_eq!(choose(10.0).0, 1);
+            let (level, end, _) = choose(13.5);
+            assert_eq!(level, 1);
+            assert!((end - (0.5 + camera.pixels / crate::lod::DISTANT)).abs() < 1e-4);
+            assert_eq!(choose(16.0).0, 2);
+        }
+        let light = Culling {
+            lens: Lens::Parallel(2.0),
+            ..camera
+        };
+        assert_eq!(tree_choice(&levels, 0.5, 1000.0, &light, 0.14, false).0, 1);
     }
 
     #[test]
@@ -975,13 +1211,86 @@ mod tests {
             ],
             Vec::new(),
         ];
-        fade_shoots(&mut lists, 1.0, |_| 3.2);
+        let mut guard = ShootGuard::new(1.0, false, 1.0);
+        for pick in std::mem::take(&mut lists[0]) {
+            guard.push(&mut lists, 0, pick, 3.2);
+        }
         let [fine, printed] = lists;
         assert_eq!(printed.len(), 1);
         assert_eq!(printed[0].instance, LISTED | SHOOT_FADE | 6);
         assert_eq!(printed[0].fade, -fine[0].fade);
         assert!((fine[0].fade - 3.5).abs() < 1e-5);
         assert_eq!((fine[1].fade, fine[2].fade), (32.0, 0.0));
+    }
+
+    #[test]
+    fn cached_shoots_match_a_fresh_camera_in_both_directions() {
+        // At 6 m the model covers 115 detail pixels, at 7 m only 99.
+        // A print on the way in must be able to make the reverse trip.
+        let choose = |distance: f32, moving, budget, limit| {
+            let view = Culling {
+                budget,
+                limit,
+                ..walking()
+            };
+            let mut picks = PickLists::new([1].into_iter(), &[]);
+            let mut guard = ShootGuard::new(1.0, moving, view.margin[0]);
+            let pick = Pick {
+                instance: LISTED | 9,
+                pixels: 690.0 / distance,
+                fade: 0.0,
+            };
+            guard.push(picks.draw(0), 0, pick, distance);
+            let cost = |_: u32, level| [300, 2][level];
+            let mut out = Selection {
+                travel: view.margin[0],
+                triangles: picks.lists[0].len() * 300 + picks.lists[1].len() * 2,
+                ..Selection::default()
+            };
+            guard.finish(&mut picks, &view, cost, &mut out);
+            (picks.lists, out.travel, out.triangles)
+        };
+        // Reproduce the smoothstep in tree_fade at the current eye.
+        let coverage = |list: &[Pick], at: f32| {
+            let Some(p) = list.first() else { return 0.0 };
+            if p.fade == 0.0 {
+                return 1.0;
+            }
+            assert_ne!(p.instance & SHOOT_FADE, 0);
+            let t = ((at / p.fade.abs() - 0.84) / 0.16).clamp(0.0, 1.0);
+            let printed = t * t * (3.0 - 2.0 * t);
+            if p.fade > 0.0 { 1.0 - printed } else { printed }
+        };
+        for start in [5.0, 6.0, 6.7, 7.25, 8.0] {
+            for moving in [false, true] {
+                let (cached, travel, _) = choose(start, moving, 9600, 302);
+                for step in -160..=160 {
+                    let delta = step as f32 * 0.01;
+                    if delta.abs() >= travel {
+                        continue;
+                    }
+                    let at = start + delta;
+                    let fresh = choose(at, false, 9600, 302).0;
+                    for i in 0..2 {
+                        assert!((coverage(&cached[i], at) - coverage(&fresh[i], at)).abs() < 1e-5);
+                    }
+                }
+            }
+        }
+        for start in [6.0, 7.25] {
+            let (_, travel, triangles) = choose(start, true, 9600, 302);
+            assert!(travel > 1.0);
+            assert_eq!(triangles, 302);
+            assert!(choose(start, false, 9600, 302).1 < 0.1);
+        }
+        // The spare full model would push the visible pair over the hard
+        // limit, or exceed its prefetch allowance under the soft budget.
+        for (budget, limit) in [(9600, 301), (9000, 302)] {
+            let (lists, travel, triangles) = choose(7.25, true, budget, limit);
+            assert_eq!(triangles, 2);
+            assert_eq!(lists[1][0].fade, 0.0);
+            assert!((travel - 0.0625).abs() < 1e-5);
+        }
     }
 
     #[test]

@@ -57,6 +57,8 @@ export class Nav {
   strode = 0
 
   private pressed = new Set<string>()
+  private keyTime = 0
+  private walked = 0
   private fstop = 0
   private focusScale = 1
   private pointers = new Map<number, [number, number]>()
@@ -158,8 +160,10 @@ export class Nav {
   }
 
   /** A frame's worth of glide and keys. Returns whether the camera changed. */
-  step(dt: number, real = dt): boolean {
-    this.strode = 0
+  step(real: number, now: number): boolean {
+    this.advanceKeys(now)
+    this.strode = this.walked
+    this.walked = 0
     if (this.glide) {
       const g = this.glide
       // A glide keeps to the clock even when frames are slow.
@@ -174,16 +178,39 @@ export class Nav {
       this.focusScale = (1 - s) * (g.from.focusScale ?? 1) + s * (g.to.focusScale ?? 1)
       if (g.t === 1) this.glide = null
       this.orient()
-    } else if (this.pressed.size && !this.hooks.blocked()) {
-      const key = (name: string) => Number(this.pressed.has('Key' + name))
-      const fast = this.pressed.has('ShiftLeft') || this.pressed.has('ShiftRight')
-      const right = key('D') - key('A')
-      const back = key('S') - key('W')
-      const up = key('E') - key('Q')
+    }
+    const changed = this.dirty
+    this.dirty = false
+    return changed
+  }
+
+  // At low frame rates a complete key press can fit between frames.
+  // Integrate the old chord up to the event that changes it. Key events
+  // and animation frames use the same time origin, though a delayed
+  // frame can carry an earlier timestamp than the last event.
+  private advanceKeys(now: number) {
+    if (!this.pressed.size) {
+      this.keyTime = now
+      return
+    }
+    if (now <= this.keyTime) return
+    const elapsed = Math.min(0.5, (now - this.keyTime) * 0.001)
+    this.keyTime = now
+    if (this.glide || this.hooks.blocked()) return
+    // Small steps keep the floor and altitude-dependent speed current.
+    const steps = Math.ceil(elapsed * 60)
+    const dt = elapsed / steps
+    const key = (name: string) => Number(this.pressed.has('Key' + name))
+    const fast = this.pressed.has('ShiftLeft') || this.pressed.has('ShiftRight')
+    const right = key('D') - key('A')
+    const back = key('S') - key('W')
+    const up = key('E') - key('Q')
+    if (!right && !back && (!up || this.walking)) return
+    for (let i = 0; i < steps; i++) {
       if (this.walking) {
         const speed = dt * (fast ? 5.6 : 1.5)
         this.move(right * speed, back * speed, 0)
-        this.strode = Math.hypot(right, back) * speed
+        this.walked += Math.hypot(right, back) * speed
       } else {
         const floor = this.hooks.ground()?.floor(this.eye[0], this.eye[2]) ?? 0
         const altitude = this.eye[1] - floor
@@ -192,9 +219,6 @@ export class Nav {
         this.move(right * speed, back * speed, up * speed, altitude < 3.5)
       }
     }
-    const changed = this.dirty
-    this.dirty = false
-    return changed
   }
 
   private limits(): [number, number, number, number] {
@@ -322,12 +346,19 @@ export class Nav {
     window.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || blocked()) return
       if (/^(Key[WASDQE]|ShiftLeft|ShiftRight)$/.test(e.code)) {
-        if (!e.code.startsWith('Shift')) this.manual()
-        pressed.add(e.code)
+        if (!pressed.has(e.code)) {
+          this.advanceKeys(e.timeStamp)
+          if (!e.code.startsWith('Shift')) this.manual()
+          pressed.add(e.code)
+        }
         e.preventDefault()
       }
     })
-    window.addEventListener('keyup', (e) => pressed.delete(e.code))
+    window.addEventListener('keyup', (e) => {
+      if (!pressed.has(e.code)) return
+      this.advanceKeys(e.timeStamp)
+      pressed.delete(e.code)
+    })
     window.addEventListener('blur', () => {
       pointers.clear()
       pressed.clear()

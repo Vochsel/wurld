@@ -28,6 +28,10 @@ macro_rules! sample {
 /// Library files built into the crate, by path under `library/`.
 #[cfg(feature = "samples")]
 const SAMPLES: &[(&str, &[u8])] = &[
+    sample!("characters/fairway/01.wchar"),
+    sample!("characters/fairway/03.wchar"),
+    sample!("characters/fairway/04.wchar"),
+    sample!("characters/fairway/05.wchar"),
     sample!("characters/rocketbox/male-adult-01.wchar"),
     sample!("characters/rocketbox/female-adult-02.wchar"),
     sample!("characters/rocketbox/business-male-01.wchar"),
@@ -35,6 +39,7 @@ const SAMPLES: &[(&str, &[u8])] = &[
     sample!("motions/rocketbox/male.wclips"),
     sample!("motions/rocketbox/female.wclips"),
     sample!("motions/cmu/golf.wclips"),
+    sample!("motions/cmu/fairway.wclips"),
     sample!("motions/wurld/walk.bvh"),
 ];
 
@@ -193,11 +198,18 @@ mod tests {
 
     #[test]
     fn sample_characters_load_and_stand_on_the_ground() {
-        assert_eq!(character_ids().len(), 4);
+        assert_eq!(character_ids().len(), 8);
         for id in character_ids() {
             let character = character(&id).unwrap();
-            assert_eq!(character.meta.licence, "MIT", "{id}");
-            assert_eq!(character.skeleton.joints.len(), 34);
+            if id.starts_with("fairway/") {
+                assert!(character.meta.licence.contains("CC0-1.0") && character.meta.licence.contains("MIT"));
+                assert_eq!(character.lods.len(), 3);
+                assert!(character.lods[0].len() <= 22_000 * 3);
+            } else {
+                assert_eq!(character.meta.licence, "MIT", "{id}");
+            }
+            let gripping = matches!(id.as_str(), "fairway/01" | "fairway/03");
+            assert_eq!(character.skeleton.joints.len(), if gripping { 40 } else { 34 });
             assert_eq!(
                 roles(&character.skeleton).len(),
                 22,
@@ -248,6 +260,34 @@ mod tests {
                 .unwrap_err()
                 .contains("rocketbox/male/walk")
         );
+    }
+
+    #[test]
+    fn fitted_fingers_wrap_the_handle_in_mesh_space() {
+        for (player, shot, hit) in [("fairway/01", "drive", 188), ("fairway/03", "putt", 140)] {
+            let body = character(player).unwrap();
+            let rig = &body.skeleton;
+            let stroke = clip(&format!("cmu/fairway/{shot}"), 1.0).unwrap();
+            let club = stroke.tracks.iter().find(|t| t.joint == CLUB_TRACK).unwrap();
+            for frame in [0, hit - 36, hit, hit + 10, hit + 70] {
+                let pose = sample_clip(&stroke, rig, club.times[frame]);
+                let matrices = crate::skin::skin_matrices(rig, &pose);
+                let shaft = club.rotations[frame] * Vec3::Y;
+                for name in ["L Grip", "R Grip"] {
+                    let grip = rig.joint_index(name).unwrap();
+                    let mut near = 0;
+                    for (i, p) in body.positions.iter().enumerate() {
+                        if body.bone_index[i][0] as usize == grip && body.bone_weight[i][0] == 255 {
+                            let offset = matrices[grip].transform_point3(*p) - club.translations[frame];
+                            let radius = offset.cross(shaft).length();
+                            assert!((0.012..0.043).contains(&radius), "{shot} {name} at {frame}, {radius} m");
+                            near += usize::from(radius < 0.013);
+                        }
+                    }
+                    assert!(near > 4, "{shot} {name} misses the shaft");
+                }
+            }
+        }
     }
 
     #[test]

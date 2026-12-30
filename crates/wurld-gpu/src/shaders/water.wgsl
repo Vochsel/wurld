@@ -154,34 +154,6 @@ fn ring_slope(p: vec2<f32>, footprint: f32) -> vec2<f32> {
     return slope;
 }
 
-// The cloud field stores both coverage and the light reaching its underside.
-// Reuse the sky sheet's lighting and the marched layer's horizon fade.
-fn sky_mirrored(origin: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
-    var sky = sky_radiance(r);
-    if frame.cloud_field.w < 0.5 || origin.y >= frame.clouds.z {
-        return sky;
-    }
-    let broken = 1.0 - smoothstep(0.12, 0.58, frame.clouds.x);
-    let fade = cloud_fade_range(broken);
-    let reach = max(frame.clouds.y - origin.y, 0.0) * frame.cloud_field.z * length(r.xz) / max(r.y, 1e-5);
-    let below = 1.0 - smoothstep(frame.clouds.y, frame.clouds.z, origin.y);
-    var coverage = 0.0;
-    if reach < fade.y && r.y > 0.0 {
-        let sheet = textureSampleLevel(cloud_map, screen_sampler, cloud_map_uv(origin, r), 0.0).rg;
-        coverage = sheet.g * below * (1.0 - smoothstep(fade.x, fade.y, reach));
-        let toward = max(dot(r, frame.sun_dir.xyz), 0.0);
-        let cube = toward * toward * toward;
-        let silver = 1.0 + 1.5 * cube * cube;
-        let bounce = sky_irradiance(vec3<f32>(0.0, -1.0, 0.0));
-        let lit = frame.sun_color.rgb * (0.11 + 0.52 * sheet.r) * silver
-                + frame.sh[0].rgb + bounce * (0.55 * broken);
-        sky = mix(sky, lit, coverage);
-    }
-    let deck = smoothstep(0.6, 0.95, frame.clouds.x) * below;
-    let grey = vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722)));
-    return mix(sky, grey, 0.72 * deck * (1.0 - (1.0 - coverage) * smoothstep(0.1, 0.35, r.y)));
-}
-
 @fragment
 fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     // Derivatives must be evaluated in uniform control flow, before rejecting land.
@@ -228,20 +200,25 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
         var dome = scene_sky.rgb;
         if scene_sky.a < 1.0 {
             // Match the optical path to the horizon in the sky pass.
-            let mist = fog_amount(frame.camera.xyz + r * 30000.0);
-            dome += (1.0 - scene_sky.a) * mix(sky_mirrored(in.world, r), mist_light(30000.0), mist);
+            dome += (1.0 - scene_sky.a) * sky_path(r, sky_mirrored(in.world, r));
         }
         // Grazing misses in a wooded channel mostly see distant banks.
         // Apply the landscape's horizon rolloff to unresolved sky alone.
         let clear = smoothstep(0.018, 0.32, dot(r, up));
-        let opening = select(1.0, mix(0.25, 1.0, clear) * (0.78 + 0.22 * forest.x), frame.canopy.z > 0.0);
+        let opening = select(1.0, mix(0.165, 1.0, clear * clear) * (0.78 + 0.22 * forest.x), frame.canopy.z > 0.0);
         reflected += (1.0 - hit.a) * opening * dome;
     }
     let highlight = frame.sun_color.rgb * lit * PI * ggx_specular(n, v, sun, roughness, vec3<f32>(0.0204));
     // Only scattered light from the water column sees the overhanging
     // canopy. The reflection already includes the objects on that ray.
     let open = forest.x;
-    let body = water.color.rgb * (frame.sun_color.rgb * max(sun.y, 0.0) * lit + sky_irradiance(up) * open) * 0.6;
+    // Suspended silt scatters more of the direct beam into the water
+    // than back to the lens. Use the ambient and direct returns of
+    // the stream shader, preserving the still-water calibration.
+    let current = smooth01(0.015, 0.21, in.speed);
+    let return_light = mix(vec2<f32>(0.6), vec2<f32>(0.27, 0.67), current);
+    let body = water.color.rgb * (frame.sun_color.rgb * max(sun.y, 0.0) * lit * return_light.x
+        + sky_irradiance(up) * open * return_light.y);
 
     // The multisampled path blends over the opaque bed already in the target.
     // Only the scattered part carries opacity. Reflections must not be premultiplied twice.

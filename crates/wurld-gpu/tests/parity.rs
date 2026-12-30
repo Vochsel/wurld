@@ -447,6 +447,32 @@ fn calm_water_reflects_a_lamp_above_the_top_of_the_picture() {
 }
 
 #[test]
+fn a_cut_back_to_the_yard_recovers_its_exposure_and_first_sample() {
+    let Some(mut renderer) = renderer(Quality::Auto) else {
+        return;
+    };
+    renderer.set_auto_exposure(true);
+    renderer.set_photo_grade(true);
+    let cam = eye();
+    let first = still(&mut renderer, &yard(), &cam, 0.0, 1);
+    let skyline = Camera {
+        target: cam.position + Vec3::new(1.0, 2.0, 0.0),
+        ..cam.clone()
+    };
+    for _ in 0..12 {
+        renderer.render(&skyline, 0.0).unwrap();
+    }
+    renderer.render(&cam, 0.0).unwrap();
+    let back = Picture(pollster::block_on(renderer.read_rgba8()).unwrap());
+    assert_eq!(renderer.stats().accumulated, 0);
+    assert!(
+        first.apart(&back) < 0.001,
+        "first frame changed by {}",
+        first.apart(&back)
+    );
+}
+
+#[test]
 fn photo_grade_preserves_the_linear_accumulation() {
     let Some(mut renderer) = renderer(Quality::Auto) else {
         return;

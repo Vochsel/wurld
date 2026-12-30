@@ -396,9 +396,9 @@ pub(crate) struct MeshDraw {
     pub grass_end: f32,
     /// Kept here, not on the GPU: a view copies what it draws into a buffer of its own.
     pub instances: Vec<InstanceRaw>,
-    /// Of each instance, what culling looks at: where it is, and how many pixels a metre has
-    /// to have there for its turn to come (see [`turn`]). For grass, the
-    /// fourth component holds the individual clump's fade end instead.
+    /// Each origin and its culling measurement. The fourth component
+    /// holds the world radius for a printed shoot, the fade end in metres
+    /// for a grass clump, and the thinning threshold elsewhere (see [`turn`]).
     pub places: Vec<[f32; 4]>,
     pub chunks: Vec<Chunk>,
     /// The chunks that are not part of a larger one.
@@ -459,6 +459,9 @@ pub(crate) struct GpuScene {
     pub lights: Vec<Light>,
     /// Each canopy caster, before camera culling or changes of detail.
     pub crowns: Vec<Crown>,
+    pub landscape: Vec<Arc<Geometry>>,
+    pub land_version: u64,
+    pub room_key: Option<u64>,
     pub sprigs: Sprigs,
     /// Changes whenever the instances do, so views know to cull again.
     pub instance_version: u64,
@@ -514,6 +517,9 @@ impl GpuScene {
             environment: Environment::default(),
             lights: Vec::new(),
             crowns: Vec::new(),
+            landscape: Vec::new(),
+            land_version: 0,
+            room_key: None,
             sprigs: Sprigs::new(device, queue),
             instance_version: 0,
             stats: UploadStats::default(),
@@ -581,7 +587,7 @@ impl GpuScene {
         water_layout: &wgpu::BindGroupLayout,
         scene: &Scene,
         (instance_budget, curve_budget): (usize, usize),
-    ) {
+    ) -> Option<crate::bounce::Bounce> {
         self.generation += 1;
         self.environment = scene.environment;
         self.lights = scene.lights.clone();
@@ -643,6 +649,13 @@ impl GpuScene {
         let crowns = Crown::gather(&flat, self.crowns.len());
         let roots_changed = crowns.iter().map(|c| c.root).ne(self.crowns.iter().map(|c| c.root));
         self.crowns = crowns;
+        let key = crate::bounce::Bounce::key(&flat, scene, &self.crowns);
+        let room_light = if key.is_some() && self.room_key != key {
+            crate::bounce::Bounce::bake(&flat, scene, &self.crowns)
+        } else {
+            None
+        };
+        self.room_key = key;
         stats.placed = flat.placed;
         let mut keys = Vec::with_capacity(flat.meshes.len());
         // Meshes that are gone leave before new ones arrive, so that changing from one large
@@ -669,6 +682,21 @@ impl GpuScene {
                 world_space[i] = instance.transform == Mat4::IDENTITY;
             }
             placed[i] += 1;
+        }
+        // Survey rings are world-aligned, singly placed heightfields.
+        // Keep their identity separate from the moving wind and cast.
+        let landscape: Vec<_> = flat
+            .meshes
+            .iter()
+            .enumerate()
+            .filter(|(i, g)| placed[*i] == 1 && world_space[*i] && crate::hills::surveyed(g))
+            .map(|(_, g)| g.clone())
+            .collect();
+        if landscape.len() != self.landscape.len()
+            || landscape.iter().zip(&self.landscape).any(|(a, b)| !Arc::ptr_eq(a, b))
+        {
+            self.landscape = landscape;
+            self.land_version = self.land_version.wrapping_add(1);
         }
         // The parts of plants are drawn too, though none is placed on its own.
         let mut sizes: Vec<&[f32]> = vec![&[]; flat.meshes.len()];
@@ -799,7 +827,7 @@ impl GpuScene {
                 continue;
             }
             let blade = blade_height(&mesh.geometry);
-            let (raw, chunks, roots) = build_chunks(mesh, run, &flat.instances, &flat.anchors, limit, blade);
+            let (raw, places, chunks, roots) = build_chunks(mesh, run, &flat.instances, &flat.anchors, limit, blade);
             let grass_end = if blade > 0.0 {
                 raw.iter().map(|i| i.detail[1]).fold(0.0, f32::max)
             } else {
@@ -825,13 +853,7 @@ impl GpuScene {
                 grass_end,
                 parts: draw_parts(mesh),
                 triangles: mesh.triangles,
-                places: raw
-                    .iter()
-                    .map(|i| {
-                        let cutoff = if grass_end > 0.0 { i.detail[1] } else { turn(i.detail) };
-                        [i.rows[0][3], i.rows[1][3], i.rows[2][3], cutoff]
-                    })
-                    .collect(),
+                places,
                 instances: raw,
                 chunks,
                 roots,
@@ -971,6 +993,7 @@ impl GpuScene {
             .collect();
         self.bounds = bounds;
         self.stats = stats;
+        room_light
     }
 }
 
@@ -1015,6 +1038,15 @@ fn grass_end(height: f32, rank: f32) -> f32 {
     (14.0 + 100.0 * height) * (1.0 - 0.28 * rank)
 }
 
+/// Raw placements, their CPU culling measurements, spatial chunks and roots.
+type PackedChunks = (Vec<InstanceRaw>, Vec<[f32; 4]>, Vec<Chunk>, Vec<u32>);
+
+/// A shoot print and a cluster of simplified corollas both have
+/// one complementary transition about the shoot's own origin.
+pub(crate) fn printed_shoot(whole: bool, levels: &[crate::lod::Level]) -> bool {
+    !whole && matches!(levels, [level] if level.pixels == crate::lod::PRINT_PIXELS)
+}
+
 /// Packs the instances of one mesh for the GPU: sorted along a space-filling curve over the
 /// ground and cut into a tree of chunks. At most `limit` instances are kept, thinned evenly.
 ///
@@ -1029,7 +1061,7 @@ fn build_chunks(
     anchors: &[[f32; 4]],
     limit: usize,
     blade: f32,
-) -> (Vec<InstanceRaw>, Vec<Chunk>, Vec<u32>) {
+) -> PackedChunks {
     struct Item {
         key: u64,
         index: u32,
@@ -1089,6 +1121,8 @@ fn build_chunks(
         500.. => 8,
         _ => 64,
     };
+    let printed = printed_shoot(mesh.whole, &mesh.levels);
+    let mut places = Vec::with_capacity(items.len());
     let mut raw = Vec::with_capacity(items.len());
     let mut chunks: Vec<Chunk> = Vec::new();
     let mut roots = Vec::new();
@@ -1117,6 +1151,14 @@ fn build_chunks(
                 } else {
                     thin
                 };
+                let measure = if printed {
+                    item.radius
+                } else if blade > 0.0 {
+                    cutoff
+                } else {
+                    turn([item.rank, cutoff])
+                };
+                places.push(instance.transform.w_axis.truncate().extend(measure).to_array());
                 raw.push(InstanceRaw {
                     rows: [t.x_axis.to_array(), t.y_axis.to_array(), t.z_axis.to_array()],
                     tint: [instance.tint.x, instance.tint.y, instance.tint.z, instance.id as f32],
@@ -1166,13 +1208,18 @@ fn build_chunks(
         }
         roots.extend(level.start as u32..level.end as u32);
     }
-    (raw, chunks, roots)
+    (raw, places, chunks, roots)
+}
+
+fn bank_strips(material: &str) -> bool {
+    material.starts_with("survey/rush-") || material.starts_with("survey/sedge-")
 }
 
 /// Individual shoots can also simplify into cards, even on a tree
 /// placed just once. Leave the bark in that same mesh solid.
 fn leaf_print(geometry: &Geometry, name: &str) -> bool {
     geometry.points().has("flex")
+        && !bank_strips(name)
         && !geometry.attribs(AttribClass::Detail).has("grass_blade_points")
         && geometry
             .materials
@@ -1454,7 +1501,7 @@ fn simplify_repeated(placements: u32, corners: usize, materials: usize) -> bool 
 // Match a layered hf_mesh with a world-space turf material. Its first
 // cell runs NW, SW, SE, NE, with UV increasing east and south. Reject
 // coarse landscape grids, draped paths, props and mixed meshes.
-fn turf_grid(geo: &Geometry) -> bool {
+pub(crate) fn turf_grid(geo: &Geometry) -> bool {
     let points = geo.points();
     if geo.num_prims() < 16
         || geo.prim_kind(0) != PrimKind::Polygon
@@ -1596,6 +1643,19 @@ fn upload_mesh(
         && ranges.iter().filter(|(_, leaf)| *leaf).count() == 1
     {
         (vec![print.level(&mut vertices, &mut indices, &ranges)], false)
+    } else if !sizes.is_empty()
+        && let [part] = parts.as_slice()
+        && part.material.starts_with("survey/petal-")
+        && leaf_print(geometry, &part.material)
+        && let Some(head) = crate::lod::flower_level(&mut vertices, &mut indices, radius)
+    {
+        (vec![head], false)
+    } else if !sizes.is_empty()
+        && let [part] = parts.as_slice()
+        && bank_strips(&part.material)
+        && let Some(levels) = crate::lod::bank_levels(&mut vertices, &mut indices)
+    {
+        (levels, false)
     } else {
         crate::lod::levels(&mut vertices, &mut indices, &ranges, radius, sizes)
     };
@@ -2323,7 +2383,7 @@ mod plant_tests {
         let flat = Arc::new(root).flatten();
         let mesh = wood_for_later(&flat.meshes[0]);
         let blade = blade_height(&mesh.geometry);
-        let (raw, chunks, roots) = build_chunks(&mesh, &[0], &flat.instances, &[[0.0; 4]], 10, blade);
+        let (raw, places, chunks, roots) = build_chunks(&mesh, &[0], &flat.instances, &[[0.0; 4]], 10, blade);
         let end = grass_end(0.08, 0.0);
         assert_eq!(raw[0].detail, [0.0, end]);
         assert!(grass_end(0.08, 0.9) < end);
@@ -2339,7 +2399,7 @@ mod plant_tests {
             triangles: 1,
             parts: Vec::new(),
             instances: raw,
-            places: vec![[0.0, 0.0, 0.0, end]],
+            places,
             chunks,
             roots,
             whole: false,
@@ -2450,6 +2510,136 @@ mod plant_tests {
     }
 
     #[test]
+    fn splitting_a_cell_preserves_each_shoot_and_its_budget() {
+        let geo = Arc::new(Geometry::from_points(vec![-Vec3::X, Vec3::X]));
+        let mut mesh = wood_for_later(&geo);
+        mesh.triangles = 4096;
+        mesh.levels.push(Level {
+            pixels: crate::lod::PRINT_PIXELS,
+            indices: 0..6,
+            parts: Vec::new(),
+        });
+        // Three neighbouring sprays project to 50, 105 and 125 pixels.
+        // One print, one pair and one full shoot fit the triangle target.
+        let instances = [0.5, 1.05, 1.25].map(|width| wurld_core::FlatInstance {
+            transform: Mat4::from_scale(Vec3::new(0.4, width, 0.25)),
+            tint: Vec3::ONE,
+            mesh: 0,
+            id: -1,
+        });
+        let (instances, places, chunks, roots) = build_chunks(&mesh, &[0, 1, 2], &instances, &[[0.0; 4]; 3], 3, 0.0);
+        assert_eq!(roots, [3]);
+        let mut draw = MeshDraw {
+            mesh: 0,
+            grass_end: 0.0,
+            triangles: mesh.triangles,
+            parts: Vec::new(),
+            instances,
+            places,
+            chunks,
+            roots,
+            whole: false,
+            plant: None,
+            hash: 0,
+        };
+        let choose = |draw: &MeshDraw| {
+            let view = Culling {
+                matrix: Mat4::ZERO,
+                lens: Lens::Perspective,
+                eye: 10.0 * Vec3::Z,
+                pixels: 500.0,
+                budget: 8196,
+                limit: 8196,
+                finest: 1.0,
+                coarsest: 0.25,
+                margin: [1.0, 0.0],
+            };
+            let mut out = Selection::default();
+            let stock = Stock {
+                draw,
+                levels: &mesh.levels,
+                patches: &[],
+            };
+            select(&[stock], &view, &mut out);
+            out
+        };
+        let grouped = choose(&draw);
+        assert_eq!(grouped.detail, 1.0);
+        assert_eq!(grouped.triangles, 8196);
+        assert_eq!(grouped.instances.len(), 4);
+        assert_eq!(grouped.runs[0].count, 2);
+        assert_eq!(grouped.runs[1].count, 2);
+        draw.roots = vec![0, 1, 2];
+        let split = choose(&draw);
+        assert_eq!(grouped.detail, split.detail);
+        assert_eq!(grouped.runs, split.runs);
+        assert_eq!(grouped.instances, split.instances);
+        assert_eq!(grouped.travel, split.travel);
+    }
+
+    #[test]
+    fn a_flattened_crown_still_casts_across_the_outer_split() {
+        // A rare tree's shoots have their own draw, with no parent
+        // crown in the GPU scene. Each casts just one outer-map texel.
+        let draw = MeshDraw {
+            mesh: 0,
+            grass_end: 0.0,
+            triangles: 300,
+            parts: Vec::new(),
+            instances: vec![InstanceRaw::zeroed()],
+            places: vec![[0.0, 0.0, 0.0, 1.0]],
+            chunks: vec![Chunk {
+                first: 0,
+                count: 1,
+                sphere: Vec4::W,
+                instance_radius: 1.0,
+                instance_reach: 1.0,
+                thin: 0.0,
+                ranks: [0.0, 1.0],
+                children: 0..0,
+            }],
+            roots: vec![0],
+            whole: false,
+            plant: None,
+            hash: 0,
+        };
+        let levels = [Level {
+            pixels: crate::lod::PRINT_PIXELS,
+            indices: 0..6,
+            parts: Vec::new(),
+        }];
+        let choose = |lens, pixels, levels: &[Level]| {
+            let stock = [Stock {
+                draw: &draw,
+                levels,
+                patches: &[],
+            }];
+            let view = Culling {
+                lens,
+                pixels,
+                eye: 200.0 * Vec3::Z,
+                matrix: Mat4::ZERO,
+                budget: 0,
+                limit: 0,
+                finest: 1.0,
+                coarsest: 0.1,
+                margin: [0.0; 2],
+            };
+            let mut selection = Selection::default();
+            select(&stock, &view, &mut selection);
+            selection.triangles
+        };
+        for pixels in [40.0, 720.0] {
+            assert_eq!(choose(Lens::Parallel(3.0), pixels, &levels), 2);
+            assert_eq!(choose(Lens::Parallel(0.5), pixels, &levels), 2);
+            assert_eq!(choose(Lens::Parallel(0.49), pixels, &levels), 0);
+            assert_eq!(choose(Lens::Parallel(0.5), pixels, &[]), 0);
+        }
+        assert_eq!(choose(Lens::Perspective, 40.0, &levels), 0);
+        assert_eq!(choose(Lens::Perspective, 720.0, &levels), 2);
+    }
+
+    #[test]
     fn standalone_fronds_fade_from_the_original_mesh_without_merging_the_pair() {
         let out = trees(Lens::Perspective, 1.0, 0, true);
         assert_eq!(out.triangles, 12);
@@ -2476,6 +2666,26 @@ mod plant_tests {
         assert!(out.runs.iter().all(|r| r.fading));
         let fades: Vec<_> = out.instances.iter().map(|i| (i.anchor[2], i.tint[3])).collect();
         assert_eq!(fades, [(3.0, 0.0), (0.0, 21.0), (0.0, -21.0), (-3.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_crowded_shadow_map_keeps_all_casting_trees_while_they_fit() {
+        let lens = Lens::Parallel(10.0);
+        for limit in [12, 10, 8, 6] {
+            let out = trees(lens, 0.1, limit, false);
+            // Three four-triangle crowns, each with a two-triangle alternative.
+            assert_eq!(out.triangles, limit);
+            assert_eq!(out.instances.len(), 3);
+            assert!(out.runs.iter().all(|r| !r.fading));
+            let mut roots: Vec<_> = out.instances.iter().map(|i| i.anchor[2] as i32).collect();
+            roots.sort_unstable();
+            assert_eq!(roots, [-3, 0, 3]);
+            assert_eq!(out.runs, trees(lens, 0.1, limit, false).runs);
+        }
+        // Only the final ceiling can make a whole tree disappear.
+        let short = trees(lens, 0.1, 5, false);
+        assert_eq!(short.instances.len(), 2);
+        assert_eq!(short.triangles, 4);
     }
 
     #[test]

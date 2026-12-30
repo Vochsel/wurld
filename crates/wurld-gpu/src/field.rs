@@ -159,7 +159,7 @@ impl CloudField {
 pub(crate) struct Crown {
     pub root: [f32; 4],
     // Height above the root, horizontal and vertical radii, in metres.
-    shape: [f32; 3],
+    pub(crate) shape: [f32; 3],
 }
 
 impl Crown {

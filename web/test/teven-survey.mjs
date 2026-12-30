@@ -24,9 +24,22 @@ export async function compareSurvey(page) {
     body: data[new URL(route.request().url()).pathname.split('/').at(-1)],
   }))
   const cameras = Object.values(nodes).filter(n => n.type === 'scene_camera').map(n => n.params)
-  const result = await page.evaluate(async ({ cameras, size }) => {
+  const forms = nodes.trees.inputs.geometry
+  const flowering = forms.indexOf('tree_in_flower')
+  const stock = forms.indexOf(nodes.tree_in_flower.inputs.in[0])
+  const frame = nodes[nodes.tree_in_flower.inputs.in[1]]
+  assert.equal(frame.inputs.in, 'summer_flowers')
+  assert.ok(flowering >= 0 && stock >= 0 && flowering !== stock)
+  const result = await page.evaluate(async ({ cameras, size, flowering, stock, local }) => {
     const { W, views } = window
     const list = W.trees.list
+    // The live summer flush is a second layer on one stock tree. Rust
+    // merges the same two geometries before placement to share wind.
+    const flush = W.trees.group.children.filter(tree => tree.children.some(c => c.isLOD))
+    if (flush.length !== 1) throw new Error('Expected one flowering crown')
+    const { x: bx, z: bz } = flush[0].position
+    const bridge = list.findLastIndex(t => t[0] === bx && t[2] === bz)
+    if (bridge < 0 || list[bridge][7] !== stock) throw new Error('Incorrect flowering tree form')
     const bytes = new DataView(await (await fetch('/__survey/trees')).arrayBuffer())
     let trees = 0, heights = 0, poses = 0, masks = 0, channels = 0
     const source = [15, 19, 19, 22, 8.9, 2.3, 4, 13, 7, 7].map(Math.fround)
@@ -34,7 +47,13 @@ export async function compareSurvey(page) {
       const [x, y, z, h, yaw, width, hue, form] = list[i]
       const values = [x, y, z, Math.fround(h) / source[form >> 1], yaw, width, hue]
       const offset = 8 + 32 * i
-      if (form === bytes.getUint32(offset + 28, true) &&
+      if (i === bridge) {
+        const [rx, ry, rz] = local.scale
+        if (Math.abs(ry * values[3] - 1) > 1e-6 || Math.abs(rx * width * values[3] - 1) > 1e-6 ||
+            rx !== rz || Math.abs(local.rotate[1] * Math.PI / 180 + yaw) > 1e-6)
+          throw new Error('The flower heads moved relative to the branches')
+      }
+      if ((i === bridge ? flowering : form) === bytes.getUint32(offset + 28, true) &&
           values.every((v, j) => Math.fround(v) === bytes.getFloat32(offset + 4 * j, true))) trees++
     }
     const grid = new DataView(await (await fetch('/__survey/ground')).arrayBuffer())
@@ -101,7 +120,7 @@ export async function compareSurvey(page) {
       if (match(pose.eye, camera.position) && match(pose.aim, camera.target) && pose.fov === camera.fov) poses++
     }
     return { poses, trees, heights, masks, channels, count: list.length, quality: W.settings.quality, seed: W.settings.seed }
-  }, { cameras, size })
+  }, { cameras, size, flowering, stock, local: frame.params })
   console.log('Teven survey', result)
   assert.equal(result.count, treeData.readUInt32LE(4))
   assert.equal(result.trees, result.count)

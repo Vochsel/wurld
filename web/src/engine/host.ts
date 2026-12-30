@@ -283,7 +283,9 @@ export class EngineHost {
     try {
       if (this.actors) {
         const { node, fps, seed } = this.actors
-        const frame = Math.floor((this.actorTime ?? this.time) * fps)
+        // An explicit transport can address a subframe of a high-rate
+        // capture. Preserve the graph's fps for $F, $T and cached poses.
+        const frame = this.actorTime == null ? Math.floor(this.time * fps) : this.actorTime * fps
         if (frame !== this.actors.frame) {
           this.viewport.setActors(this.session, node, frame, fps, seed)
           this.actors.frame = frame

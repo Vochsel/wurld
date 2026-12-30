@@ -122,7 +122,8 @@ fn cloud_density(p: vec3<f32>, detail_weight: f32) -> f32 {
     let erosion = broken * smoothstep(0.11, 0.57, h) * clamp(0.70 - 1.02 * detail, 0.0, 0.36);
     let body = coarse - (1.0 - coarse) * (0.92 + 0.16 * broken - 1.55 * detail) - erosion;
     let edge = smoothstep(0.0, 0.19, coarse) * exposed;
-    let wisps = edge * (broken * (fine - 0.45) * 1.04 + curl * 0.97);
+    // Sharpen the sunlit fringe only while its fine octave resolves.
+    let wisps = edge * (broken * (fine - 0.45) * 1.04 + curl * (0.97 + 0.36 * day));
     // Avoid a sharp jump from a trace of vapour to an opaque sample in a
     // single march step. Broad interiors keep their original extinction.
     let raw = clamp((body + wisps) * (3.5 - 1.85 * broken), 0.0, 1.0);
@@ -155,9 +156,14 @@ fn horizon_clouds(origin: vec3<f32>, d: vec3<f32>, cloud: vec4<f32>) -> vec4<f32
     let start = origin - cloud_shift() + frame.cloud_more.yzw;
     let near = horizon_puff(start + d * 15700.0, height.x);
     let far = horizon_puff(start + d * 26300.0, height.y);
-    let amount = strength * (0.43 * near + 0.28 * far);
-    let rim = mist_light(30000.0) * 0.47 + frame.sun_color.rgb * vec3<f32>(0.83, 0.92, 1.07);
-    return vec4<f32>(cloud.rgb + amount * rim, cloud.a - amount);
+    let banks = strength * vec2<f32>(0.555 * near, 0.383 * far);
+    let amount = banks.x + banks.y;
+    // Low banks have distinct cool bases. Keep the nearer layer more
+    // legible and let the second dissolve into the horizon.
+    let under = 1.0 - smoothstep(vec2<f32>(0.01), vec2<f32>(0.27), height);
+    let shade = low_daylight() * dot(banks, under * vec2<f32>(0.48, 0.24));
+    let rim = mist_light(30000.0) * 0.48 + frame.sun_color.rgb * vec3<f32>(1.19, 1.29, 1.36);
+    return vec4<f32>(cloud.rgb + (amount - shade * vec3<f32>(1.0, 0.88, 0.67)) * rim, cloud.a - amount);
 }
 
 // Thin ice cloud above the cumulus. Stretch the same continuous 3D field
@@ -180,7 +186,7 @@ fn cirrus(origin: vec3<f32>, d: vec3<f32>, cloud: vec4<f32>) -> vec4<f32> {
     let fine = puff(vec3<f32>(curved / vec2<f32>(9800.0, 1170.0), 0.23) + ice * 0.36);
     let fibres = mix(ice, 0.43 * ice + 0.57 * fine, 1.0 - smoothstep(27.0, 145.0, px));
     let veil = smoothstep(0.38, 0.79, bank) * smoothstep(0.32, 0.75, fibres);
-    let amount = 0.125 * weight * veil * cloud.a * (1.0 - smoothstep(90.0, 360.0, px));
+    let amount = 0.062 * weight * veil * cloud.a * (1.0 - smoothstep(90.0, 360.0, px));
     let toward = max(dot(frame.sun_dir.xyz, d), 0.0);
     let light = frame.sh[0].rgb + frame.sun_color.rgb * (0.47 + 0.39 * toward * toward);
     return vec4<f32>(cloud.rgb + amount * light, cloud.a - amount);
@@ -325,16 +331,30 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
     // The ground-facing hemisphere of the sky table includes sunlit terrain.
     // Only the exposed undersides of broken cloud see much of that bounce.
     let ground = sky_irradiance(vec3<f32>(0.0, -1.0, 0.0));
-    let light = frame.sun_color.rgb * (PI * sun * (1.0 + 0.42 * broken)) + dome * (ambient * (1.0 + 0.35 * broken))
-              + sky_radiance(vec3<f32>(0.0, 1.0, 0.0)) * above + ground * (0.65 * broken * below);
+    // Resolve self-shadowing with the measured first two path lengths.
+    // A dense bank loses warm beam and ground bounce before the blue sky
+    // fill. Leave forward-scattering rims exposed at the low sun.
+    let morning = broken * low_daylight();
+    let deep = 1.0 - smoothstep(0.10, 0.76, early.y / weight);
+    let silver = smoothstep(0.74, 0.98, cos_sun) * smoothstep(0.08, 0.68, early.x / weight);
+    let beam = 1.0 - morning * (0.30 + 0.25 * deep - 0.48 * silver);
+    let fill = 1.0 - morning * (0.14 + 0.13 * deep);
+    let light = frame.sun_color.rgb * (PI * sun * (1.0 + 0.42 * broken) * beam)
+              + dome * (ambient * (1.0 + 0.35 * broken) * fill)
+              + sky_radiance(vec3<f32>(0.0, 1.0, 0.0)) * above
+              + ground * (0.65 * broken * below * (1.0 - 0.56 * morning));
     let range = far / weight;
     // The first scattering order estimates the direct beam reaching the
     // cloud. In its shadow the underside picks up more blue skylight.
     let close = 1.0 - smoothstep(4300.0, 10500.0, range);
     let shade = sunlit_puffs * (1.0 - smoothstep(0.0, 0.34, early.x / weight)) * clamp(below / weight, 0.0, 1.0);
-    let bounce = light * (1.0 + shade * (0.35 + 0.65 * close) * vec3<f32>(-0.46, -0.34, -0.13));
-    let far_air = smoothstep(4800.0, 12500.0, range) * low_daylight() * (1.0 - smoothstep(0.12, 0.92, cos_sun));
-    let colour = apply_fog(bounce / weight, o + d * range) * (1.0 + far_air * vec3<f32>(0.54, 0.81, 1.09));
+    let bounce = light * (1.0 + shade * (0.48 + 0.52 * close) * vec3<f32>(-0.63, -0.52, -0.34));
+    // Apply the same rising column as a clear ray. Keep the integrated
+    // density and distance of this particular cloud, including in flight.
+    let world = o + d * range;
+    let misted = mix(bounce / weight, sky_mist(d, range), fog_amount(world));
+    let far_air = mix(vec3<f32>(1.0), sky_horizon(d), smoothstep(4800.0, 12500.0, range));
+    let colour = apply_haze(misted, world, 1.0) * far_air;
     // The clear-air haze in apply_fog is blue. Under a closed layer,
     // multiple scattering makes the light reaching that air much greyer.
     let deck = smoothstep(0.6, 0.95, frame.clouds.x) * (1.0 - smoothstep(base, top, o.y));
@@ -371,7 +391,7 @@ fn sun_shafts(o: vec3<f32>, d: vec3<f32>, reach: f32, frag: vec2<f32>) -> vec3<f
         let t = limit * mix(f0 * f0, f1 * f1, jitter);
         let p = o + d * t;
         let fogged = fog_along(eye_density, t1, d.y * t1);
-        let lit = sun_shadow_one(p) * cloud_shadow(p);
+        let lit = min(sun_shadow_one(p), hill_sun(p)) * cloud_shadow(p);
         sunlit += (fogged - before) * lit;
         before = fogged;
         if before > 0.999 { break; }
@@ -388,7 +408,14 @@ fn sun_shafts(o: vec3<f32>, d: vec3<f32>, reach: f32, frag: vec2<f32>) -> vec3<f
     let ambient = max(frame.fog_color.rgb - frame.fog_sun.rgb, vec3<f32>(0.0));
     let blue = 1.0 - smoothstep(0.62, 0.97, cos_sun);
     let indirect = ambient * vec3<f32>(0.14, 0.36, 0.63) * (low_daylight() * total * blue);
-    return (frame.fog_sun.rgb * (forwards * sunlit - total) + indirect) * frame.effects.y;
+    // The dome already scatters the forward beam above the boundary
+    // layer. Limit the excess lobe as the sight line leaves the valley.
+    // Preserve local shafts, shadow deficits and the tight solar aureole.
+    let rise = smoothstep(0.35, 1.65, reach * d.y * frame.fog.z);
+    let broad = smoothstep(0.012, 0.13, d.y) * (1.0 - 0.45 * smoothstep(0.984, 0.99975, cos_sun));
+    let direct = forwards * sunlit - total;
+    let local = direct - max(direct, 0.0) * (0.77 * low_daylight() * rise * broad);
+    return (frame.fog_sun.rgb * local + indirect) * frame.effects.y;
 }
 
 @fragment

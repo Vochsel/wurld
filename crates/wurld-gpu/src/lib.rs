@@ -18,18 +18,21 @@
 //! setting a scene that shares geometry with the last one uploads only what is new.
 
 mod actors;
+mod bounce;
 mod cull;
 mod field;
 pub mod flat;
 mod fx;
 mod grain;
 mod grass;
+mod hills;
 mod lod;
 pub mod pt;
 mod reflection;
 mod renderer;
 mod scene;
 pub mod sky;
+mod window;
 
 use renderer::Inner;
 use wurld_core::{Camera, Image, Pattern, Scene, Vec3};

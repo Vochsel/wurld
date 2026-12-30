@@ -79,8 +79,13 @@ struct FrameUniform {
     reflected_view_proj: [[f32; 4]; 4],
     fog_sun: [f32; 4],
     canopy: [f32; 4],
+    hills: [[f32; 4]; 2],
     forest_sun: [[f32; 4]; 3],
     grade: [f32; 4],
+    room_origin: [f32; 4],
+    room_span: [f32; 4],
+    outlook: [f32; 4],
+    panes: crate::window::Windows,
 }
 
 /// What a shadow cascade is drawn with.
@@ -290,6 +295,8 @@ struct FrameParts {
     canopy: wgpu::TextureView,
     grain: wgpu::TextureView,
     mineral: wgpu::TextureView,
+    room: wgpu::TextureView,
+    outlook: wgpu::TextureView,
     sprig: wgpu::TextureView,
     grain_sampler: wgpu::Sampler,
 }
@@ -377,6 +384,10 @@ pub(crate) struct Inner {
     reflection_frame: Option<Still>,
     /// World-to-canopy transform and the roots from which it was baked.
     canopy_map: [f32; 4],
+    hills: [[f32; 4]; 2],
+    room_bounds: [[f32; 4]; 2],
+    outlook: [f32; 4],
+    panes: crate::window::Windows,
     forest_sun: [[f32; 4]; 3],
     canopy_key: u64,
 }
@@ -514,6 +525,24 @@ pub(crate) fn projection(fov_degrees: f32, aspect: f32, near: f32) -> Mat4 {
     )
 }
 
+/// A teleport, a large change of direction or a lens cut leaves too little
+/// of the previous picture to reuse its light reading or temporal samples.
+/// Scale the travel threshold with the subject to allow fast aerial moves.
+fn camera_cut(last: (Vec3, Vec3, Mat4), camera: &Camera, plain: Mat4, forward: Vec3) -> bool {
+    let (eye, direction, matrix) = last;
+    if matrix == Mat4::ZERO || matrix == plain {
+        return false;
+    }
+    let travel = (0.45 * camera.position.distance(camera.target)).clamp(5.0, 40.0);
+    let up = matrix.row(1).truncate();
+    let now = plain.row(1).truncate();
+    let zoom = up.length_squared() / now.length_squared();
+    eye.distance_squared(camera.position) > travel * travel
+        || direction.dot(forward) < 0.72
+        || up.dot(now) < 0.72 * up.length() * now.length()
+        || !(0.36..=2.78).contains(&zoom)
+}
+
 /// Orthographic projection of a right-handed view space to depth 0 (near) to 1.
 fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
     let (w, h, d) = (right - left, top - bottom, far - near);
@@ -591,7 +620,6 @@ fn caster_planes(
     i: usize,
     main: &Culling,
     mirror: Option<crate::reflection::Mirror>,
-    mirror_far: f32,
 ) -> Vec<Vec4> {
     let mut planes = frustum_planes(&cascades.matrices[i]);
     if planes.len() != 6 {
@@ -608,11 +636,15 @@ fn caster_planes(
         points.extend(view_corners(main.eye, main.matrix, depth));
     }
     if let Some(m) = mirror {
-        // sun_shadow_one clamps the slice number rather than rejecting
-        // samples in front of the first or beyond the last split.
-        let lo = if i == 0 { f32::NEG_INFINITY } else { start };
-        let hi = if i + 1 == cascades.count { f32::INFINITY } else { end };
-        mirror_receivers(&mut points, main, m, mirror_far, lo, hi);
+        // The projection has infinite reach, but only receivers inside
+        // this light box can use the slice. Maximise reflected depth
+        // over its clip box [-1,1]² × [0,1], then clip to the overlap.
+        let d = cascades.matrices[i].inverse().transpose() * m.matrix.row(3);
+        let last = d.w + d.x.abs() + d.y.abs() + d.z.max(0.0);
+        if last > 0.0 {
+            let lo = if i == 0 { f32::NEG_INFINITY } else { start };
+            mirror_receivers(&mut points, main, m, last + cascades.texel[i], lo, end);
+        }
     }
 
     // Support the projected frustum in eight directions. No near Z
@@ -867,6 +899,14 @@ impl Inner {
             },
             ..texture_entry(binding, float, false)
         };
+        let volume_entry = |binding| wgpu::BindGroupLayoutEntry {
+            ty: wgpu::BindingType::Texture {
+                sample_type: float,
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            ..texture_entry(binding, float, false)
+        };
         let layouts = SceneLayouts {
             frame: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("frame"),
@@ -884,14 +924,9 @@ impl Inner {
                     texture_entry(10, float, false),
                     sampler_entry(11, wgpu::SamplerBindingType::Filtering),
                     sprig_entry(12),
-                    wgpu::BindGroupLayoutEntry {
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: float,
-                            view_dimension: wgpu::TextureViewDimension::D3,
-                            multisampled: false,
-                        },
-                        ..texture_entry(13, float, false)
-                    },
+                    volume_entry(13),
+                    volume_entry(14),
+                    texture_entry(15, float, false),
                 ],
             }),
             material: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -989,6 +1024,8 @@ impl Inner {
             grain: crate::grain::bake(&device, &queue),
             mineral: crate::grain::mineral(&device, &queue),
             sprig: scene.sprigs.view(),
+            room: crate::bounce::upload(&device, &queue, None),
+            outlook: crate::window::upload(&device, &queue, None),
             grain_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("surface detail"),
                 address_mode_u: repeat,
@@ -1148,6 +1185,10 @@ impl Inner {
             surfaces: Default::default(),
             reflection_frame: None,
             canopy_map: [0.0; 4],
+            hills: [[0.0; 4]; 2],
+            room_bounds: [[0.0; 4]; 2],
+            outlook: [0.0; 4],
+            panes: Default::default(),
             forest_sun: [[0.; 4]; 3],
             canopy_key: 0,
         })
@@ -1354,6 +1395,8 @@ impl Inner {
             sampler(&parts.grain_sampler),
             view(&parts.sprig),
             view(&parts.mineral),
+            view(&parts.room),
+            view(&parts.outlook),
         ];
         let entries: Vec<_> = resources
             .into_iter()
@@ -2065,7 +2108,8 @@ impl Inner {
 
     pub fn set_scene(&mut self, scene: &Scene) {
         let environment = self.scene.environment;
-        self.scene.set(
+        let previous_room = self.scene.room_key;
+        let room = self.scene.set(
             &self.device,
             &self.queue,
             &self.layouts.material,
@@ -2073,24 +2117,47 @@ impl Inner {
             scene,
             (self.settings.instance_budget, self.settings.curve_budget),
         );
+        if self.scene.room_key != previous_room {
+            self.frame_parts.room = crate::bounce::upload(&self.device, &self.queue, room.as_ref());
+            let outlook = room.as_ref().and_then(|p| p.outlook.as_ref());
+            self.frame_parts.outlook = crate::window::upload(&self.device, &self.queue, outlook);
+            self.outlook = outlook.map_or([0.0; 4], |v| v.eye.extend(1.0).to_array());
+            self.panes = room.as_ref().map(|p| p.panes).unwrap_or_default();
+            self.room_bounds = room.map_or([[0.0; 4]; 2], |p| {
+                let span = Vec3::from_array(p.dims.map(|n| n as f32)) * p.step;
+                [p.origin.extend(p.step).to_array(), span.extend(0.0).to_array()]
+            });
+            self.refresh_frame_group();
+        }
         // Wind and camera motion leave the stand light unchanged.
         let sun = scene.environment.sun.direction();
-        let canopy_key = if self.scene.crowns.is_empty() {
+        let canopy_key = if self.scene.crowns.is_empty() && self.scene.landscape.is_empty() {
             0
         } else {
             let mut hash = wurld_core::StableHasher::new();
-            hash.bytes(bytemuck::cast_slice(&self.scene.crowns))
+            hash.u64(self.scene.land_version)
+                .bytes(bytemuck::cast_slice(&self.scene.crowns))
                 .bytes(bytemuck::bytes_of(&sun.to_array()))
                 .finish()
         };
         if canopy_key != self.canopy_key {
             self.canopy_key = canopy_key;
-            if let Some(field) = CanopyField::bake(&self.scene.crowns, sun) {
+            let field = CanopyField::bake(&self.scene.crowns, sun).or_else(|| {
+                (!self.scene.landscape.is_empty()).then(|| CanopyField {
+                    map: [0.0; 4],
+                    sun: [[0.0; 4]; 3],
+                    side: 1024,
+                    texels: vec![0; 4 * 1024 * 1024],
+                })
+            });
+            if let Some(mut field) = field {
+                self.hills = crate::hills::bake(&mut field, &self.scene.landscape, sun);
                 self.forest_sun = field.sun;
                 self.canopy_map = field.map;
                 self.frame_parts.canopy = self.map_texture("canopy", field.side, &field.texels);
             } else {
                 self.canopy_map = [0.0; 4];
+                self.hills = [[0.0; 4]; 2];
                 self.frame_parts.canopy = Self::plain_texture(&self.device, &self.queue, "no canopy", [0.0; 4]);
             }
             self.refresh_frame_group();
@@ -2421,6 +2488,11 @@ impl Inner {
             reflected_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
             fog_sun: v4(fog.color * direct * 0.25, 0.0),
             canopy: self.canopy_map,
+            hills: self.hills,
+            room_origin: self.room_bounds[0],
+            room_span: self.room_bounds[1],
+            outlook: self.outlook,
+            panes: self.panes,
             forest_sun: self.forest_sun,
             grade: self.grade,
         }
@@ -2472,6 +2544,12 @@ impl Inner {
             camera.near.max(0.01)
         };
         let plain = projection(camera.fov, aspect, near) * camera.view_matrix();
+        let forward = plain.row(3).truncate().normalize_or_zero();
+        if camera_cut(self.last_camera, camera, plain, forward) {
+            self.metered = false;
+            self.frame_number = 0;
+            self.last_camera = (Vec3::ZERO, Vec3::ZERO, Mat4::ZERO);
+        }
         // Frames of the same picture are averaged; anything else starts again.
         let still = Still {
             view_proj: plain,
@@ -2539,7 +2617,6 @@ impl Inner {
         // frames between one time and the next. Once it rests, every view is chosen anew, so
         // that a still depends only on where it was taken from.
         let (was_eye, was_forward, was_plain) = self.last_camera;
-        let forward = plain.row(3).truncate().normalize_or_zero();
         self.last_camera = (camera.position, forward, plain);
         let resting = was_plain == plain;
         let first = was_plain == Mat4::ZERO;
@@ -2582,7 +2659,7 @@ impl Inner {
                     && view.planes == planes
             });
             let refresh = age >= 0.9
-                || (resting && (view.provisional || !exact))
+                || ((resting || first) && (view.provisional || !exact))
                 || (age >= 0.4 && std::mem::replace(&mut spare, false));
             if refresh {
                 view.provisional = continuous
@@ -2621,7 +2698,7 @@ impl Inner {
                 }
             }
         }
-        // The mirror is unjittered and only sees nearby opaque geometry. A still pays
+        // The mirror is unjittered and shares the infinite main projection. A still pays
         // for it once. Reuse each view's existing instance buffer while moving.
         let mirror = self
             .pipelines
@@ -2629,29 +2706,19 @@ impl Inner {
             .as_ref()
             .filter(|_| !visible_water.is_empty())
             .and_then(|_| self.surfaces.mirror(camera.position, plain));
-        let mirror_far = if self.settings.quality == Quality::High {
-            480.0
-        } else {
-            280.0
-        };
         if let Some(m) = mirror {
             use crate::reflection::OVERSCAN;
             let high = self.settings.quality == Quality::High;
-            let mut matrix = m.matrix;
-            // A finite far plane keeps distant terrain and forest out of the reflection.
-            let far = mirror_far;
-            let z = (matrix.row(2) - matrix.row(3) * (near / far)) / (1.0 - (near / far).min(0.99));
-            matrix.x_axis.z = z.x;
-            matrix.y_axis.z = z.y;
-            matrix.z_axis.z = z.z;
-            matrix.w_axis.z = z.w;
+            // A ridge on the horizon is still present in a quiet pool.
+            // Filter by its projected size, just as in the direct view.
+            let matrix = m.matrix;
             let local = Culling {
                 eye: m.eye,
                 matrix,
                 pixels: culling.pixels * OVERSCAN
                     / self.targets.size.0.max(self.targets.size.1).div_ceil(1024).max(2) as f32,
-                budget: budget.min(if high { 1_800_000 } else { 780_000 }),
-                limit: limit.min(if high { 3_000_000 } else { 1_400_000 }),
+                budget: budget.min(if high { 2_850_000 } else { 1_850_000 }),
+                limit: limit.min(if high { 6_000_000 } else { 4_000_000 }),
                 finest: if high { 1.0 } else { 0.75 },
                 coarsest: 0.14,
                 ..culling
@@ -2679,7 +2746,7 @@ impl Inner {
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
         let mut shadow_frame = [ShadowUniform::zeroed(); CASCADES];
         for (i, shadow) in shadow_frame.iter_mut().enumerate().take(cascades.count) {
-            let planes = caster_planes(&cascades, i, &culling, mirror, mirror_far);
+            let planes = caster_planes(&cascades, i, &culling, mirror);
             // Parallel bounds move in metres, including at points close
             // to the camera. Use the cascade radius for angular travel.
             let radius = 0.5 * cascades.texel[i] * self.shadow_size as f32;
@@ -3547,6 +3614,45 @@ mod renderer_tests {
     }
 
     #[test]
+    fn camera_cuts_discard_history_but_flight_keeps_it() {
+        let cam = Camera {
+            position: Vec3::ZERO,
+            target: -20.0 * Vec3::Z,
+            ..Camera::default()
+        };
+        let clip = |c: &Camera| projection(c.fov, 1.2, 0.1) * c.view_matrix();
+        let last = (cam.position, -Vec3::Z, clip(&cam));
+        let cut = |next: Camera| camera_cut(last, &next, clip(&next), clip(&next).row(3).truncate());
+        let fly = |metres| Camera {
+            position: metres * Vec3::X,
+            target: cam.target + metres * Vec3::X,
+            ..cam.clone()
+        };
+        assert!(!cut(cam.clone()));
+        assert!(!cut(fly(1.4)));
+        assert!(!cut(Camera {
+            position: 12.0 * Vec3::X,
+            target: -200.0 * Vec3::Z,
+            ..cam.clone()
+        }));
+        assert!(!cut(Camera {
+            fov: 40.0,
+            target: cam.target + Vec3::X,
+            ..cam.clone()
+        }));
+        assert!(cut(fly(12.0)));
+        assert!(cut(Camera {
+            fov: 15.0,
+            ..cam.clone()
+        }));
+        assert!(cut(Camera {
+            up: Vec3::X,
+            ..cam.clone()
+        }));
+        assert!(cut(Camera { target: Vec3::X, ..cam }));
+    }
+
+    #[test]
     fn unbooked_fade_or_zoom_expires_a_cached_view_inside_the_guard() {
         let main = camera_view();
         let mut view = View {
@@ -3631,7 +3737,7 @@ mod renderer_tests {
         };
         let view = View {
             key: Some((shadow, 3)),
-            planes: caster_planes(&cascades, 1, &main, Some(mirror), 90.0),
+            planes: caster_planes(&cascades, 1, &main, Some(mirror)),
             ..View::default()
         };
         let [x, y, w, h] = shadow_window(&view, matrix, 1024);

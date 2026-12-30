@@ -290,6 +290,18 @@ async function standardViewer() {
   await page.keyboard.up('Shift')
   const fast = (await pose(page)).eye[1] - from
   check(slow > 0.3 && fast > slow * 2, `E climbs, faster with Shift (${slow.toFixed(1)} m, then ${fast.toFixed(1)} m)`)
+  // Dispatch both edges in one turn so no animation frame can see the key held.
+  const tap = await page.evaluate(() => {
+    const nav = window.wurldViewer.nav
+    const y = nav.eye[1], end = performance.now()
+    for (const [type, when] of [['keydown', end - 80], ['keyup', end]]) {
+      const event = new KeyboardEvent(type, { key: 'e', code: 'KeyE', bubbles: true })
+      Object.defineProperty(event, 'timeStamp', { value: when })
+      document.body.dispatchEvent(event)
+    }
+    return nav.eye[1] - y
+  })
+  check(tap > 0.2 && tap <= 7.21, 'a complete climb key press between frames is counted once')
   await page.keyboard.press('r')
   now = await still(page)
   check(far(now.eye, home.eye) < 0.01, 'R glides back to the view')
