@@ -83,7 +83,9 @@ def random_similarity(rng):
 
 class SolveToRoute(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp(prefix="wurld-camera-"))
+        tmp = tempfile.TemporaryDirectory(prefix="wurld-camera-")
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
 
     def test_a_hidden_solve_is_recovered_from_control_cameras(self):
         rng = random.Random(7)

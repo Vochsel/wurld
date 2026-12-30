@@ -101,3 +101,19 @@ against reference photographs at each step, from the same viewpoint and hour.
 Axes: x east, y up, z south, metres, origin at the site's centre. Compass bearings: 0 north.
 
 A place used by one film only can live in `library/productions/<id>/places/<place>/`.
+
+### Survey sources and Teven
+
+- Use the [source catalogue](../../../legacy/.agents/skills/wurld-worlds/references/sources.md#survey-a-location)
+  for the Overpass query, Australian bare-earth elevations, Terrarium gap fills, WRI/Meta canopy and ESA WorldCover.
+  Record dates, origin, resolution, licence, source IDs and transformations with the survey. Update the
+  [viewer credits](../../../web/public/credits.html#teven) when the data changes.
+- Compare the [club films, scorecard and ground photographs](../../../legacy/.agents/skills/wurld-worlds/references/teven.md)
+  with the [current place](../../../library/places/teven/place.json). Read offsets and scales for `geo.bin` from
+  [the survey header](../../../library/places/teven/survey/geo.json). Distinguish measured features from inferred
+  planting, turf edges and building interiors. Commands in the archive target the earlier renderer.
+- To turn footage into a route, follow [the camera tools](../../../tools/camera/README.md#route-from-a-place-with-a-survey)
+  with the [Teven flight specification](../../../tools/camera/examples/teven-flights-source.json).
+  Check [registration errors](../../../legacy/worlds/teven/registration.json) and compare landmarks with
+  [ground views](../../../legacy/worlds/teven/ground-views.json). All 731 sampled frames registered, but horizontal
+  accuracy remains uncertain, especially on holes 1, 6, 7, 8 and 9. Check against landmarks excluded from the fit.

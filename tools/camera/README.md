@@ -64,6 +64,10 @@ Or paste `keys` into a plain story's `"camera": { "type": "keys", "keys": [...] 
 
 ## Tests
 
+The registration test uses NumPy, SciPy and Pillow to check both `video_flights.py`
+and `video_align.py`. Run `uv run tools/camera/test_registration.py` to get those
+dependencies in an isolated environment, or use an existing Python environment below.
+
 ```sh
 python3 tools/camera/test_solve_to_route.py   # synthetic COLMAP solve; legacy Teven flights
 python3 tools/camera/test_registration.py     # synthetic flight over the real Teven survey

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# /// script
+# dependencies = ["numpy", "scipy", "pillow"]
+# ///
 """Runs the survey fit end to end on a made-up reconstruction over a real survey.
 
     python3 tools/camera/test_registration.py
@@ -9,7 +12,7 @@ behind an arbitrary scale, rotation and shift, saved as the points.npz that
 video_sfm.py writes, and given to video_flights.py and solve_to_route.py.
 The route that comes out must lie on the flight that went in.
 
-Needs numpy and scipy, and the survey in library/places/teven/survey.
+Needs NumPy, SciPy, Pillow and the survey in library/places/teven/survey.
 """
 
 import json
@@ -72,7 +75,9 @@ class Registration(unittest.TestCase):
     def test_a_hidden_flight_is_put_back_on_the_survey(self):
         survey = Survey("teven")
         truth, data = reconstruction(survey)
-        work = Path(tempfile.mkdtemp(prefix="wurld-flight-"))
+        tmp = tempfile.TemporaryDirectory(prefix="wurld-flight-")
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
         (work / "h1").mkdir()
         np.savez(work / "h1" / "points.npz", **data)
         spec = work / "spec.json"
