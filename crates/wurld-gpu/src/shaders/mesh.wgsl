@@ -39,6 +39,8 @@ struct VertexOut {
     @location(7) @interpolate(flat) lod_fade: f32,
     @location(8) @interpolate(flat) plant_height: f32,
     @location(9) sprig_uv: vec2<f32>,
+    // Relative sky and sun visibility within this crown, then layer phase.
+    @location(10) crown: vec3<f32>,
 }
 
 struct Lit {
@@ -93,25 +95,40 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     // The cofactor matrix keeps normals perpendicular even when distant blades
     // grow wider than they grow tall. The scale can be zero for a faded blade.
     let magnitude = length(in.normal);
-    let corner = round(magnitude);
-    let sprig = in.anchor.w != 0.0 && corner >= 2.0 && corner <= 5.0 && abs(corner - magnitude) < 0.001;
-    out.sprig_uv = vec2<f32>(-1.0);
-    if sprig {
-        // Root, right, tip and left of the diamond in lod::State::write.
-        let uv = array<vec2<f32>, 4>(vec2<f32>(0.5, 0.0), vec2<f32>(1.0, 0.5),
-            vec2<f32>(0.5, 1.0), vec2<f32>(0.0, 0.5));
-        out.sprig_uv = uv[u32(corner) - 2u];
-    }
-    let normal = in.normal / (max(scale, vec3<f32>(0.001)) * select(1.0, corner, sprig));
+    let corner = sprig_corner(in.anchor.w, magnitude);
+    out.sprig_uv = sprig_coords(corner);
+    let normal = in.normal / (max(scale, vec3<f32>(0.001)) * select(1.0, magnitude, corner > 0.0));
     out.normal = vec3<f32>(dot(cross(r1, r2), normal), dot(cross(r2, r0), normal), dot(cross(r0, r1), normal));
     out.color = in.color * in.tint.rgb;
-    out.rougher = select(clamp(1.0 - magnitude, 0.0, 1.0), 0.55, sprig);
+    out.rougher = select(clamp(1.0 - magnitude, 0.0, 1.0), 0.55, corner > 0.0);
     out.lod_fade = tree_fade(in.tint.w, in.anchor, eye);
     out.plant_height = abs(in.anchor.w);
+    out.crown = vec3<f32>(1.0, 1.0, 0.0);
     if out.plant_height > 2.0 {
         // The bole and the lower skirts of the crown see less of the sky.
         let rise = smoothstep(0.08, 0.95, (rest.y - in.anchor.y) / out.plant_height);
         out.color *= mix(vec3<f32>(0.57, 0.61, 0.62), vec3<f32>(1.16, 1.04, 0.98), rise);
+        // Approximate the exposed side of a bough at the scale of the tree.
+        // Keep the same light on a shoot and its individual leaves. Wind
+        // moves both through the atlas shadows without moving this envelope.
+        let r = (rest - in.anchor.xyz) / out.plant_height - vec3<f32>(0.0, 0.68, 0.0);
+        let shell = smoothstep(0.09, 0.36, length(r));
+        let facing = r * inverseSqrt(max(dot(r, r), 0.004));
+        let sky = smoothstep(-0.62, 0.58, facing.y);
+        let sun = smoothstep(-0.77, 0.68, dot(facing, frame.sun_dir.xyz));
+        out.crown.x = (0.48 + 0.52 * shell) * (0.67 + 0.33 * sky);
+        out.crown.y = (0.73 + 0.27 * shell) * (0.55 + 0.56 * sun);
+        if corner > 0.0 {
+            let shelter = clamp(4.0 * (magnitude - corner), 0.0, 1.0);
+            out.crown.x *= 1.06 - 0.48 * shelter;
+            out.crown.y *= 1.03 - 0.31 * shelter;
+        }
+    }
+    if corner > 0.0 {
+        // A single screen-door test for all the translucent layers would
+        // punch holes right through a dense crown. Anchor the phase to the
+        // rest pose so it stays put through camera motion and wind.
+        out.crown.z = dot(rest - in.anchor.xyz, vec3<f32>(1.31, 2.43, 1.73));
     }
     // A tree far enough away is drawn as its impostor instead.
     if in.anchor.w < 0.0 && distance(eye, in.anchor.xyz) > -in.anchor.w * frame.wind_time.z {
@@ -190,9 +207,15 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32) 
         let fine = mix(tuft.b, tuft.r, grass);
         let middle = mix(clump.a, clump.g, grass);
         let low = mix(flecks.b, flecks.r, grass);
-        let relief = 0.0015 * fine + 0.005 * middle + 0.011 * low;
-        let colour = 0.14 * broad + 0.26 * mottle + 0.32 * low + 0.45 * middle + 0.68 * fine;
-        let straw = grass * (0.26 * tuft.g + 0.19 * clump.r + 0.12 * flecks.g + 0.16 * mottle);
+        // At a shallow angle individual blades filter away first. Larger
+        // folds in the lay still scatter light over the width of a mower.
+        // Offset them by the underlying soil variation to break up repeats.
+        let fold = detail_at(p.xz + vec2<f32>(1.8 * broad, 0.4 * mottle), dx.xz, dy.xz, 0.0058);
+        let lay = grass * (0.65 * fold.r + 0.35 * fold.g);
+        let relief = 0.0015 * fine + 0.005 * middle + (0.011 + 0.006 * grass) * low + 0.019 * lay;
+        let colour = 0.14 * broad + 0.26 * mottle + 0.32 * low + 0.45 * middle + 0.68 * fine
+            + grass * (0.18 * low + 0.13 * middle) + 0.39 * lay;
+        let straw = grass * (0.26 * tuft.g + 0.19 * clump.r + 0.12 * flecks.g + 0.16 * mottle) + 0.19 * lay;
         return vec3<f32>(colour, relief, straw);
     }
     return vec3<f32>(0.0);
@@ -395,17 +418,16 @@ fn cutout(in: VertexOut, paint: Finish) -> Finish {
     let ux = dpdx(in.sprig_uv);
     let uy = dpdy(in.sprig_uv);
     if in.sprig_uv.x >= 0.0 && material.emission.w > 0.0 {
-        let span = max(dot(ux, ux), dot(uy, uy));
-        let resolved = 1.0 - smooth01(0.009, 0.145, span);
+        let resolved = sprig_resolution(ux, uy);
         if resolved > 0.0 {
-            let texel = textureSampleGrad(sprig_map, grain_sampler, in.sprig_uv, ux, uy);
-            let cover = smooth01(0.27, 0.75, texel.r);
-            if dither(in.clip.yx + 8.1) < (1.0 - cover) * resolved { discard; }
+            let texel = textureSampleGrad(sprig_map, grain_sampler, in.sprig_uv, ux * 0.62, uy * 0.62);
+            let cover = sprig_cover(in.sprig_uv, texel.r);
+            if fract(dither(in.clip.yx + 8.1) + in.crown.z) < (1.0 - cover) * resolved { discard; }
             let detail = texel.gba / max(texel.r, 0.08) - 0.5;
             let weight = resolved * cover;
-            result.base *= max(vec3<f32>(0.15), 1.0 + weight * (1.02 * detail.x + 0.26 * detail.y
+            result.base *= max(vec3<f32>(0.15), 1.0 + weight * (0.89 * detail.x + 0.27 * detail.y
                 + vec3<f32>(0.48, 0.08, -0.24) * detail.z));
-            result.roughness -= weight * (0.08 + 0.12 * detail.x);
+            result.roughness -= weight * (0.035 + 0.08 * detail.x);
         }
     }
     // Complementary samples for two copies of a tree crossing over in screen size.
@@ -454,7 +476,11 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
     if material.scatter.w > 0.5 {
         return Shaded(shell(in, n, v, a2), 0.0);
     }
-    let nv = clamp(dot(n, v), 0.0, 1.0);
+    let leaf = in.plant_height > 2.0 && material.emission.w > 0.0;
+    // A distant spray integrates many orientations. The supporting plane
+    // being edge-on cannot turn all those leaves into a single white glint.
+    let spray = select(0.0, min(1.0, in.rougher * 1.7), leaf);
+    let nv = mix(clamp(dot(n, v), 0.0, 1.0), 0.62, spray);
     let eta = (material.params.w - 1.0) / (material.params.w + 1.0);
     let f0 = mix(vec3<f32>(eta * eta), base, metallic);
 
@@ -471,7 +497,15 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
     let grazing = rim * rim * rim * rim * rim;
     // Short fibres retain diffuse colour when seen edge-on. At a distance
     // they present many tilted facets even when the supporting mesh is flat.
-    let fibre = smooth01(0.0, 0.055, material.layers.z) * material.layers.w;
+    // A cut sward carries sheen on the blades themselves. Retain their
+    // diffuse colour at grazing angles. Let wet banks, tracks and bare earth
+    // keep the continuous surface reflection of the underlying material.
+    let field = (material.pattern_i.x == 1u || material.pattern_i.x == 6u) &&
+        material.pattern_b.z > 0.5 && material.params.x > 0.75 && material.emission.w == 0.0;
+    let green = smooth01(0.015, 0.20, (base.g - base.r) / max(0.001, base.g));
+    let turf = select(0.0, green * smooth01(0.0, 0.015, material.layers.z)
+        * smooth01(0.58, 0.90, roughness) * smooth01(0.25, 0.80, surface.y), field);
+    let fibre = max(0.86 * turf, smooth01(0.0, 0.055, material.layers.z) * material.layers.w);
     let escape = (1.0 - eta * eta) * (1.0 - grazing * (1.0 - 0.83 * fibre));
     let coat = material.layers.x;
     var coat_a2 = 0.0;
@@ -488,7 +522,14 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
     let albedo = diffuse * (1.0 - subsurface);
     let through = diffuse * subsurface * material.subsurface_color.rgb;
     let spread = select(0.0, in.rougher, subsurface > 0.0);
-    let s = Surface(albedo, through, f0, compensate * under, a2, coat_a2, under, spread);
+    // Only a small fraction of the waxy surfaces in a crown see the same
+    // reflection. The rest face another leaf, especially below the canopy.
+    let sun_open = select(1.0, in.crown.y, leaf);
+    let sky_open = select(1.0, in.crown.x, leaf);
+    let sun_gloss = select(1.0 - 0.48 * turf, mix(0.37, 0.095, spray) * sky_open, leaf);
+    let sky_gloss = select(1.0 - 0.42 * turf, mix(0.21, 0.075, spray) * sky_open, leaf);
+    let sheen = under * (1.0 - 0.39 * turf);
+    let s = Surface(albedo, through, f0, compensate * under * sun_gloss, a2, coat_a2, sheen, spread);
     let canopy = canopy_light(in.world);
 
     let l = frame.sun_dir.xyz;
@@ -500,7 +541,12 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
         let facing = select(-surface, surface, dot(surface, l) >= 0.0);
         let lit = max(0.0, sun_shadow(in.world, facing, in.clip.xy) - canopy.y) * cloud_shadow(in.world);
         if lit > 0.0 {
-            color += sun * lit * direct_light(s, n, v, l, sun_width2());
+            color += sun * (lit * sun_open) * direct_light(s, n, v, l, sun_width2());
+            // Backlit tips transmit warmer light. A short, striped cut has
+            // less standing leaf area than the longer grass around it.
+            let back = max(0.0, -dot(v, l));
+            let tips = select(0.11, 0.035, material.pattern_i.x == 6u);
+            color += sun * albedo * vec3<f32>(1.09, 1.0, 0.54) * (lit * turf * tips * back * back * back);
         }
     }
     let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -514,7 +560,7 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
 
     let sky = sky_light(n);
     let ambient = mix(sky.front, frame.sh[0].rgb, spread) * canopy.x;
-    color += albedo * ambient + through * mix(sky.back, frame.sh[0].rgb, spread) * canopy.x;
+    color += (albedo * ambient + through * mix(sky.back, frame.sh[0].rgb, spread) * canopy.x) * sky_open;
     // At high roughness the lobe tends towards the hemisphere about the normal.
     // Matt terrain needs no angular texture lookup. Coat and base share one on gloss.
     let sharp = 1.0 - smooth01(0.04, 0.83, roughness);
@@ -523,9 +569,9 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
     if sharp + coat_sharp > 0.0 {
         mirror = sky_radiance(reflect(-v, n)) * canopy.x;
     }
-    color += under * reflected * mix(ambient, mirror, sharp);
+    color += under * reflected * mix(ambient, mirror, sharp) * sky_gloss;
     color += coat_light * mix(ambient, mirror, coat_sharp);
-    color += under * material.layers.z * rim * rim * rim * ambient;
+    color += sheen * material.layers.z * rim * rim * rim * ambient;
     color += material.emission.rgb;
     // A thin pane transmits the opaque scene straight through. The blend unit
     // accepts one attenuation, so use luminous transmittance for tinted glass.
@@ -549,6 +595,7 @@ fn fs_reflected(in: VertexOut, @builtin(front_facing) front: bool) -> @location(
     let sunlight = frame.sun_color.rgb * (cosine * sun_shadow_one(in.world) * cloud_shadow(in.world));
     let ambient = sky_irradiance(n) * canopy_light(in.world).x;
     let base = in.color * material.base_color.rgb;
-    let lit = base * (sunlight + ambient) + material.emission.rgb;
+    let open = select(vec2<f32>(1.0), in.crown.xy, material.emission.w > 0.0);
+    let lit = base * (sunlight * open.y + ambient * open.x) + material.emission.rgb;
     return vec4<f32>(apply_fog(lit, in.world), 1.0);
 }

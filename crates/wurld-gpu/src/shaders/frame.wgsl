@@ -46,7 +46,7 @@ struct Frame {
     reflected_view_proj: mat4x4<f32>,
     fog_sun: vec4<f32>,     // the part of the fog's light that comes straight from the sun
     canopy: vec4<f32>,      // min x, min z, inverse width (zero without trees), reference elevation
-    grade: vec4<f32>,       // contrast and saturation after AgX
+    grade: vec4<f32>,       // contrast, saturation and radial light fall-off after AgX
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -85,6 +85,15 @@ fn world_at(uv: vec2<f32>, raw: f32) -> vec3<f32> {
 
 // ---- clouds ----------------------------------------------------------
 
+// Horizontal distance in fractions of the baked field. Keep scattered
+// cumulus visible down to the lower sky, stopping before the field edge
+// even after a 4 km displacement in the 44 km grid. The remaining 752 m
+// covers the snapped grid centre, 420 m light probe and filtering. Closed
+// decks blend out over a wider area. Reflections share the same horizon.
+fn cloud_fade_range(broken: f32) -> vec2<f32> {
+    return mix(vec2<f32>(0.22, 0.46), vec2<f32>(0.175, 0.392), broken);
+}
+
 // Where a ray from `world` towards `dir` crosses the base of the cloud layer, in the cloud map.
 fn cloud_map_uv(world: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
     let q = world + dir * ((frame.clouds.y - world.y) / max(dir.y, 0.02));
@@ -97,7 +106,14 @@ fn cloud_shadow(world: vec3<f32>) -> f32 {
     if frame.cloud_field.w < 0.5 || frame.sun_dir.y < 0.02 {
         return 1.0;
     }
-    return textureSampleLevel(cloud_map, screen_sampler, cloud_map_uv(world, frame.sun_dir.xyz), 0.0).r;
+    let through = textureSampleLevel(cloud_map, screen_sampler, cloud_map_uv(world, frame.sun_dir.xyz), 0.0).r;
+    // At the edge of scattered cumulus, some forward-scattered light
+    // still arrives from close to the sun. Approximate that order at half
+    // optical depth (sqrt of Beer transmission). A clear ray stays clear
+    // and an opaque core stays opaque. Dense decks use the baked value.
+    let scattered = frame.haze.w * (1.0 - smoothstep(0.14, 0.26, frame.clouds.x))
+                                 * (1.0 - smoothstep(0.60, 0.68, frame.clouds.w));
+    return mix(through, sqrt(through), 0.5 * scattered);
 }
 
 // ---- water's edge ----------------------------------------------------
@@ -114,6 +130,16 @@ fn bank_wetness(world: vec3<f32>) -> f32 {
     return 1.0 - dry * dry;
 }
 
+// The single-scatter table has a fixed multiple-scattering gain. At low
+// elevations the direct beam reddens before the upper atmosphere does.
+// Retain that cooler indirect light on clear days. Leave the night,
+// flat skies, zenith sun and diffuse cloud decks alone.
+fn low_daylight() -> f32 {
+    return frame.haze.w * smoothstep(0.02, 0.22, frame.sun_dir.y)
+        * (1.0 - smoothstep(0.32, 0.73, frame.sun_dir.y))
+        * (1.0 - smoothstep(0.14, 0.68, frame.clouds.x));
+}
+
 // Radiance of the sky dome (no sun disc, no clouds) in a direction. The map
 // is `sky::SkyDome`: rows crowd towards the horizon, columns turn with the sun.
 fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
@@ -121,7 +147,12 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
     // A vertical reflection has no bearing. Keep atan2 defined at both poles.
     let azimuth = atan2(dir.z, select(dir.x, 1.0, dir.x == 0.0 && dir.z == 0.0)) - frame.sky.x;
     let uv = vec2<f32>(azimuth / 6.2831853, 0.5 + 0.5 * s);
-    return textureSampleLevel(sky_map, sky_sampler, uv, 0.0).rgb;
+    let sky = textureSampleLevel(sky_map, sky_sampler, uv, 0.0).rgb;
+    // The low sun's aureole is lit directly. The blue dome brightens
+    // away from it, fading into the ground side of the lookup at the rim.
+    let blue = low_daylight() * smoothstep(-0.03, 0.13, dir.y)
+             * (1.0 - smoothstep(0.74, 0.994, dot(dir, frame.sun_dir.xyz)));
+    return sky * (1.0 + vec3<f32>(-0.31, 0.16, 0.54) * blue);
 }
 
 // A thin sheet sees the sky from both sides. Only the first-order SH band changes
@@ -134,7 +165,13 @@ struct SkyLight {
 fn sky_light(n: vec3<f32>) -> SkyLight {
     let s = frame.sh;
     let odd = s[1].rgb * n.y + s[2].rgb * n.z + s[3].rgb * n.x;
-    let even = s[0].rgb
+    // The first bounce from the surrounding landscape is diffuse. It
+    // fills the unlit side of the canopy and reaches both sides of a leaf.
+    // Use the constant SH band so a black environment stays black.
+    // The blue shift of clear skylight is already in the SH bands. A
+    // ground bounce is warmer, particularly over grass and bare soil.
+    let bounce = s[0].rgb * vec3<f32>(0.56, 0.53, 0.44) * low_daylight();
+    let even = s[0].rgb + bounce
         + s[4].rgb * (n.x * n.y) + s[5].rgb * (n.y * n.z)
         + s[6].rgb * (3.0 * n.z * n.z - 1.0)
         + s[7].rgb * (n.x * n.z) + s[8].rgb * (n.x * n.x - n.y * n.y);

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use wurld_core::hash::mix32;
-use wurld_core::{Mat4, Vec3};
+use wurld_core::{Aabb, Mat4, Vec3};
 
 /// The sizes on screen, in pixels across, that a mesh gets simpler copies for.
 pub(crate) const MESH: [f32; 6] = [256.0, 128.0, 64.0, 32.0, 16.0, 8.0];
@@ -27,9 +27,10 @@ pub(crate) const WOOD: [f32; 2] = [768.0, 512.0];
 /// Triangles a level aims for, for each pixel of the square round the thing.
 const DENSITY: f32 = 0.12;
 const DENSITY_PLANT: f32 = 0.2;
-/// How much of the area of its leaves a crown keeps: they hide one another many deep, and
-/// smaller leaves look more like leaves.
-const THICK: f32 = 0.5;
+/// A printed shoot covers about three quarters of its supporting card.
+/// Recover most of the missing area before budgeting the cards, letting
+/// overlapping leaves in the original crown account for the rest.
+const THICK: f32 = 0.92;
 /// A piece shorter than this many pixels is a card.
 const CARD: f32 = 6.0;
 /// A card grows at most this much at one level, in length and in width.
@@ -76,6 +77,7 @@ type Table<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
 struct Shape {
     part: usize,
     triangles: Range<usize>,
+    kind: CardKind,
 }
 
 /// A piece that has become two triangles.
@@ -94,12 +96,15 @@ struct Card {
     /// Variation from the base to the tip, kept as the card gets larger.
     gradient: Vec3,
     kind: CardKind,
+    /// Access to the sky through neighbouring boughs of this tree.
+    openness: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum CardKind {
     Blade,
     Spray,
+    Limb,
     Other,
 }
 
@@ -264,6 +269,7 @@ fn card(vertices: &[Vertex], triangles: &[[u32; 3]], part: usize) -> Option<Card
         waist: (-3.0 * middle / length.max(1e-9)).clamp(-0.36, 0.36),
         gradient: (0.5 * (tip - base)).clamp(-color.abs(), color.abs()),
         kind: if blade { CardKind::Blade } else { CardKind::Other },
+        openness: 1.0,
     })
 }
 
@@ -348,8 +354,20 @@ fn thin(cards: &mut Vec<Card>, budget: usize, pixel: f32) {
         if sum as u64 == before {
             return false;
         }
+        // Missing neighbouring branches do not make this limb thicker.
+        // Preserving the area of all twigs turns distant woods into
+        // disconnected sticks as broad and bright as the trunk.
+        if card.kind == CardKind::Limb {
+            return true;
+        }
         let more = (1.0 / chance) as f32;
-        if card.kind == CardKind::Blade {
+        if card.kind == CardKind::Spray {
+            // Preserve the sampling weight through all levels. The footprint
+            // is limited separately as each level is written. Repeatedly
+            // capping here would leave only twigs on trees with heavy wood.
+            card.area *= more;
+            card.length *= more.sqrt();
+        } else if card.kind == CardKind::Blade {
             // Stacked levels of widening AND lengthening turn mown grass into rushes.
             // Preserve the root and the tip, and hand coverage back to the ground once
             // even the wider blade falls below a pixel.
@@ -377,13 +395,14 @@ struct State {
 
 impl State {
     /// Adds the pieces of a list of triangles.
-    fn add(&mut self, vertices: &[Vertex], indices: &[u32], part: usize) {
+    fn add(&mut self, vertices: &[Vertex], indices: &[u32], part: usize, kind: CardKind) {
         let (sorted, ranges) = pieces(vertices, indices.as_chunks::<3>().0);
         let start = self.triangles.len();
         self.triangles.extend(sorted);
         self.shapes.extend(ranges.into_iter().map(|r| Shape {
             part,
             triangles: start + r.start..start + r.end,
+            kind,
         }));
     }
 
@@ -420,6 +439,10 @@ impl State {
     fn step(&mut self, vertices: &mut Vec<Vertex>, target: usize, pixel: f32) {
         let original = vertices.len();
         let already = self.cards.len();
+        // Reserve room for the crown before simplifying the supporting
+        // wood. A very branchy tree can spend most of a level on its limbs.
+        let woody = self.shapes.first().is_some_and(|s| s.kind == CardKind::Limb);
+        let shape_budget = if woody && already > 0 { target / 2 } else { target };
         // Cells of a pixel leave a smooth stone far more triangles than it needs, so where the
         // shapes alone are over the target the cells grow.
         let mut cell = pixel;
@@ -443,14 +466,20 @@ impl State {
                     next.push(Shape {
                         part: shape.part,
                         triangles: start..kept.len(),
+                        kind: shape.kind,
                     });
                 } else {
                     kept.truncate(start);
-                    self.cards.extend(card(vertices, piece, shape.part));
+                    if let Some(mut replacement) = card(vertices, piece, shape.part) {
+                        if shape.kind != CardKind::Other {
+                            replacement.kind = shape.kind;
+                        }
+                        self.cards.push(replacement);
+                    }
                 }
             }
             cell *= 1.5;
-            if kept.len() <= target || cell > pixel * 8.0 {
+            if kept.len() <= shape_budget || cell > pixel * 8.0 {
                 self.triangles = kept;
                 self.shapes = next;
                 break;
@@ -486,7 +515,7 @@ impl State {
                 // selecting the next one.
                 let spray = card.kind == CardKind::Spray;
                 let (length, area) = if spray {
-                    let area = card.area.min(7.5 * pixel * pixel);
+                    let area = card.area.min(10.0 * pixel * pixel);
                     let aspect = (card.length * card.length / card.area).clamp(1.35, 3.5);
                     ((area * aspect).sqrt(), area)
                 } else {
@@ -495,17 +524,25 @@ impl State {
                 let across = card.normal.cross(card.along);
                 let side = across * (area / length.max(1e-9));
                 let half = card.along * (length * 0.5);
-                let waist = card.along * (card.waist * length);
+                // Recentring the waist prevents narrow leaf tips from
+                // distorting an entire branch into one elongated triangle.
+                let fraction = if spray {
+                    card.waist.clamp(-0.12, 0.12)
+                } else {
+                    card.waist
+                };
+                let waist = card.along * (fraction * length);
                 // Roll a spray's shading around both axes while keeping its
                 // two-triangle silhouette. Blades retain their own tip gradient.
                 let roll = across * if spray { 0.34 } else { 0.24 };
                 let curl = if spray { card.along * 0.32 } else { Vec3::ZERO };
                 // Leave room for the original tip gradient on dark leaves.
                 let tint = (card.color - card.gradient.abs()) * Vec3::new(0.18, 0.14, 0.08);
-                // The normal's length is spare on a spray. Encode its corner
-                // as 2..5 instead of enlarging every vertex in the world for
-                // two texture coordinates. Alternate handedness across sprays.
+                // The normal's length is spare on a spray. The integer
+                // part gives the corner 2..5. Up to a quarter more records
+                // sky occlusion. See sprig_corner in wind.wgsl.
                 let right = if card.along.x >= 0.0 { 3.0 } else { 5.0 };
+                let shelter = 0.25 * (1.0 - card.openness);
                 for (at, normal, color, corner) in [
                     (-half, card.normal - curl, card.color - card.gradient, 2.0),
                     (waist + side, card.normal + roll, card.color, right),
@@ -523,7 +560,7 @@ impl State {
                     vertices.push(Vertex {
                         position: (card.centre + at).to_array(),
                         // Both kinds retain the same roughness in mesh.wgsl.
-                        normal: (normal * if spray { corner } else { 0.45 }).to_array(),
+                        normal: (normal * if spray { corner + shelter } else { 0.45 }).to_array(),
                         color: color.to_array(),
                     });
                 }
@@ -541,12 +578,12 @@ impl State {
 }
 
 /// Appends simpler copies of a mesh to its vertices and indices, one for each of `sizes` that
-/// is worth having, and returns where they are. `parts` are the index ranges of its materials,
-/// and `radius` that of the whole mesh.
+/// is worth having, and returns where they are. `parts` lists each material's index range
+/// and whether it is a leafy shoot. `radius` is that of the whole mesh.
 pub(crate) fn levels(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
-    parts: &[Range<u32>],
+    parts: &[(Range<u32>, bool)],
     radius: f32,
     sizes: &[f32],
 ) -> Vec<Level> {
@@ -556,8 +593,9 @@ pub(crate) fn levels(
     }
     let original = vertices.len();
     let mut state = State::default();
-    for (part, range) in parts.iter().enumerate() {
-        state.add(vertices, &indices[range.start as usize..range.end as usize], part);
+    for (part, (range, leafy)) in parts.iter().enumerate() {
+        let kind = if *leafy { CardKind::Spray } else { CardKind::Other };
+        state.add(vertices, &indices[range.start as usize..range.end as usize], part, kind);
     }
     let levels = state.levels(vertices, indices, parts.len(), radius, last, (DENSITY, sizes));
     drop_unused(vertices, indices, original);
@@ -610,6 +648,57 @@ impl Spray {
     }
 }
 
+/// Approximate skylight through the actual branches. Splat their projected
+/// leaf area once per tree template, then propagate the unobstructed fraction
+/// downwards from the sky. Lateral taps admit light from gaps between boughs.
+/// The full crown drives every level, so thinning cannot brighten the tree.
+fn branch_light(cards: &mut [Card]) {
+    if cards.len() < 32 {
+        return;
+    }
+    const SIDE: usize = 20;
+    const LAYER: usize = SIDE * SIDE;
+    let bounds = Aabb::from_points(cards.iter().map(|c| &c.centre));
+    let scale = (SIDE - 4) as f32 / bounds.size().max_element().max(0.1);
+    let corners = |at: Vec3| {
+        let p = ((at - bounds.min) * scale + 1.0).clamp(Vec3::ONE, Vec3::splat((SIDE - 3) as f32));
+        let base = p.x as usize + SIDE * p.z as usize + LAYER * p.y as usize;
+        let d = p - p.floor();
+        let e = Vec3::ONE - d;
+        let xz = [e.x * e.z, d.x * e.z, e.x * d.z, d.x * d.z];
+        [0, 1, SIDE, SIDE + 1]
+            .into_iter()
+            .zip(xz)
+            .flat_map(move |(i, weight)| [(base + i, weight * e.y), (base + i + LAYER, weight * d.y)])
+    };
+    let mut opacity = vec![0.0; LAYER * SIDE];
+    for card in cards.iter() {
+        // Half the area of randomly oriented sheets faces an incident
+        // ray. Part of that light also scatters through the leaves.
+        let amount = card.area * (0.4 * scale * scale);
+        for (index, weight) in corners(card.centre) {
+            opacity[index] += amount * weight;
+        }
+    }
+    let mut sky = vec![1.0; opacity.len()];
+    for y in (1..SIDE - 1).rev() {
+        for z in 1..SIDE - 1 {
+            for x in 1..SIDE - 1 {
+                let i = x + z * SIDE + y * LAYER;
+                let up = i + LAYER;
+                let sides = sky[up - 1] + sky[up + 1] + sky[up - SIDE] + sky[up + SIDE];
+                sky[i] = (0.5 * sky[up] + 0.125 * sides) / (1.0 + opacity[i]);
+            }
+        }
+    }
+    for card in cards {
+        card.openness = corners(card.centre)
+            .map(|(index, weight)| weight * sky[index])
+            .sum::<f32>()
+            .clamp(0.0, 1.0);
+    }
+}
+
 /// Simpler copies of a whole plant: its wood and a sample of each spray. Leaves that stand
 /// for others keep the way they face, so a crown is as rough and
 /// as deep as it was. `leaves` are the sprays by number with their transforms and tints.
@@ -628,6 +717,7 @@ pub(crate) fn plant(
             &vertices,
             &wood.indices[range.start as usize..range.end as usize],
             *part,
+            CardKind::Limb,
         );
     }
     let mut last = wood.indices.len() / 3;
@@ -683,9 +773,11 @@ pub(crate) fn plant(
                 waist: card.waist,
                 gradient: card.gradient * tint,
                 kind: CardKind::Spray,
+                openness: 1.0,
             });
         }
     }
+    branch_light(&mut state.cards);
     let mut indices = Vec::new();
     let mut levels = state.levels(
         &mut vertices,
@@ -773,6 +865,69 @@ mod tests {
     }
 
     #[test]
+    fn a_simplified_shoot_prints_only_its_leaves_and_does_not_inflate_the_wood() {
+        let mut vertices = blade().to_vec();
+        // Same source geometry, different material classifications.
+        let mut state = State::default();
+        state.add(&vertices, &[0, 1, 2], 0, CardKind::Spray);
+        state.add(&vertices, &[0, 1, 2], 1, CardKind::Limb);
+        state.step(&mut vertices, 24, 0.1);
+        let mut indices = Vec::new();
+        let out = state.write(&mut vertices, &mut indices, 2, 12.0, 0.1);
+        for (part, range) in out.parts.into_iter().enumerate() {
+            assert_eq!(range.len(), 6);
+            for i in range {
+                let marker = v(vertices[indices[i as usize] as usize].normal).length();
+                assert_eq!(marker > 1.5, part == 0);
+            }
+        }
+        let limb = state.cards[1];
+        let mut wood = vec![limb; 128];
+        thin(&mut wood, 5, 0.1);
+        assert_eq!(wood.len(), 5);
+        assert!(wood.iter().all(|c| c.area == limb.area && c.length == limb.length));
+    }
+
+    #[test]
+    fn boughs_shelter_leaves_below_them_and_preserve_the_corner_code() {
+        let probe = Card {
+            centre: Vec3::ZERO,
+            kind: CardKind::Spray,
+            area: 1e-5,
+            ..card(&blade(), &[[0, 1, 2]], 0).unwrap()
+        };
+        let mut cards = vec![
+            probe,
+            Card {
+                centre: Vec3::X,
+                ..probe
+            },
+        ];
+        cards.extend(
+            [Card {
+                centre: 0.0625 * Vec3::Y,
+                area: 0.005,
+                ..probe
+            }; 32],
+        );
+        branch_light(&mut cards);
+        assert!(cards[1].openness > 0.95);
+        assert!(cards[0].openness + 0.3 < cards[1].openness);
+        let state = State {
+            cards: vec![cards[0]],
+            ..State::default()
+        };
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        state.write(&mut vertices, &mut indices, 1, 32.0, 1.0);
+        for (i, vertex) in vertices.iter().enumerate() {
+            let code = v(vertex.normal).length();
+            assert_eq!(code.round() as usize, i + 2);
+            let openness = 1.0 - 4.0 * (code - code.round());
+            assert!((openness - cards[0].openness).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn a_spray_rolls_both_normals_without_losing_coverage_or_mean_colour() {
         let spray = Card {
             part: 0,
@@ -785,6 +940,7 @@ mod tests {
             waist: 0.18,
             gradient: Vec3::new(0.7, 0.0, -0.3),
             kind: CardKind::Spray,
+            openness: 1.0,
         };
         let state = State {
             cards: vec![spray],

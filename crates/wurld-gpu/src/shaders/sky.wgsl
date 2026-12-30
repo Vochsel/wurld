@@ -38,7 +38,7 @@ fn cloud_sheet(dir: vec3<f32>, pixel: f32, background: vec3<f32>) -> vec3<f32> {
     let t = max(frame.clouds.y - frame.camera.y, 50.0) / dir.y;
     let cover = clamp(frame.clouds.x, 0.01, 0.99);
     let broken = 1.0 - smoothstep(0.12, 0.58, cover);
-    let fade = mix(vec2<f32>(0.22, 0.46), vec2<f32>(0.10, 0.326), broken);
+    let fade = cloud_fade_range(broken);
     let range = t * length(dir.xz) / 44000.0;
     if range >= fade.y { return background; }
 

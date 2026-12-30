@@ -223,7 +223,8 @@ struct Pipelines {
     solid: Option<[wgpu::RenderPipeline; 2]>,
     reflected: Option<wgpu::RenderPipeline>,
     glass: wgpu::RenderPipeline,
-    shadow: wgpu::RenderPipeline,
+    // Depth only, then the same with the leaf-print cutout.
+    shadow: [wgpu::RenderPipeline; 2],
     sky: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
@@ -708,7 +709,11 @@ impl Inner {
             }),
             shadow: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("shadow pass"),
-                entries: &[uniform_entry(0, true, size_of::<ShadowUniform>() as u64)],
+                entries: &[
+                    uniform_entry(0, true, size_of::<ShadowUniform>() as u64),
+                    texture_entry(1, float, false),
+                    sampler_entry(2, wgpu::SamplerBindingType::Filtering),
+                ],
             }),
             old_depth: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("scene depth"),
@@ -818,14 +823,24 @@ impl Inner {
         let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow pass"),
             layout: &layouts.shadow,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &shadow_buffer,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(size_of::<ShadowUniform>() as u64),
-                }),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &shadow_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(size_of::<ShadowUniform>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&frame_parts.sprig),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&frame_parts.grain_sampler),
+                },
+            ],
         });
         let quad = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("quad"),
@@ -896,7 +911,7 @@ impl Inner {
             frame_number: 0,
             history_at: 0,
             metered: false,
-            grade: [1.0; 4],
+            grade: [1.0, 1.0, 0.0, 0.0],
             averaged: 0,
             still: None,
             prev_view_proj: Mat4::IDENTITY,
@@ -1246,7 +1261,7 @@ impl Inner {
                     module: spec.module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    targets: &targets,
+                    targets: if spec.format.is_some() { &targets } else { &[] },
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -1304,24 +1319,30 @@ impl Inner {
 
         let shadow_layout = layout("shadow", &[Some(shadow)]);
         let shadow_module = shader(device, "shadow", &[WIND, include_str!("shaders/shadow.wgsl")]);
-        let shadow = build(Spec {
-            label: "shadow",
-            layout: &shadow_layout,
-            module: &shadow_module,
-            entries: ("vs_main", None),
-            buffers: &mesh_buffers,
-            cull: None,
-            strip: false,
-            depth: Some((true, wgpu::CompareFunction::Less)),
-            bias: wgpu::DepthBiasState {
-                constant: 2,
-                slope_scale: 2.0,
-                clamp: 0.0,
-            },
-            format: None,
-            blend: None,
-            samples: 1,
-            motion: None,
+        let shadow = [
+            ("shadow", ("vs_main", None)),
+            ("leaf shadow", ("vs_sprig", Some("fs_sprig"))),
+        ]
+        .map(|(label, entries)| {
+            build(Spec {
+                label,
+                layout: &shadow_layout,
+                module: &shadow_module,
+                entries,
+                buffers: &mesh_buffers,
+                cull: None,
+                strip: false,
+                depth: Some((true, wgpu::CompareFunction::Less)),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+                format: None,
+                blend: None,
+                samples: 1,
+                motion: None,
+            })
         });
 
         let frame_layout = layout("frame only", &[Some(frame)]);
@@ -1652,11 +1673,16 @@ impl Inner {
 
     pub fn set_photo_grade(&mut self, on: bool) {
         let look = if on {
-            wurld_render::comp::Grade::still()
+            // A weaker version of the film lens keeps the corners visible
+            // while flying. Studio's neutral look has no light fall-off.
+            wurld_render::comp::Grade {
+                vignette: 0.055,
+                ..wurld_render::comp::Grade::still()
+            }
         } else {
             Default::default()
         };
-        self.grade = [look.contrast, look.saturation, 1.0, 1.0];
+        self.grade = [look.contrast, look.saturation, look.vignette, 0.0];
     }
 
     pub fn set_shadows(&mut self, on: bool) {
@@ -2464,9 +2490,10 @@ impl Inner {
                 timestamp_writes: stamps(0, true, true),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipelines.shadow);
             let size = self.shadow_size as f32;
             for i in 0..cascades.count {
+                let mut masked = false;
+                pass.set_pipeline(&self.pipelines.shadow[0]);
                 pass.set_viewport((i % 2) as f32 * size, (i / 2) as f32 * size, size, size, 0.0, 1.0);
                 pass.set_bind_group(0, &self.shadow_bind_group, &[i as u32 * self.shadow_stride]);
                 if let Some(actors) = &self.actors {
@@ -2484,6 +2511,13 @@ impl Inner {
                     let Some((vertex, index)) = &mesh.buffers else {
                         continue;
                     };
+                    // Only simplified foliage has a print. Keep early depth
+                    // testing for solid surfaces and the original geometry.
+                    let print = run.level > 0 && (draw.plant.is_some() || draw.parts.iter().any(|p| p.leaf_print));
+                    if masked != print {
+                        masked = print;
+                        pass.set_pipeline(&self.pipelines.shadow[masked as usize]);
+                    }
                     if std::mem::replace(&mut bound, run.draw) != run.draw {
                         pass.set_vertex_buffer(0, vertex.slice(..));
                         pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
@@ -2631,7 +2665,7 @@ impl Inner {
             let mut bound = u32::MAX;
             let mut glass = Vec::new();
             // Solid surfaces first, then the depth-dependent cutouts in the
-            // same render pass. Only aggregate plant meshes carry spray UVs.
+            // same render pass. Simplified shoots and aggregate plants carry spray UVs.
             let solids = self.pipelines.solid.as_ref();
             let batches = solids.into_iter().chain(std::iter::once(&self.pipelines.mesh));
             for (batch, pipelines) in batches.enumerate() {
@@ -2639,7 +2673,12 @@ impl Inner {
                 for (run, instances) in view.chosen.runs.iter().zip(view.buffer.iter().cycle()) {
                     let draw = &self.scene.draws[run.draw as usize];
                     if solids.is_some() {
-                        let masked = draw.plant.is_some() || run.fading || draw.parts.iter().any(|p| p.material.cutout);
+                        let masked = draw.plant.is_some()
+                            || run.fading
+                            || draw
+                                .parts
+                                .iter()
+                                .any(|p| p.material.cutout || (run.level > 0 && p.leaf_print));
                         if masked as usize != batch {
                             continue;
                         }

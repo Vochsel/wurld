@@ -244,6 +244,8 @@ pub(crate) struct MaterialSlot {
 pub(crate) struct DrawPart {
     pub indices: Range<u32>,
     pub material: MaterialSlot,
+    /// Simplified copies of this part can carry a perforated leaf print.
+    pub leaf_print: bool,
 }
 
 /// A run of neighbouring instances in a draw's buffer, culled as one. Chunks are a tree: four
@@ -626,7 +628,9 @@ impl GpuScene {
         for ((geometry, placed), mut sizes) in flat.meshes.iter().zip(&placed).zip(sizes) {
             let key = Arc::as_ptr(geometry) as usize;
             let generation = self.generation;
-            if *placed > 2 {
+            if *placed > 2
+                && (!sizes.is_empty() || simplify_repeated(*placed, geometry.num_vertices(), geometry.materials.len()))
+            {
                 sizes = &crate::lod::MESH;
             }
             let later = *placed == 0 && std::ptr::eq(sizes, &crate::lod::WOOD);
@@ -1087,6 +1091,17 @@ fn build_chunks(
     (raw, chunks, roots)
 }
 
+/// Individual shoots can also simplify into cards, even on a tree
+/// placed just once. Leave the bark in that same mesh solid.
+fn leaf_print(geometry: &Geometry, name: &str) -> bool {
+    geometry.points().has("flex")
+        && !geometry.attribs(AttribClass::Detail).has("grass_blade_points")
+        && geometry
+            .materials
+            .get(name)
+            .is_some_and(|m| m.double_sided && m.subsurface > 0.0)
+}
+
 /// The parts of a mesh with their materials found in `slots`.
 fn draw_parts(slots: &HashMap<String, MaterialSlot>, mesh: &GpuMesh) -> Vec<DrawPart> {
     mesh.parts
@@ -1094,6 +1109,7 @@ fn draw_parts(slots: &HashMap<String, MaterialSlot>, mesh: &GpuMesh) -> Vec<Draw
         .map(|part| DrawPart {
             indices: part.indices.clone(),
             material: slots.get(&part.material).copied().unwrap_or_default(),
+            leaf_print: !mesh.levels.is_empty() && leaf_print(&mesh.geometry, &part.material),
         })
         .collect()
 }
@@ -1249,9 +1265,20 @@ fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
     let wood_parts = numbered(&wood.2);
     let sprays: Vec<Spray> = sprays
         .iter()
-        .map(|spray| {
+        .zip(geometry.instances.prototypes())
+        .map(|(spray, prototype)| {
+            // The print already contains the fine twigs. Sampling one
+            // of them to stand for a whole shoot would turn a patch of
+            // foliage into an opaque, greatly enlarged splinter of bark.
+            let all = numbered(&spray.2);
+            let printed = spray.2.iter().any(|part| leaf_print(prototype, &part.material));
+            let parts = all
+                .into_iter()
+                .zip(&spray.2)
+                .filter_map(|(range, part)| (!printed || leaf_print(prototype, &part.material)).then_some(range))
+                .collect();
             Spray::new(&Mesh {
-                parts: numbered(&spray.2),
+                parts,
                 vertices: &spray.0,
                 indices: &spray.1,
             })
@@ -1298,6 +1325,14 @@ fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
     }
 }
 
+// Clustering separate materials on rigid models can leave holes at their
+// seams and collapse long, thin panels such as a roof. Keep the mesh when
+// a handful of copies together cost at most 96 Ki corners. Plants have
+// their own level selection, even when only one of them was placed.
+fn simplify_repeated(placements: u32, corners: usize, materials: usize) -> bool {
+    placements > 8 || materials < 3 || corners.saturating_mul(placements as usize) > 96 * 1024
+}
+
 /// `sizes` are the sizes on screen to make simpler copies for, in pixels.
 fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32]) -> GpuMesh {
     let mesh = geometry.tri_mesh();
@@ -1321,7 +1356,10 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32]) -
         .sqrt();
     drop(mesh);
     let triangles = indices.len() as u32 / 3;
-    let ranges: Vec<Range<u32>> = parts.iter().map(|p| p.indices.clone()).collect();
+    let ranges: Vec<_> = parts
+        .iter()
+        .map(|p| (p.indices.clone(), leaf_print(geometry, &p.material)))
+        .collect();
     let levels = crate::lod::levels(&mut vertices, &mut indices, &ranges, radius, sizes);
     let buffers = mesh_buffers(device, &vertices, &indices);
     let mut curve_vertices = 0;
@@ -1580,6 +1618,14 @@ mod patch_tests {
     use crate::cull::{Culling, Lens, Selection, Stock, select};
 
     #[test]
+    fn keep_the_seams_of_sparsely_placed_rigid_assemblies() {
+        assert!(!simplify_repeated(5, 14_000, 9));
+        assert!(simplify_repeated(5, 14_000, 1));
+        assert!(simplify_repeated(5, 90_000, 9));
+        assert!(simplify_repeated(500, 120, 9));
+    }
+
+    #[test]
     fn patches_preserve_every_triangle_and_its_material() {
         let mut mesh = TriMesh {
             materials: vec!["stone".into(), "grass".into()],
@@ -1714,6 +1760,30 @@ mod plant_tests {
     use super::*;
     use crate::cull::{Culling, Lens, Selection, Stock, select};
     use crate::lod::Level;
+
+    #[test]
+    fn only_flexing_leaf_materials_get_shoot_prints() {
+        let mut shoot = Geometry::from_points(vec![Vec3::ZERO, Vec3::X, Vec3::Y]);
+        shoot.materials.insert(
+            "leaf".into(),
+            Arc::new(Material {
+                double_sided: true,
+                subsurface: 0.45,
+                ..Default::default()
+            }),
+        );
+        shoot.materials.insert("twig".into(), Arc::new(Material::default()));
+        assert!(!leaf_print(&shoot, "leaf"));
+        shoot.points_mut().set("flex", vec![0.0f32, 0.2, 1.0]).unwrap();
+        assert!(leaf_print(&shoot, "leaf"));
+        assert!(!leaf_print(&shoot, "twig"));
+        assert!(!leaf_print(&shoot, "unknown"));
+        shoot
+            .attribs_mut(AttribClass::Detail)
+            .set("grass_blade_points", vec![3i32])
+            .unwrap();
+        assert!(!leaf_print(&shoot, "leaf"));
+    }
 
     #[test]
     fn grass_marker_follows_the_packed_clump_but_never_a_merged_mesh() {

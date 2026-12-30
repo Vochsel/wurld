@@ -52,51 +52,83 @@ const SPRIG: usize = 128;
 /// coverage so distant samples never average black into the edges.
 fn leaflets() -> Vec<[u8; 4]> {
     use wurld_core::Vec2;
-    // (attachment height, tip x, tip y, half width). The two rows overlap
-    // along a bent stem. Their tips break the outline on both sides.
-    let leaves = [
-        (0.05, 0.23, 0.29, 0.052),
-        (0.10, 0.78, 0.32, 0.058),
-        (0.15, 0.10, 0.415, 0.063),
-        (0.22, 0.932, 0.455, 0.066),
-        (0.303, 0.018, 0.524, 0.067),
-        (0.352, 0.952, 0.562, 0.069),
-        (0.437, 0.144, 0.664, 0.065),
-        (0.492, 0.785, 0.705, 0.061),
-        (0.56, 0.252, 0.761, 0.057),
-        (0.621, 0.666, 0.831, 0.054),
-        (0.69, 0.375, 0.878, 0.046),
-        (0.744, 0.519, 0.98, 0.052),
+    // Several shoots branch from the same bent stem. Varying their length
+    // and stagger breaks the outline even at the scale of a handful of pixels.
+    let branches = [
+        (0.033, 0.248, 0.286),
+        (0.077, 0.742, 0.310),
+        (0.177, 0.119, 0.432),
+        (0.204, 0.873, 0.424),
+        (0.310, 0.043, 0.515),
+        (0.332, 0.938, 0.550),
+        (0.387, 0.162, 0.665),
+        (0.460, 0.812, 0.660),
+        (0.570, 0.262, 0.775),
+        (0.580, 0.695, 0.817),
+        (0.676, 0.376, 0.881),
+        (0.691, 0.528, 0.960),
+        (0.046, 0.486, 0.398),
+        (0.267, 0.569, 0.704),
+        (0.435, 0.442, 0.851),
     ];
-    let bend = |y: f32| 0.5 + 0.33 * y * (1.0 - y) * (0.47 - y);
+    let random = |i: u32| unit_f32(mix32(i));
     let mut field = vec![[0_u8; 4]; SPRIG * SPRIG];
-    for (i, pixel) in field.iter_mut().enumerate() {
-        let p = (Vec2::new((i % SPRIG) as f32, (i / SPRIG) as f32) + 0.5) / SPRIG as f32;
-        if p.y < 0.8 && (p.x - bend(p.y)).abs() < 0.013 * (1.0 - p.y) {
-            *pixel = [255, 61, 128, 230];
+    let mut paint = |root: Vec2, axis: Vec2, width: f32, seed: u32, stem: bool| {
+        // Scan just the bounding box of the curved blade.
+        let pixels = SPRIG as f32;
+        let lo = ((root.min(root + axis) - 1.7 * width) * pixels).max(Vec2::ZERO);
+        let hi = ((root.max(root + axis) + 1.7 * width) * pixels)
+            .ceil()
+            .min(Vec2::splat(pixels));
+        let len = axis.length();
+        let curl = (random(seed + 435) - 0.5) * 5.0 * width;
+        let cast = random(seed + 951);
+        let tone = 98.0 * random(seed + 882);
+        for y in lo.y as usize..hi.y as usize {
+            for x in lo.x as usize..hi.x as usize {
+                let p = (Vec2::new(x as f32, y as f32) + 0.5) / pixels - root;
+                let t = axis.dot(p) / (len * len);
+                if !(0.0..1.0).contains(&t) {
+                    continue;
+                }
+                let pixel = &mut field[x + y * SPRIG];
+                let across = axis.perp_dot(p) / len;
+                if stem {
+                    if across.abs() < width * (1.0 - 0.64 * t) {
+                        *pixel = [255, 60, 128, 226];
+                    }
+                    continue;
+                }
+                let bow = t * (1.0 - t);
+                let f = (across + curl * bow) / (width * 4.0 * bow + 1e-5);
+                if f.abs() <= 1.0 {
+                    let vein = (1.0 - 5.0 * f.abs()).max(0.0);
+                    let shade = 28.0 + tone + 82.0 * t + 21.0 * f.abs() + 51.0 * vein;
+                    *pixel = [255, shade as u8, (128.0 + 122.0 * f) as u8, (cast * 255.0) as u8];
+                }
+            }
         }
-        for (j, &(base, x, y, width)) in leaves.iter().enumerate() {
-            let origin = Vec2::new(bend(base), base);
-            let d = Vec2::new(x, y) - origin;
-            let t = d.dot(p - origin) / d.length_squared();
-            if !(0.0..1.0).contains(&t) {
-                continue;
-            }
-            let across = d.perp_dot(p - origin) / d.length();
-            let bow = t * (1.0 - t);
-            let curl = if j % 3 == 0 { -0.074 } else { 0.042 };
-            let f = (across + curl * bow) / (width * 4.0 * bow + 1e-5);
-            if f.abs() > 1.0 {
-                continue;
-            }
-            let vein = (1.0 - (across + curl * bow).abs() * 240.0).max(0.0);
-            let shade = 18.0 + 107.0 * t + 66.0 * unit_f32(mix32(j as u32 + 882)) + 39.0 * f.abs() + 45.0 * vein;
-            *pixel = [
-                255,
-                shade as u8,
-                (128.0 + 122.0 * f) as u8,
-                (mix32(j as u32 + 951) >> 24) as u8,
-            ];
+    };
+    paint(Vec2::new(0.5, 0.0), Vec2::new(0.0, 0.86), 0.015, 0, true);
+    for (i, (base, x, y)) in branches.into_iter().enumerate() {
+        let root = Vec2::new(0.5 + 0.33 * base * (1.0 - base) * (0.47 - base), base);
+        let axis = Vec2::new(x, y) - root;
+        let len = axis.length();
+        let pairs = (len * 4.0 / 0.43).round().max(2.0) as u32;
+        paint(root, 0.83 * axis, 0.009, i as u32, true);
+        for j in 0..=2 * pairs {
+            let seed = 74 * i as u32 + j;
+            let (at, direction) = if j == 2 * pairs {
+                (0.73, axis * 0.27)
+            } else {
+                let at = 0.024 + 0.338 * (j as f32 + random(seed + 103)) / pairs as f32;
+                let side = if j.is_multiple_of(2) { 1.0 } else { -1.0 };
+                let out = side * (0.53 + 0.29 * random(seed + 407));
+                let reach = 0.11 * (0.82 + 0.29 * random(seed + 520)) * (0.87 + 0.35 * len);
+                (at, (axis + axis.perp() * out) * (reach / len))
+            };
+            let width = 0.027 * (0.86 + 0.23 * random(seed + 854));
+            paint(root + axis * at, direction, width, seed, false);
         }
     }
     mips(field, SPRIG)
@@ -170,14 +202,24 @@ mod tests {
         assert!(data.iter().all(|t| t[1..].iter().all(|&c| c <= t[0])));
         let mut seen = 0;
         let mut inside = 0;
+        let mut centre = [0usize; 2];
+        let mut edge = [0usize; 2];
         for (i, pixel) in data[..SPRIG * SPRIG].iter().enumerate() {
-            if (i % SPRIG).abs_diff(SPRIG / 2) + (i / SPRIG).abs_diff(SPRIG / 2) < SPRIG / 2 {
+            let radius = (i % SPRIG).abs_diff(SPRIG / 2) + (i / SPRIG).abs_diff(SPRIG / 2);
+            if radius < SPRIG / 2 {
                 inside += 1;
                 seen += usize::from(pixel[0] > 0);
+                if radius < SPRIG / 4 {
+                    centre[usize::from(pixel[0] > 0)] += 1;
+                } else if radius >= 3 * SPRIG / 8 {
+                    edge[usize::from(pixel[0] > 0)] += 1;
+                }
             }
         }
         let fill = seen as f32 / inside as f32;
         assert!((0.62..0.95).contains(&fill), "spray fills {fill} of the card");
+        assert!(centre[1] > 4 * centre[0], "a thin core opens holes in the canopy");
+        assert!(edge[1] < 3 * edge[0], "an opaque rim reveals the supporting diamond");
     }
 
     #[test]

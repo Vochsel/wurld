@@ -73,10 +73,41 @@ fn screen_reflection(in: WaterOut, r: vec3<f32>, roughness: f32) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
 
+// Small pebbles in silty river beds. The closest of the four surrounding
+// lattice sites determines shape, shade and mineral colour. Offset the
+// centre by at most 0.27 cells to keep edges inside this neighbourhood.
+fn gravel_tint(p: vec2<f32>, footprint: f32) -> vec3<f32> {
+    let q = p * 16.0;
+    let cell = vec2<i32>(floor(q));
+    var d2 = 1.0;
+    var local = vec2<f32>(0.0);
+    var seed = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let j = vec2<i32>(i % 2, i / 2);
+        let k = cell + j;
+        let hash = mix32((bitcast<u32>(k.x) * 0x85ebca6bu) ^ (bitcast<u32>(k.y) * 0xc2b2ae35u));
+        let bits = vec2<f32>(f32(hash & 255u), f32((hash >> 8u) & 255u));
+        let delta = fract(q) - vec2<f32>(j) - (bits / 255.0 - 0.5) * 0.54;
+        let d = dot(delta, delta);
+        if d < d2 {
+            d2 = d;
+            local = delta;
+            seed = unit_f32(hash);
+        }
+    }
+    let edge = sqrt(d2) - (0.11 + 0.23 * seed);
+    let width = 0.02 + 10.0 * footprint;
+    let stone = 1.0 - smoothstep(-width, width, edge);
+    let contact = 1.0 - smoothstep(0.04 - width, 0.12 + width, edge);
+    let light = clamp(0.87 + dot(local, frame.sun_dir.xz) * 1.9, 0.35, 1.6);
+    let tint = mix(vec3<f32>(0.55, 0.63, 0.74), vec3<f32>(1.85, 1.64, 1.27), seed * seed);
+    return mix(vec3<f32>(1.0 - 0.51 * contact), tint * light, stone);
+}
+
 // Project the refracted path to an estimate of the bed, then measure the
 // optical path to the point actually drawn. Reject a foreground silhouette
 // or a bank above the water, and soften the offset at the screen edge.
-fn refract_bed(in: WaterOut, v: vec3<f32>, n: vec3<f32>, depth: f32, body: vec3<f32>) -> vec3<f32> {
+fn refract_bed(in: WaterOut, v: vec3<f32>, n: vec3<f32>, depth: f32, body: vec3<f32>, footprint: f32) -> vec3<f32> {
     let uv = in.clip.xy * frame.viewport.zw;
     let clarity = max(water.color.a, 0.01);
     let eta = 1.0 / 1.333;
@@ -90,7 +121,8 @@ fn refract_bed(in: WaterOut, v: vec3<f32>, n: vec3<f32>, depth: f32, body: vec3<
     let raw = water_depth(vec2<i32>(at * frame.viewport.xy));
     let point = world_at(at, max(raw, 1e-7));
     var through = distance(point, in.world);
-    if raw <= 0.0 || raw > in.clip.z || point.y >= in.world.y {
+    let submerged = raw > 0.0 && raw <= in.clip.z && point.y < in.world.y;
+    if !submerged {
         at = uv;
         through = depth;
     }
@@ -98,7 +130,14 @@ fn refract_bed(in: WaterOut, v: vec3<f32>, n: vec3<f32>, depth: f32, body: vec3<
     let tint = water.color.rgb;
     let pass_color = clamp(tint / max(max(tint.r, tint.g), max(tint.b, 1e-4)), vec3<f32>(0.05), vec3<f32>(1.0));
     let transmit = exp2(-(1.6 - pass_color) * (through / clarity));
-    let bed = textureSampleLevel(scene_copy, screen_sampler, at, 0.0).rgb;
+    var bed = textureSampleLevel(scene_copy, screen_sampler, at, 0.0).rgb;
+    // Keep the stones under the moving refraction, off exposed boulders
+    // and out of deep water. Unresolved gravel returns to the bed colour.
+    if submerged && in.speed > 0.0 && footprint < 0.036 && through < 2.0 * clarity {
+        let silt = smoothstep(0.012, 0.072, in.world.y - point.y)
+            * (1.0 - smoothstep(0.008, 0.036, footprint)) * (1.0 - smoothstep(1.0, 2.0, through / clarity));
+        bed *= mix(vec3<f32>(1.0), gravel_tint(point.xz, footprint), silt);
+    }
     return mix(body, bed, transmit);
 }
 

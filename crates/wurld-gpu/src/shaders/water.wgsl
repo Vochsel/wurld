@@ -10,6 +10,7 @@ struct WaterOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) current: vec4<f32>, // metres across and downstream, tangent
+    @location(2) speed: f32,
 }
 
 @vertex
@@ -18,11 +19,13 @@ fn vs_main(@location(0) position: vec3<f32>, @location(1) stream: vec4<f32>) -> 
     out.world = position;
     out.clip = frame.view_proj * vec4<f32>(position, 1.0);
     let speed = length(stream.zw);
+    out.speed = speed;
     if speed > 1e-4 {
         // Offset in metres *before* interpolation, with constant speed even on a bend.
         out.current = vec4<f32>(stream.x, stream.y - frame.camera.w * speed, stream.zw / speed);
     } else {
         let flow = water.waves.zw;
+        out.speed = length(flow);
         let heading = select(frame.wind.xy, flow, dot(flow, flow) > 1e-8);
         let along = heading * inverseSqrt(max(dot(heading, heading), 1e-8));
         let q = position.xz - flow * frame.camera.w;
@@ -52,7 +55,7 @@ struct Wave {
 // Height derivatives of a dispersive wave packet. Project the pixel onto each
 // wave direction separately: a long footprint downriver can still resolve a
 // crest across it. Unresolved slope variance feeds the specular lobe once.
-fn wave_slope(current: vec4<f32>, dx: vec2<f32>, dy: vec2<f32>) -> Wave {
+fn wave_slope(current: vec4<f32>, dx: vec2<f32>, dy: vec2<f32>, speed: f32) -> Wave {
     let wavelength = max(water.waves.y, 0.05);
     let q = current.xy / wavelength;
     let time = frame.camera.w;
@@ -62,6 +65,20 @@ fn wave_slope(current: vec4<f32>, dx: vec2<f32>, dy: vec2<f32>) -> Wave {
     let gradient = PI * water.waves.x / wavelength * (0.90 + 0.24 * swell + 0.12 * drift);
     var slope = vec2<f32>(0.0);
     var variance = 0.0;
+    // Small, irregular crests ride the current. The two independent noise
+    // channels of the grain tile are area filtered as the channel recedes.
+    // Sample in stream coordinates so eddies travel round bends and their
+    // longitudinal spacing does not grow with elapsed time.
+    let run = smooth01(0.025, 0.42, speed);
+    if run > 0.0 {
+        let scale = vec2<f32>(0.029, 0.056) / wavelength;
+        let eddy = current.xy * scale + vec2<f32>(swell, drift) * 0.014;
+        let ripple = textureSampleGrad(grain_map, grain_sampler, eddy, dx * scale, dy * scale).ba - 0.5;
+        let energy = gradient * run * 6.0;
+        slope += ripple * energy;
+        let footprint = max(length(dx * scale), length(dy * scale)) * 256.0;
+        variance += energy * energy * (1.0 / 12.0) * smooth01(0.5, 2.5, footprint);
+    }
     for (var i = 0; i < 8; i++) {
         let band = SPECTRUM[i];
         let d = band.xy;
@@ -81,6 +98,17 @@ fn wave_slope(current: vec4<f32>, dx: vec2<f32>, dy: vec2<f32>) -> Wave {
     let tangent = current.zw * inverseSqrt(max(dot(current.zw, current.zw), 1e-6));
     let across = vec2<f32>(-tangent.y, tangent.x);
     return Wave(across * slope.x + tangent * slope.y, variance);
+}
+
+// Exact unpolarised Fresnel for air to fresh water. With a low camera,
+// even a few degrees change in incidence reveals the riverbed.
+fn water_fresnel(cos_i: f32) -> f32 {
+    let eta = 1.0 / 1.333;
+    let cos_t = sqrt(1.0 - eta * eta * (1.0 - cos_i * cos_i));
+    let a = eta * vec2<f32>(cos_i, cos_t);
+    let b = vec2<f32>(cos_t, cos_i);
+    let r = (a - b) / (a + b);
+    return 0.5 * dot(r, r);
 }
 
 // Rain and interactive taps share the same band limit. The drop hash changes
@@ -132,7 +160,7 @@ fn sky_mirrored(origin: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
         return sky;
     }
     let broken = 1.0 - smoothstep(0.12, 0.58, frame.clouds.x);
-    let fade = mix(vec2<f32>(0.22, 0.46), vec2<f32>(0.10, 0.326), broken);
+    let fade = cloud_fade_range(broken);
     let reach = max(frame.clouds.y - origin.y, 0.0) * frame.cloud_field.z * length(r.xz) / max(r.y, 1e-5);
     let below = 1.0 - smoothstep(frame.clouds.y, frame.clouds.z, origin.y);
     var coverage = 0.0;
@@ -169,13 +197,12 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
 //FINE if raw > in.clip.z { discard; }
 //FINE depth = range * max(in.clip.z / max(raw, 1e-9) - 1.0, 0.0);
     let shore = smooth01(0.0, 0.045, depth);
-    let waves = wave_slope(in.current, dx, dy);
+    let waves = wave_slope(in.current, dx, dy, in.speed);
     let slope = (waves.slope + ring_slope(in.world.xz, footprint)) * mix(0.5, 1.0, shore);
     var n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     if dot(n, v) < 0.0 { n = reflect(n, v); }
     let nv = clamp(dot(n, v), 0.0, 1.0);
-    let facing = 1.0 - nv;
-    let fresnel = 0.0204 + 0.9796 * facing * facing * facing * facing * facing;
+    let fresnel = water_fresnel(nv);
     var r = reflect(-v, n);
     r.y = abs(r.y);
     let sun = frame.sun_dir.xyz;
@@ -200,7 +227,7 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let hidden = 1.0 - exp2(-depth / clarity);
     var below = body * hidden;
     var alpha = fresnel + (1.0 - fresnel) * hidden;
-//FINE below = refract_bed(in, v, n, depth, body);
+//FINE below = refract_bed(in, v, n, depth, body, footprint);
 //FINE alpha = 1.0;
     let color = mix(below, reflected, fresnel) + highlight;
     let fog = fog_amount(in.world);

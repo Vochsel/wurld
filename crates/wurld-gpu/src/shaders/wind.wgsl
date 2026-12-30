@@ -77,6 +77,37 @@ fn tree_fade(end: f32, anchor: vec4<f32>, eye: vec3<f32>) -> f32 {
     return -fine;
 }
 
+// The visible shoot and its shadow share a single filtered silhouette.
+// lod::State::write encodes the four corners in the lengths of the normals.
+fn sprig_corner(height: f32, magnitude: f32) -> f32 {
+    let k = round(magnitude);
+    // The fractional part stores up to a quarter of a unit of shelter.
+    return select(0.0, k, height != 0.0 && k >= 2.0 && k <= 5.0 && magnitude >= k - 0.001 && magnitude <= k + 0.251);
+}
+
+fn sprig_coords(corner: f32) -> vec2<f32> {
+    if corner == 0.0 { return vec2<f32>(-1.0); }
+    let uv = array<vec2<f32>, 4>(vec2<f32>(0.5, 0.0), vec2<f32>(1.0, 0.5),
+        vec2<f32>(0.5, 1.0), vec2<f32>(0.0, 0.5));
+    return uv[u32(corner) - 2u];
+}
+
+fn sprig_resolution(ux: vec2<f32>, uy: vec2<f32>) -> f32 {
+    // Use projected area. Using just the short axis turns oblique sprays
+    // into long opaque triangles. Subpixel clusters keep the whole card.
+    let span = max(abs(ux.x * uy.y - ux.y * uy.x), 0.14 * max(dot(ux, ux), dot(uy, uy)));
+    return 1.0 - smoothstep(0.09, 0.59, span);
+}
+
+fn sprig_cover(uv: vec2<f32>, alpha: f32) -> f32 {
+    // Thin out towards the tips of the branch. Radial falloff inside
+    // the diamond keeps straight geometry edges out of the silhouette.
+    let q = uv * 2.0 - 1.0;
+    let edge = smoothstep(0.17, 0.78, dot(q, q));
+    let cover = smoothstep(0.11, 0.96, alpha);
+    return cover * (1.0 - 0.92 * edge);
+}
+
 // Leaves, blades and pebbles thin out as they get small on screen, and the ones that stay grow
 // to cover the same area. `detail` is an instance's place in a random order, 0 to 1, and its
 // diameter over the pixels below which this starts, negative for what may only double. The

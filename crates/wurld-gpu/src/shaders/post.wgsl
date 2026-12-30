@@ -72,6 +72,13 @@ fn fs_main(in: ScreenOut) -> @location(0) vec4<f32> {
         let y = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
         color = clamp(mix(vec3<f32>(y), color, frame.grade.y), vec3<f32>(0.0), vec3<f32>(1.0));
     }
+    if frame.grade.z > 0.0 {
+        let extent = frame.viewport.xy;
+        let offset = (2.0 * in.uv - 1.0) * extent;
+        let r2 = dot(offset, offset) / dot(extent, extent);
+        let falloff = 1.0 / (1.0 + r2 * frame.grade.z * 2.0);
+        color *= falloff * falloff;
+    }
     if frame.forward.w > 0.5 {
         color = encode_srgb(color);
         // Break up banding in smooth skies.

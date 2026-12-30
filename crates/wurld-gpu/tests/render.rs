@@ -157,6 +157,48 @@ fn static_shadows_reuse_the_atlas_until_a_caster_changes() {
 }
 
 #[test]
+fn sunlit_mist_stops_at_foreground_silhouettes() {
+    let Some(mut renderer) = common::renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    // The card fills the left half of the frame. Its last column is
+    // between two adjacent air samples, one on the card and one at infinity.
+    let black = Material {
+        base_color: Vec3::ZERO,
+        ..Material::named("card")
+    };
+    let card = Arc::new(cube(Vec3::new(4.0, 4.0, 0.1), &black));
+    let mut world = scene(&[(card, vec![Mat4::from_translation(Vec3::new(-2.0, 0.0, 0.0))])]);
+    world.environment.sky = Sky::Uniform { color: Vec3::ZERO };
+    world.environment.sun = Sun {
+        azimuth: 12.0,
+        elevation: 26.0,
+        ..Default::default()
+    };
+    world.environment.fog.density = 0.003;
+    let view = Camera {
+        position: Vec3::new(0.0, 2.0, 1.0),
+        target: Vec3::new(0.0, 2.0, 0.0),
+        ..Default::default()
+    };
+    let frame = shoot(&mut renderer, &world, &view, "mist-edge");
+    let green = |x: u32| {
+        let rows = HEIGHT / 2 - 8..HEIGHT / 2 + 8;
+        rows.map(|y| frame.0[((y * WIDTH + x) * 4 + 1) as usize] as u32)
+            .sum::<u32>()
+            / 16
+    };
+    let inside = green(WIDTH / 2 - 6);
+    let edge = green(WIDTH / 2 - 1);
+    let sky = green(WIDTH / 2 + 1);
+    assert!(sky > inside + 80, "the mist catches the sun ({sky} vs {inside})");
+    assert!(
+        edge.abs_diff(inside) < 12,
+        "mist spilled onto the card ({edge} vs {inside})"
+    );
+}
+
+#[test]
 fn sun_sky_and_shadows() {
     let Some(mut renderer) = common::renderer(WIDTH, HEIGHT) else {
         return;
