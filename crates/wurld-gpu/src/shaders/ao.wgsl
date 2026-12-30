@@ -3,7 +3,8 @@
 // contact shadow); the wider samples shade corners and the inside of a crown. A few
 // samples in a pattern that turns every frame; the temporal pass averages them.
 
-@group(1) @binding(0) var scene_depth: texture_depth_2d;
+@group(1) @binding(0) var motion_sun: texture_2d<f32>;
+@group(1) @binding(1) var scene_depth: texture_depth_2d;
 
 fn load_depth(at: vec2<i32>) -> f32 {
     let size = vec2<i32>(textureDimensions(scene_depth));
@@ -17,6 +18,44 @@ fn depth_slope(at: vec2<i32>, axis: vec2<i32>, raw: f32) -> f32 {
     let b = load_depth(at + axis) - raw;
     let slope = select(a, b, abs(b) < abs(a));
     return select(slope, 0.0, abs(slope) > 0.2 * raw);
+}
+
+// Trace a short segment towards the sun. Its reversed depth is a line
+// in pixel space. Resolve small gaps left by the shadow-map normal bias
+// without darkening a surface twice or projecting a silhouette far behind it.
+fn contact(at: vec2<i32>, size: vec2<i32>, raw: f32, depth: f32, slope: vec2<f32>) -> f32 {
+    if frame.sun_color.w < 0.5 || frame.sun_dir.y <= 0.0 || depth > 280.0 { return 0.0; }
+    let direct = textureLoad(motion_sun, at, 0).w - 1.0;
+    if direct < 0.015 { return 0.0; }
+    let sun = frame.view_proj * vec4<f32>(frame.sun_dir.xyz, 0.0);
+    let px = vec2<f32>(at) + 0.5 - 0.5 * vec2<f32>(size);
+    let delta = sun.xy * vec2<f32>(size) * vec2<f32>(0.5, -0.5) - px * sun.w;
+    let scale = length(delta);
+    let metre = depth / frame.proj.y;
+    let reach = min(depth * 0.45, clamp(14.0 * metre, 0.11, 1.85));
+    let pixels = min(21.0, scale * reach / (depth + sun.w * reach));
+    if pixels <= 1.5 { return 0.0; }
+    let direction = delta / scale;
+    let taps = select(5, 8, frame.proj.z > 1.5);
+    let jitter = 0.08 + dither(vec2<f32>(at.yx) + 21.5) * 0.84;
+    let bias = max(0.0012, 0.42 * metre);
+    let thickness = clamp(7.0 * metre, 0.066, 1.2) + 0.21 * reach;
+    let dz = -raw * sun.w / scale;
+    var mask = 0.0;
+    for (var i = 0; i < taps; i++) {
+        let t = (f32(i) + jitter) / f32(taps);
+        let offset = round(direction * mix(1.05, pixels, t * (0.5 + 0.5 * t)));
+        let q = at + vec2<i32>(offset);
+        if any(q < vec2<i32>(0)) || any(q >= size) { break; }
+        let hit = textureLoad(scene_depth, q, 0);
+        // Stay in front of both the local tangent plane and the ray.
+        let plane = dot(offset, slope);
+        let ray = dot(offset, direction) * dz;
+        let gap = (hit - (raw + max(plane, ray))) * (depth / raw);
+        let occluder = smoothstep(bias, 2.0 * bias, gap) * (1.0 - smoothstep(0.44 * thickness, thickness, gap));
+        mask = max(mask, occluder * (1.0 - t * t));
+    }
+    return 0.76 * direct * mask * smoothstep(1.5, 5.0, pixels) * (1.0 - smoothstep(175.0, 280.0, depth));
 }
 
 @fragment
@@ -75,6 +114,7 @@ fn fs_ao(in: ScreenOut) -> @location(0) vec4<f32> {
     if frame.fog.x > 0.0 {
         strength *= 1.0 - fog_amount(world_at(in.uv, raw));
     }
-    let ao = clamp(1.0 - sum * strength * 1.6, 0.0, 1.0);
+    let blocked = contact(at, size, raw, depth, vec2<f32>(gx, gy));
+    let ao = clamp(1.0 - sum * strength * 1.6, 0.0, 1.0) * (1.0 - strength * blocked);
     return vec4<f32>(ao, ao, ao, 1.0);
 }

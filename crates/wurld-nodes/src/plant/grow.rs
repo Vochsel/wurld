@@ -118,18 +118,23 @@ impl Shade {
 
     fn add(&mut self, p: Vec3, sign: f32) {
         let (x, y, z) = self.cell_of(p);
+        let [nx, ny, nz] = self.n;
         let mut amount = self.amount * sign;
         for j in 0..DEPTH {
             // The shadow widens as it falls, and thins by as much.
             let each = amount / ((2 * j + 1) * (2 * j + 1)) as f32;
-            for dz in -j..=j {
-                for dx in -j..=j {
-                    if let Some(i) = self.index(x + dx, y - j, z + dz) {
-                        self.data[i] += each;
-                    }
+            amount *= 0.7;
+            // Clip the whole square once, keeping the same order of additions.
+            let (left, right) = ((x - j).max(0), (x + j + 1).min(nx));
+            if left >= right || !(0..ny).contains(&(y - j)) {
+                continue;
+            }
+            for row in (z - j).max(0)..(z + j + 1).min(nz) {
+                let start = ((y - j) * nz + row) * nx;
+                for shade in &mut self.data[(start + left) as usize..(start + right) as usize] {
+                    *shade += each;
                 }
             }
-            amount *= 0.7;
         }
     }
 
@@ -138,8 +143,17 @@ impl Shade {
         let (x, y, z) = (q.x.floor(), q.y.floor(), q.z.floor());
         let (fx, fy, fz) = (q.x - x, q.y - y, q.z - z);
         let (x, y, z) = (x as i32, y as i32, z as i32);
-        let get = |dx: i32, dy: i32, dz: i32| self.index(x + dx, y + dy, z + dz).map_or(0.0, |i| self.data[i]);
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let [nx, ny, nz] = self.n;
+        // Almost every probe lies wholly inside the grid. Check the cube
+        // once instead of clipping each of the eight corners separately.
+        if (0..nx - 1).contains(&x) && (0..ny - 1).contains(&y) && (0..nz - 1).contains(&z) {
+            let first = ((y * nz + z) * nx + x) as usize;
+            let row = |i: usize| lerp(self.data[i], self.data[i + 1], fx);
+            let plane = |i: usize| lerp(row(i), row(i + nx as usize), fz);
+            return lerp(plane(first), plane(first + (nx * nz) as usize), fy);
+        }
+        let get = |dx: i32, dy: i32, dz: i32| self.index(x + dx, y + dy, z + dz).map_or(0.0, |i| self.data[i]);
         lerp(
             lerp(
                 lerp(get(0, 0, 0), get(1, 0, 0), fx),
@@ -194,6 +208,21 @@ struct Sim<'a> {
 /// Height of the species at an age, in metres.
 pub fn height_at(sp: &Species, age: f32, vigor: f32) -> f32 {
     sp.max_height * vigor * pow(1.0 - exp(-sp.rate * age.max(0.0)), sp.shape)
+}
+
+/// Many neighbouring twigs have the same age and carry identical branches.
+/// Reuse the exact positive inputs to one power in the pipe model. A collision
+/// merely replaces a slot. No rounding or approximation of the cross-section.
+fn pipe_power(exponent: f32) -> impl FnMut(f32) -> f32 {
+    let mut slots = [(f32::NAN, 0.0); 256];
+    move |value| {
+        let index = value.to_bits().wrapping_mul(0x9e37_79b9) >> 24;
+        let slot = &mut slots[index as usize];
+        if slot.0 != value {
+            *slot = (value, pow(value, exponent));
+        }
+        slot.1
+    }
 }
 
 impl Sim<'_> {
@@ -293,7 +322,7 @@ impl Sim<'_> {
     }
 
     /// Sheds branches that earn too little light for the buds they carry.
-    fn shed(&mut self, year: u16) {
+    fn shed(&mut self, year: u16) -> bool {
         let mut any = false;
         let keep_years = self.sp.leaf.years.max(2);
         let mut first_of = vec![NONE; self.axes.len()];
@@ -351,7 +380,7 @@ impl Sim<'_> {
             }
         }
         if !any {
-            return;
+            return false;
         }
         let twig = self.sp.twig_radius;
         for i in 0..self.nodes.len() {
@@ -395,6 +424,7 @@ impl Sim<'_> {
                 bud.dead = true;
             }
         }
+        true
     }
 
     /// Hands vigour up the tree from the base, by the light each part gathered.
@@ -445,6 +475,8 @@ impl Sim<'_> {
     fn thicken(&mut self, year: u16) {
         let sp = self.sp;
         let unit = pow(sp.twig_radius, sp.pipe);
+        let mut to_radius = pipe_power(1.0 / sp.pipe);
+        let mut to_area = pipe_power(sp.pipe);
         for node in &mut self.nodes {
             node.q = 0.0;
         }
@@ -454,10 +486,10 @@ impl Sim<'_> {
             }
             let years = (year - self.nodes[i].year.min(year)) as f32;
             let area = (self.nodes[i].q + unit * 0.04).max(unit * (1.0 + 0.3 * years));
-            let radius = pow(area, 1.0 / sp.pipe);
+            let radius = to_radius(area);
             let node = &mut self.nodes[i];
             node.radius = node.radius.max(radius);
-            let carried = pow(node.radius, sp.pipe).min(area * 1.5);
+            let carried = to_area(node.radius).min(area * 1.5);
             let parent = node.parent;
             if parent != NONE {
                 self.nodes[parent as usize].q += carried;
@@ -524,7 +556,6 @@ impl Sim<'_> {
                 alive = false;
                 break;
             }
-            let light = self.light_at(pos);
             self.nodes.push(Node {
                 pos,
                 parent: prev,
@@ -533,7 +564,9 @@ impl Sim<'_> {
                 step,
                 state: ALIVE,
                 shading: false,
-                light,
+                // Buds sample their own light. The mesher needs only final
+                // canopy light, evaluated once in finish after shedding.
+                light: 0.0,
                 radius: 0.0,
                 q: 0.0,
                 q_main: 0.0,
@@ -732,6 +765,7 @@ pub fn grow(sp: &Species, p: &GrowParams) -> Skeleton {
         });
     }
     let mut year_start = vec![0usize; age as usize + 2];
+    let mut vigors = Vec::new();
     for year in 1..=age {
         year_start[year as usize] = sim.nodes.len();
         let (before, now) = (
@@ -753,8 +787,7 @@ pub fn grow(sp: &Species, p: &GrowParams) -> Skeleton {
             sim.buds[i].light = sim.light_at(at);
         }
         sim.gather();
-        if year > 2 {
-            sim.shed(year);
+        if year > 2 && sim.shed(year) {
             sim.buds.retain(|b| !b.dead);
             sim.gather();
         }
@@ -770,17 +803,22 @@ pub fn grow(sp: &Species, p: &GrowParams) -> Skeleton {
         }
 
         sim.distribute(year);
-        let vigors: Vec<f32> = sim.buds.iter().map(|b| sim.bud_vigor(b, year)).collect();
+        vigors.clear();
+        vigors.extend(sim.buds.iter().map(|b| sim.bud_vigor(b, year)));
         let strongest = vigors.iter().fold(0.0f32, |a, &b| a.max(b));
         if strongest <= 0.0 {
             continue;
         }
         // A year's growth is bounded, which bounds the time a tree takes.
-        let wanted: f32 = vigors.iter().map(|&v| pace * pow(v / strongest, sp.even)).sum();
+        // Reuse the power, leaving both products in their original order.
+        let mut wanted = 0.0f32;
+        for v in &mut vigors {
+            *v = pow(*v / strongest, sp.even);
+            wanted += pace * *v;
+        }
         let ration = (p.yearly as f32 / wanted.max(1.0)).min(1.0);
-        let existing = sim.buds.len();
-        for b in 0..existing {
-            let v = ration * pace * pow(vigors[b] / strongest, sp.even);
+        for (b, &power) in vigors.iter().enumerate() {
+            let v = ration * pace * power;
             let terminal = sim.buds[b].terminal;
             // Whole nodes only: the fraction is the chance of one more, so a
             // weak bud still extends now and then instead of never.
@@ -917,5 +955,65 @@ fn finish(sim: Sim, age: u16) -> Skeleton {
         axes,
         height,
         age,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wurld_core::math::lerp;
+
+    #[test]
+    fn repeated_pipe_powers_match_libm_even_after_slot_replacement() {
+        for exponent in [2.17, 1.0 / 2.17] {
+            let mut cached = pipe_power(exponent);
+            for i in (1..1024).chain((1..1024).rev()) {
+                let area = i as f32 * 0.000001;
+                let direct = pow(area, exponent);
+                assert_eq!(cached(area).to_bits(), direct.to_bits());
+                assert_eq!(cached(area).to_bits(), direct.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn shade_spans_and_probes_match_clipping_every_cell() {
+        let mut shade = Shade::new(1.45, 2.0, 0.29, 0.315);
+        let mut expected = vec![0.0f32; shade.data.len()];
+        for (p, sign) in [
+            (Vec3::new(-1.5, 0.25, -1.66), 1.0),
+            (Vec3::new(0.04, 1.2, -0.23), 1.0),
+            (Vec3::new(1.78, 2.45, 1.41), 1.0),
+            (Vec3::new(0.5, 1.57, -0.41), 1.0),
+            (Vec3::new(0.04, 1.2, -0.23), -1.0),
+        ] {
+            shade.add(p, sign);
+            let (x, y, z) = shade.cell_of(p);
+            let mut amount = shade.amount * sign;
+            for j in 0..DEPTH {
+                let each = amount / ((2 * j + 1) * (2 * j + 1)) as f32;
+                for dz in -j..=j {
+                    for dx in -j..=j {
+                        if let Some(i) = shade.index(x + dx, y - j, z + dz) {
+                            expected[i] += each;
+                        }
+                    }
+                }
+                amount *= 0.7;
+            }
+            assert_eq!(shade.data, expected);
+        }
+        let mut rng = Rng::new(37);
+        for _ in 0..1024 {
+            let p = Vec3::new(rng.range(-2.0, 2.0), rng.range(-0.6, 2.6), rng.range(-2.0, 2.0));
+            let q = (p - shade.origin) / shade.cell - 0.5;
+            let (x, y, z) = (q.x.floor() as i32, q.y.floor() as i32, q.z.floor() as i32);
+            let t = q - q.floor();
+            let corner = |x, y, z| shade.index(x, y, z).map_or(0.0, |i| expected[i]);
+            let row = |y, z| lerp(corner(x, y, z), corner(x + 1, y, z), t.x);
+            let plane = |y| lerp(row(y, z), row(y, z + 1), t.z);
+            let direct = lerp(plane(y), plane(y + 1), t.y);
+            assert_eq!(shade.at(p).to_bits(), direct.to_bits());
+        }
     }
 }

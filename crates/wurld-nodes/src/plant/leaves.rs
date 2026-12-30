@@ -212,40 +212,143 @@ fn palmate(out: &mut Soup, base: Vec3, along: Vec3, face: Vec3, b: &Blade, point
     }
 }
 
-/// A twice-feathered leaf: a spine with strips of tiny leaflets to each side.
-fn feather(out: &mut Soup, base: Vec3, along: Vec3, face: Vec3, b: &Blade, pairs: usize) {
-    let along = along.normalize_or(Vec3::Y);
+/// The spine carries opposite rows of pinnae. Each short, folded strip
+/// stands for a few adjacent pairs of pinnules, leaving gaps between groups.
+fn feather(out: &mut Soup, base: Vec3, along: Vec3, face: Vec3, b: &Blade, lod: usize) {
     let side = along.cross(face).normalize_or(along.any_orthonormal_vector());
     let face = side.cross(along);
-    let pairs = pairs.max(2);
-    let mut dir = along;
-    let mut at = base + along * (b.length * b.petiole);
+    let pairs = [8, 7, 5, 4][lod];
+    let ribs = [4, 3, 2, 1][lod];
+    let spine = |t: f32| base + (along * t + (side * b.sweep + face * (0.5 * b.curl)) * (t * t)) * b.length;
+    let rib = |i: usize| spine(i as f32 / ribs as f32);
+    for i in 0..ribs {
+        let a = rib(i);
+        let z = rib(i + 1);
+        stalk(out, a, z, side * (b.length * 0.0035), b.colour * 0.67);
+    }
     let step = b.length * (1.0 - b.petiole) / pairs as f32;
     for i in 0..pairs {
         let t = (i as f32 + 0.5) / pairs as f32;
-        dir = (Quat::from_axis_angle(side, b.curl / pairs as f32) * dir).normalize();
-        at += dir * step;
-        let reach = 0.5 * b.width * pow(sin(PI * pow(t, 0.7)), 0.6).max(0.25);
-        let half = step * 0.36;
+        let f = (b.petiole + (1.0 - b.petiole) * t) * ribs as f32;
+        let k = f as usize;
+        let dir = (rib(k + 1) - rib(k)).normalize_or(along);
+        let at = rib(k).lerp(rib(k + 1), f.fract());
+        let reach = 0.5 * b.width * pow(sin(PI * pow(t, 0.86)), 0.6).max(0.3);
+        // Keep a divided edge on the longer middle pinnae for the mid mesh.
+        let groups = match lod {
+            0 => 2,
+            1 if i == 2 || i == 4 => 2,
+            _ => 1,
+        };
         for sign in [-1.0f32, 1.0] {
-            let outwards = (side * sign + dir * 0.35 - face * 0.25).normalize();
-            let tip = at + outwards * reach - face * (reach * 0.25);
-            let mid = at + outwards * (reach * 0.5);
-            let (c0, c1) = (b.colour * (0.9 + 0.2 * t), b.colour * 1.08);
-            let a = out.point(at - dir * (half * 0.5), c0, 0.7);
-            let d = out.point(at + dir * (half * 0.5), c0, 0.7);
-            let e = out.point(mid - dir * half, c1, 0.85);
-            let f = out.point(mid + dir * half, c1, 0.85);
-            let g = out.point(tip, c1, 1.0);
-            if sign > 0.0 {
-                out.quad(a, e, f, d);
-                out.tri(e, g, f);
-            } else {
-                out.quad(a, d, f, e);
-                out.tri(e, f, g);
+            let wave = sin(b.phase + 3.6 * i as f32 + sign);
+            let across = side * sign + dir * (0.21 + 0.32 * t + 0.16 * wave) - face * (0.23 + 0.13 * wave);
+            let pinna = across.normalize() * (reach * (1.0 + 0.12 * wave));
+            let start = at + dir * (step * (0.08 * wave + 0.052 * sign));
+            let width = dir * (step * (0.32 + 0.046 * wave)) + face * (step * b.fold * 0.21);
+            let tone = b.colour * (0.85 + 0.16 * t + 0.12 * wave);
+            for j in 0..groups {
+                let u = j as f32 / groups as f32;
+                let end = (j + 1) as f32 / groups as f32;
+                let back = start + pinna * u;
+                let tip = start + pinna * end - face * (reach * end * 0.09);
+                let half = width * (1.0 - 0.26 * u);
+                let far = width * (1.04 - 0.38 * end);
+                let a = out.point(back - half, tone * 0.82, 0.68 + u * 0.28);
+                let b = out.point(back + half, tone, 0.68 + u * 0.28);
+                let c = out.point(tip + far, tone * 1.14, 0.68 + end * 0.28);
+                let d = out.point(tip - far, tone, 0.68 + end * 0.28);
+                if sign > 0.0 {
+                    out.quad(a, d, c, b);
+                } else {
+                    out.quad(a, b, c, d);
+                }
             }
         }
     }
+}
+
+/// A thin tapered ribbon. Both the leaf and petal materials are two-sided.
+fn stalk(out: &mut Soup, base: Vec3, tip: Vec3, half: Vec3, colour: Vec3) {
+    let a = out.point(base - half, colour, 0.46);
+    let b = out.point(base + half, colour, 0.46);
+    let c = out.point(tip + half * 0.78, colour * 1.16, 0.71);
+    let d = out.point(tip - half * 0.78, colour * 1.16, 0.71);
+    out.quad(a, b, c, d);
+}
+
+/// A royal poinciana raceme. Each bloom sits on a separate stalk and
+/// has four red petals and a longer, paler upper petal. One green leaf
+/// remains below it. Baking the colours together keeps one draw material.
+pub(super) fn poinciana_bloom(leaf: &LeafSpec, length: f32, lod: usize, seed: u64, colour: Vec3) -> Soup {
+    let under = LeafSpec {
+        per_node: 1,
+        sprigs: 0,
+        ..leaf.clone()
+    };
+    let mut out = spray(&under, length, lod, seed, None);
+    for cd in &mut out.cd {
+        *cd *= leaf.color * 1.8;
+    }
+    let mut rng = Rng::new(seed ^ 0xface_1eaf);
+    let count = [8, 6, 3, 2][lod];
+    let steps = [5, 3, 2, 1][lod];
+    let stem = Vec3::new(rng.range(-0.4, 0.4), 0.72, 0.78).normalize();
+    let across = stem.cross(Vec3::Z).normalize();
+    let base = Vec3::Y * (length * 0.74);
+    let axis = stem * rng.range(0.12, 0.155);
+    let green = Vec3::new(0.16, 0.23, 0.045);
+    stalk(&mut out, base, base + axis, across * 0.002, green);
+    let spin = rng.f32() * TAU;
+    for i in 0..count {
+        let turn = spin + i as f32 * 2.399_963 + rng.range(-0.25, 0.25);
+        let radial = across * cos(turn) + stem.cross(across) * sin(turn);
+        let face = (stem * rng.range(0.38, 1.25) + radial).normalize();
+        let from = base + axis * ((i + 1) as f32 / count as f32);
+        let at = from + face * rng.range(0.054, 0.085);
+        let up = Vec3::Z.reject_from_normalized(face).normalize_or(across);
+        let side = face.cross(up);
+        stalk(&mut out, from, at, side * 0.0014, green);
+        let radius = rng.range(0.046, 0.063);
+        let scarlet = colour * Vec3::new(rng.range(0.82, 1.08), rng.range(0.46, 1.08), 0.86);
+        let throat = out.point(at, scarlet.lerp(Vec3::new(1.0, 0.29, 0.025), 0.32), 0.71);
+        for k in 0..5 {
+            let a = k as f32 * (TAU / 5.0) + rng.range(-0.11, 0.11);
+            let dir = up * cos(a) + side * sin(a);
+            let tangent = face.cross(dir);
+            let r = radius * if k == 0 { 1.12 } else { rng.range(0.91, 1.03) };
+            let tint = if k == 0 {
+                scarlet.lerp(Vec3::new(1.0, 0.73, 0.31), rng.range(0.28, 0.66))
+            } else {
+                scarlet
+            };
+            let cup = rng.range(-0.06, 0.31);
+            let mut previous = 0;
+            for j in 0..=steps {
+                let arc = (2.0 * j as f32 / steps as f32 - 1.0) * if steps == 1 { 1.0 } else { 1.97 };
+                let edge = dir * (0.68 + 0.34 * cos(arc)) + tangent * (0.39 * sin(arc));
+                let lift = cup + 0.12 * sin(arc) - 0.1 * cos(arc);
+                let p = out.point(at + (edge + face * lift) * r, tint * (1.0 + 0.11 * sin(arc)), 0.96);
+                if j > 0 {
+                    out.tri(throat, previous, p);
+                }
+                previous = p;
+            }
+        }
+        // Raised golden centre, small enough to merge to a single face afar.
+        let centre = at + face * (radius * 0.14);
+        let gold = Vec3::new(1.0, 0.56, 0.045);
+        let rim = [up, side, -up, -side].map(|d| out.point(centre + d * (radius * 0.18), gold, 0.78));
+        if lod <= 1 {
+            let peak = out.point(centre + face * (radius * 0.16), Vec3::new(1.0, 0.82, 0.28), 0.8);
+            for j in 0..4 {
+                out.tri(peak, rim[j], rim[(j + 1) % 4]);
+            }
+        } else {
+            out.quad(rim[0], rim[1], rim[2], rim[3]);
+        }
+    }
+    out
 }
 
 /// A twiglet: a thin three-sided stem from `base` that lifts a little
@@ -393,7 +496,14 @@ pub fn spray(leaf: &LeafSpec, length: f32, lod: usize, seed: u64, mut sprig: Opt
         let hanging = out_dir.cross(dir).cross(dir).normalize_or(up);
         let twist = Quat::from_axis_angle(dir, rng.range(-0.5, 0.5) * (0.4 + leaf.curl));
         let face = twist * up.lerp(hanging, (leaf.droop - 0.35).clamp(0.0, 0.65)).normalize_or(up);
-        let size = grow * rng.range(0.72, 1.15);
+        // A compound leaf already covers a broad area. Its extra pairs keep
+        // the canopy full as the grower spaces out the distant shoots.
+        let scale = if leaf.kind == LeafKind::Feather {
+            [1.0, 1.0, 1.16, 1.47][lod.min(3)]
+        } else {
+            grow
+        };
+        let size = scale * rng.range(0.72, 1.15);
         let tone = rng.range(0.8, 1.2);
         // A few leaves yellow or brown a little.
         let warm = pow(rng.f32(), 6.0) * 0.6;
@@ -436,7 +546,7 @@ pub fn spray(leaf: &LeafSpec, length: f32, lod: usize, seed: u64, mut sprig: Opt
         let base = stem_base + stem * (stem_length * t);
         match leaf.kind {
             LeafKind::Palmate if lod < 3 => palmate(&mut out, base, dir, face, &b, [23, 13, 9][lod]),
-            LeafKind::Feather => feather(&mut out, base, dir, face, &b, [11, 7, 4, 3][lod.min(3)]),
+            LeafKind::Feather => feather(&mut out, base, dir, face, &b, lod.min(3)),
             _ => blade(&mut out, base, dir, face, &b),
         }
     }
@@ -447,6 +557,28 @@ pub fn spray(leaf: &LeafSpec, length: f32, lod: usize, seed: u64, mut sprig: Opt
 mod tests {
     use super::super::species::{NAMES, Species};
     use super::*;
+
+    #[test]
+    fn poinciana_racemes_keep_greenery_and_petals_at_every_detail() {
+        let tree = Species::named("poinciana");
+        let scarlet = Vec3::new(0.78, 0.11, 0.02);
+        for (lod, budget) in [360, 210, 72, 38].into_iter().enumerate() {
+            let bloom = poinciana_bloom(&tree.leaf, tree.internode, lod, 5, scarlet);
+            let leaves = cluster(&tree.leaf, tree.internode, lod, 5);
+            assert!(bloom.triangles() <= budget && leaves.triangles() <= budget);
+            assert!(bloom.cd.iter().any(|c| c.y > c.x * 1.6), "green leaf");
+            assert!(bloom.cd.iter().any(|c| c.x > 0.5 && c.y < 0.14), "scarlet petal");
+            assert!(bloom.cd.iter().any(|c| c.x > 0.9 && c.y > 0.5), "gold centre");
+            for soup in [bloom, leaves] {
+                assert!(soup.flex.iter().all(|w| (0.0..=1.0).contains(w)));
+                let geo = soup.into_geometry("foliage");
+                geo.validate().unwrap();
+                for i in 0..geo.num_prims() {
+                    assert!(geo.prim_area_normal(i).length_squared() > 0.0, "lod {lod}, face {i}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_species_has_leaves_at_every_detail() {

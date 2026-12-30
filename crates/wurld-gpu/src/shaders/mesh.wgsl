@@ -38,12 +38,18 @@ struct VertexOut {
     @location(6) rougher: f32,
     @location(7) @interpolate(flat) lod_fade: f32,
     @location(8) @interpolate(flat) plant_height: f32,
+    @location(9) sprig_uv: vec2<f32>,
 }
 
 struct Lit {
     @location(0) color: vec4<f32>,
     // How far the surface moved since the last frame, in screen widths and heights.
     @location(1) motion: vec4<f32>,
+}
+
+struct Shaded {
+    color: vec4<f32>,
+    sunlight: f32,
 }
 
 @vertex
@@ -86,12 +92,27 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     out.object = in.position;
     // The cofactor matrix keeps normals perpendicular even when distant blades
     // grow wider than they grow tall. The scale can be zero for a faded blade.
-    let normal = in.normal / max(scale, vec3<f32>(0.001));
+    let magnitude = length(in.normal);
+    let corner = round(magnitude);
+    let sprig = in.anchor.w != 0.0 && corner >= 2.0 && corner <= 5.0 && abs(corner - magnitude) < 0.001;
+    out.sprig_uv = vec2<f32>(-1.0);
+    if sprig {
+        // Root, right, tip and left of the diamond in lod::State::write.
+        let uv = array<vec2<f32>, 4>(vec2<f32>(0.5, 0.0), vec2<f32>(1.0, 0.5),
+            vec2<f32>(0.5, 1.0), vec2<f32>(0.0, 0.5));
+        out.sprig_uv = uv[u32(corner) - 2u];
+    }
+    let normal = in.normal / (max(scale, vec3<f32>(0.001)) * select(1.0, corner, sprig));
     out.normal = vec3<f32>(dot(cross(r1, r2), normal), dot(cross(r2, r0), normal), dot(cross(r0, r1), normal));
     out.color = in.color * in.tint.rgb;
-    out.rougher = clamp(1.0 - length(in.normal), 0.0, 1.0);
+    out.rougher = select(clamp(1.0 - magnitude, 0.0, 1.0), 0.55, sprig);
     out.lod_fade = tree_fade(in.tint.w, in.anchor, eye);
     out.plant_height = abs(in.anchor.w);
+    if out.plant_height > 2.0 {
+        // The bole and the lower skirts of the crown see less of the sky.
+        let rise = smoothstep(0.08, 0.95, (rest.y - in.anchor.y) / out.plant_height);
+        out.color *= mix(vec3<f32>(0.57, 0.61, 0.62), vec3<f32>(1.16, 1.04, 0.98), rise);
+    }
     // A tree far enough away is drawn as its impostor instead.
     if in.anchor.w < 0.0 && distance(eye, in.anchor.xyz) > -in.anchor.w * frame.wind_time.z {
         out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
@@ -291,17 +312,22 @@ fn shell(in: VertexOut, n: vec3<f32>, v: vec3<f32>, a2: f32) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
-    return Lit(shade(in, front), motion_of(in));
+    let result = shade(in, front);
+    var velocity = motion_of(in);
+    // Preserve the valid-motion flag (>= 0.5). The contact pass can then
+    // remove sunlight without putting the sky or a light bulb in shadow.
+    velocity.w = 1.0 + result.sunlight;
+    return Lit(result.color, velocity);
 }
 
 @fragment
 fn fs_glass(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
-    let color = shade(in, front);
+    let color = shade(in, front).color;
     if !front && material.subsurface_color.w < 0.5 { discard; }
     return Lit(color, vec4<f32>(0.0));
 }
 
-fn shade(in: VertexOut, front: bool) -> vec4<f32> {
+fn shade(in: VertexOut, front: bool) -> Shaded {
     let surface = normalize(select(-in.normal, in.normal, front));
     // Tokuyoshi & Kaplanyan (2021), isotropic projected NDF filtering. Use
     // the interpolated normal here, before any derivatives used for bump.
@@ -341,6 +367,24 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
             n = normalize(scale * n - grad);
         }
     }
+    // Resolve individual blades within a spray where the footprint permits.
+    // A subpixel cluster retains the projected area of the whole card.
+    let ux = dpdx(in.sprig_uv);
+    let uy = dpdy(in.sprig_uv);
+    if in.sprig_uv.x >= 0.0 && material.emission.w > 0.0 {
+        let span = max(dot(ux, ux), dot(uy, uy));
+        let resolved = 1.0 - smooth01(0.009, 0.145, span);
+        if resolved > 0.0 {
+            let texel = textureSampleGrad(sprig_map, grain_sampler, in.sprig_uv, ux, uy);
+            let cover = smooth01(0.27, 0.75, texel.r);
+            if dither(in.clip.yx + 8.1) < (1.0 - cover) * resolved { discard; }
+            let detail = texel.gba / max(texel.r, 0.08) - 0.5;
+            let weight = resolved * cover;
+            base *= max(vec3<f32>(0.15), 1.0 + weight * (1.02 * detail.x + 0.26 * detail.y
+                + vec3<f32>(0.48, 0.08, -0.24) * detail.z));
+            roughness -= weight * (0.08 + 0.12 * detail.x);
+        }
+    }
     // Complementary samples for two copies of a tree crossing over in screen size.
     // Do this after the last derivative so all four fragments of a quad take part.
     if in.lod_fade != 0.0 {
@@ -377,7 +421,7 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     let transmission = material.params.z;
     let v = normalize(frame.camera.xyz - in.world);
     if material.scatter.w > 0.5 {
-        return shell(in, n, v, a2);
+        return Shaded(shell(in, n, v, a2), 0.0);
     }
     let nv = clamp(dot(n, v), 0.0, 1.0);
     let eta = (material.params.w - 1.0) / (material.params.w + 1.0);
@@ -428,6 +472,8 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
             color += sun * lit * direct_light(s, n, v, l, sun_width2());
         }
     }
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let sunlight = dot(color, luma);
     for (var i = 0u; i < light_total(); i++) {
         let beam = light_beam(i, in.world);
         if dot(beam.power, beam.power) > 0.0 {
@@ -454,7 +500,8 @@ fn shade(in: VertexOut, front: bool) -> vec4<f32> {
     // accepts one attenuation, so use luminous transmittance for tinted glass.
     let transmitted = under * (1.0 - metallic) * transmission * base * (1.0 - reflected);
     let opacity = 1.0 - clamp(dot(transmitted, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    return vec4<f32>(apply_fog_layer(color, in.world, opacity), opacity);
+    let share = clamp(sunlight / max(dot(color, luma), 1e-5), 0.0, 1.0);
+    return Shaded(vec4<f32>(apply_fog_layer(color, in.world, opacity), opacity), share);
 }
 
 // Single-bounce, low-frequency radiance for the water. Reflecting reverses winding.

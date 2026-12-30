@@ -69,6 +69,7 @@ const PI: f32 = 3.14159265;
 @group(0) @binding(9) var canopy_map: texture_2d<f32>;
 @group(0) @binding(10) var grain_map: texture_2d<f32>;
 @group(0) @binding(11) var grain_sampler: sampler;
+@group(0) @binding(12) var sprig_map: texture_2d<f32>;
 
 // ---- depth -----------------------------------------------------------
 

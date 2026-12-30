@@ -502,11 +502,15 @@ impl State {
                 let curl = if spray { card.along * 0.32 } else { Vec3::ZERO };
                 // Leave room for the original tip gradient on dark leaves.
                 let tint = (card.color - card.gradient.abs()) * Vec3::new(0.18, 0.14, 0.08);
-                for (at, normal, color) in [
-                    (-half, card.normal - curl, card.color - card.gradient),
-                    (waist + side, card.normal + roll, card.color),
-                    (half, card.normal + curl, card.color + card.gradient),
-                    (waist - side, card.normal - roll, card.color),
+                // The normal's length is spare on a spray. Encode its corner
+                // as 2..5 instead of enlarging every vertex in the world for
+                // two texture coordinates. Alternate handedness across sprays.
+                let right = if card.along.x >= 0.0 { 3.0 } else { 5.0 };
+                for (at, normal, color, corner) in [
+                    (-half, card.normal - curl, card.color - card.gradient, 2.0),
+                    (waist + side, card.normal + roll, card.color, right),
+                    (half, card.normal + curl, card.color + card.gradient, 4.0),
+                    (waist - side, card.normal - roll, card.color, 8.0 - right),
                 ] {
                     let (normal, color) = if spray {
                         // Lower leaves receive less warm light. Centre the tint
@@ -518,8 +522,8 @@ impl State {
                     };
                     vertices.push(Vertex {
                         position: (card.centre + at).to_array(),
-                        // Short normals are rough: see `rougher` in `shaders/mesh.wgsl`.
-                        normal: (normal * 0.45).to_array(),
+                        // Both kinds retain the same roughness in mesh.wgsl.
+                        normal: (normal * if spray { corner } else { 0.45 }).to_array(),
                         color: color.to_array(),
                     });
                 }
@@ -790,11 +794,12 @@ mod tests {
         let level = state.write(&mut vertices, &mut indices, 1, 32.0, 1.0);
         assert_eq!(level.triangles(), 2);
         assert_eq!(vertices.len(), 4);
-        let normal = |i: usize| v(vertices[i].normal);
+        let normal = |i: usize| v(vertices[i].normal).normalize();
         assert!(normal(0).y < -0.1 && normal(2).y > 0.1);
         assert!(normal(1).x < -0.1 && normal(3).x > 0.1);
-        for i in 0..4 {
-            assert!((normal(i).length() - 0.45).abs() < 1e-6 && normal(i).z > 0.4);
+        for (i, vertex) in vertices.iter().enumerate() {
+            let marker = v(vertex.normal).length();
+            assert!((marker - (2 + i) as f32).abs() < 1e-5 && normal(i).z > 0.8);
         }
         assert!(vertices[0].color[1] < vertices[2].color[1]);
         assert_eq!(vertices[0].color[0], 0.0);

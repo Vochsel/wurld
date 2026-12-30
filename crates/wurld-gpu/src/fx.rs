@@ -224,7 +224,7 @@ impl Targets {
                 reads_group(device, &layouts.three, &[source, &glow[0].0, &meter[to]])
             };
             Fine {
-                ao_group: reads_group(device, &layouts.depth, &[depth_read]),
+                ao_group: reads_group(device, &layouts.colour_depth, &[&motion, depth_read]),
                 air_group: reads_group(device, &layouts.depth, &[depth_read]),
                 composite_group: reads_group(device, &layouts.three_depth, &[&ao, &cloud, &shaft, depth_read]),
                 water_group: reads_group(device, &layouts.water, &[&copy_view, depth_read, reflected]),

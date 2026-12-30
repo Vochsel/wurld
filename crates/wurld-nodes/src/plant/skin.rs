@@ -6,7 +6,7 @@
 use super::bark::bark;
 use super::foliage::leaf_material;
 use super::grow::{NONE, STUB, Skeleton};
-use super::leaves::{Soup, Sprig, spray};
+use super::leaves::{Soup, Sprig, poinciana_bloom, spray};
 use super::par_map;
 use super::species::{LeafKind, Species};
 use crate::util::kit::{named_by_content, transport_frames};
@@ -639,15 +639,16 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
             geo.instances.add_prototype(Arc::new(proto))
         })
         .collect();
-    // A tree in flower: the same sprays in the flower's colour, on the
-    // sunlit outside of the crown.
+    // Flowering shoots live on the sunlit outside of the crown. Poinciana
+    // petals, centres and stalks carry their own colours on the points.
     let bloom = p.bloom.clamp(0.0, 1.0);
-    let flowers: Vec<u32> = if bloom > 0.0 && !needle {
+    let feather = sp.leaf.kind == LeafKind::Feather;
+    let flowers: Vec<(u32, usize)> = if bloom > 0.0 && !needle {
         let petal = named_by_content(
             &p.prefix,
             "flower",
             Material {
-                base_color: p.bloom_color,
+                base_color: if feather { Vec3::ONE } else { p.bloom_color },
                 roughness: 0.6,
                 subsurface: 0.4,
                 subsurface_color: Vec3::new(1.0, 0.7, 0.45),
@@ -657,16 +658,16 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
         );
         (0..variants)
             .map(|v| {
-                let soup = spray(
-                    &sp.leaf,
-                    cluster_length,
-                    lod.max(1),
-                    p.seed as u64 * 31 + v as u64,
-                    None,
-                );
+                let seed = p.seed as u64 * 31 + v as u64;
+                let soup = if feather {
+                    poinciana_bloom(&sp.leaf, cluster_length, lod, seed, p.bloom_color)
+                } else {
+                    spray(&sp.leaf, cluster_length, lod.max(1), seed, None)
+                };
+                let triangles = soup.triangles();
                 let mut proto = soup.into_geometry(&petal.name);
                 proto.materials.insert(petal.name.clone(), Arc::new(petal.clone()));
-                geo.instances.add_prototype(Arc::new(proto))
+                (geo.instances.add_prototype(Arc::new(proto)), triangles)
             })
             .collect()
     } else {
@@ -759,13 +760,14 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
         ids.push(i as i32);
         owners.push(joint);
         weights.push(fixed.unwrap_or(along[i] / axis_length[node.axis as usize].max(1e-4)));
-        leaf_triangles += cluster_triangles[variant];
+        let (prototype, triangles) = if flowering {
+            flowers[variant]
+        } else {
+            (prototypes[variant], cluster_triangles[variant])
+        };
+        leaf_triangles += triangles;
         placed.push((
-            if flowering {
-                flowers[variant]
-            } else {
-                prototypes[variant]
-            },
+            prototype,
             Mat4::from_cols(
                 (x * size).extend(0.0),
                 (dir * size).extend(0.0),
@@ -818,4 +820,31 @@ pub fn skin(sk: &Skeleton, sp: &Species, p: &SkinParams) -> (Geometry, TreeStats
         trunk_radius,
     };
     (geo, stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::cook_geometry;
+    use wurld_core::AttribClass;
+
+    #[test]
+    fn poinciana_counts_the_instanced_flowers_in_the_crown() {
+        let tree = cook_geometry(
+            r#"{ "out": { "type": "tree_grow", "params": {
+                "species": "poinciana", "age": 12, "lod": 2, "bloom": 1, "seed": 5
+            } } }"#,
+        );
+        let sprays = tree.instances.prototypes();
+        let ids = tree.instances.prototype_ids();
+        let triangles: Vec<_> = sprays.iter().map(|p| p.tri_mesh().indices.len()).collect();
+        let actual: usize = ids.iter().map(|&i| triangles[i as usize]).sum();
+        let detail = tree.attribs(AttribClass::Detail);
+        assert_eq!(detail.get::<i32>("tree_leaf_triangles").unwrap()[0] as usize, actual);
+        assert!(ids.iter().any(|&i| {
+            sprays[i as usize]
+                .materials
+                .keys()
+                .any(|name| name.contains("/flower-"))
+        }));
+    }
 }

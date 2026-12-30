@@ -1,5 +1,5 @@
-//! A small periodic field of cut blades and mineral grit. The two materials
-//! share one fetch and an area-filtered mip chain, generated once per device.
+//! Procedural, area-filtered detail for surfaces and middle-distance foliage.
+//! A tile of turf and mineral grit shares one fetch. Leaflets use a smaller map.
 //! No random choice depends on the eye, frame clock or an instance's LOD.
 
 use wgpu::util::{DeviceExt, TextureDataOrder};
@@ -41,9 +41,71 @@ fn pattern() -> Vec<[u8; 4]> {
             p[1] = straw;
         }
     }
+    mips(field, SIDE)
+}
+
+const SPRIG: usize = 128;
+
+/// A spray viewed face on. R is fractional coverage, G the change of
+/// brightness from the midrib to the edge, B the curl of each leaflet
+/// and A its warm or cool tint. All three signals are premultiplied by
+/// coverage so distant samples never average black into the edges.
+fn leaflets() -> Vec<[u8; 4]> {
+    use wurld_core::Vec2;
+    // (attachment height, tip x, tip y, half width). The two rows overlap
+    // along a bent stem. Their tips break the outline on both sides.
+    let leaves = [
+        (0.05, 0.23, 0.29, 0.052),
+        (0.10, 0.78, 0.32, 0.058),
+        (0.15, 0.10, 0.415, 0.063),
+        (0.22, 0.932, 0.455, 0.066),
+        (0.303, 0.018, 0.524, 0.067),
+        (0.352, 0.952, 0.562, 0.069),
+        (0.437, 0.144, 0.664, 0.065),
+        (0.492, 0.785, 0.705, 0.061),
+        (0.56, 0.252, 0.761, 0.057),
+        (0.621, 0.666, 0.831, 0.054),
+        (0.69, 0.375, 0.878, 0.046),
+        (0.744, 0.519, 0.98, 0.052),
+    ];
+    let bend = |y: f32| 0.5 + 0.33 * y * (1.0 - y) * (0.47 - y);
+    let mut field = vec![[0_u8; 4]; SPRIG * SPRIG];
+    for (i, pixel) in field.iter_mut().enumerate() {
+        let p = (Vec2::new((i % SPRIG) as f32, (i / SPRIG) as f32) + 0.5) / SPRIG as f32;
+        if p.y < 0.8 && (p.x - bend(p.y)).abs() < 0.013 * (1.0 - p.y) {
+            *pixel = [255, 61, 128, 230];
+        }
+        for (j, &(base, x, y, width)) in leaves.iter().enumerate() {
+            let origin = Vec2::new(bend(base), base);
+            let d = Vec2::new(x, y) - origin;
+            let t = d.dot(p - origin) / d.length_squared();
+            if !(0.0..1.0).contains(&t) {
+                continue;
+            }
+            let across = d.perp_dot(p - origin) / d.length();
+            let bow = t * (1.0 - t);
+            let curl = if j % 3 == 0 { -0.074 } else { 0.042 };
+            let f = (across + curl * bow) / (width * 4.0 * bow + 1e-5);
+            if f.abs() > 1.0 {
+                continue;
+            }
+            let vein = (1.0 - (across + curl * bow).abs() * 240.0).max(0.0);
+            let shade = 18.0 + 107.0 * t + 66.0 * unit_f32(mix32(j as u32 + 882)) + 39.0 * f.abs() + 45.0 * vein;
+            *pixel = [
+                255,
+                shade as u8,
+                (128.0 + 122.0 * f) as u8,
+                (mix32(j as u32 + 951) >> 24) as u8,
+            ];
+        }
+    }
+    mips(field, SPRIG)
+}
+
+fn mips(mut field: Vec<[u8; 4]>, size: usize) -> Vec<[u8; 4]> {
     // Average the four children in linear space. A far-away footprint then
     // converges to neutral without adding a new threshold at every distance.
-    let (mut side, mut start) = (SIDE, 0);
+    let (mut side, mut start) = (size, 0);
     while side > 1 {
         for y in (0..side).step_by(2) {
             for x in (0..side).step_by(2) {
@@ -65,18 +127,25 @@ fn pattern() -> Vec<[u8; 4]> {
 }
 
 pub(crate) fn bake(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
-    let data = pattern();
+    upload(device, queue, "cut turf and surface grit", SIDE, &pattern())
+}
+
+pub(crate) fn sprig(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    upload(device, queue, "leaflets", SPRIG, &leaflets())
+}
+
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, name: &str, size: usize, data: &[[u8; 4]]) -> wgpu::TextureView {
     device
         .create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
-                label: Some("cut turf and surface grit"),
+                label: Some(name),
                 size: wgpu::Extent3d {
-                    width: SIDE as u32,
-                    height: SIDE as u32,
+                    width: size as u32,
+                    height: size as u32,
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: SIDE.ilog2() + 1,
+                mip_level_count: size.ilog2() + 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
@@ -85,7 +154,7 @@ pub(crate) fn bake(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureV
                 texture_binding_view_dimension: None,
             },
             TextureDataOrder::LayerMajor,
-            bytemuck::cast_slice(&data),
+            bytemuck::cast_slice(data),
         )
         .create_view(&Default::default())
 }
@@ -93,6 +162,23 @@ pub(crate) fn bake(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureV
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sprig_breaks_up_the_edges_and_filters_premultiplied_colour() {
+        let data = leaflets();
+        assert_eq!(data.len(), (4 * SPRIG * SPRIG - 1) / 3);
+        assert!(data.iter().all(|t| t[1..].iter().all(|&c| c <= t[0])));
+        let mut seen = 0;
+        let mut inside = 0;
+        for (i, pixel) in data[..SPRIG * SPRIG].iter().enumerate() {
+            if (i % SPRIG).abs_diff(SPRIG / 2) + (i / SPRIG).abs_diff(SPRIG / 2) < SPRIG / 2 {
+                inside += 1;
+                seen += usize::from(pixel[0] > 0);
+            }
+        }
+        let fill = seen as f32 / inside as f32;
+        assert!((0.62..0.95).contains(&fill), "spray fills {fill} of the card");
+    }
 
     #[test]
     fn mip_chain_preserves_the_mean() {

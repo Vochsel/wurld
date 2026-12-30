@@ -252,6 +252,7 @@ struct FrameParts {
     water_level: wgpu::TextureView,
     canopy: wgpu::TextureView,
     grain: wgpu::TextureView,
+    sprig: wgpu::TextureView,
     grain_sampler: wgpu::Sampler,
 }
 
@@ -681,6 +682,7 @@ impl Inner {
                     texture_entry(9, float, false),
                     texture_entry(10, float, false),
                     sampler_entry(11, wgpu::SamplerBindingType::Filtering),
+                    texture_entry(12, float, false),
                 ],
             }),
             material: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -771,6 +773,7 @@ impl Inner {
             water_level: Self::plain_texture(&device, &queue, "no water", [-1e4, 0.0, 0.0, 0.0]),
             canopy: Self::plain_texture(&device, &queue, "no canopy", [0.0; 4]),
             grain: crate::grain::bake(&device, &queue),
+            sprig: crate::grain::sprig(&device, &queue),
             grain_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("surface detail"),
                 address_mode_u: repeat,
@@ -1081,6 +1084,7 @@ impl Inner {
             view(&parts.canopy),
             view(&parts.grain),
             sampler(&parts.grain_sampler),
+            view(&parts.sprig),
         ];
         let entries: Vec<_> = resources
             .into_iter()
@@ -1475,7 +1479,7 @@ impl Inner {
             "occlusion",
             include_str!("shaders/ao.wgsl"),
             "fs_ao",
-            &fx.depth,
+            &fx.colour_depth,
             wgpu::TextureFormat::R8Unorm,
             None,
         );

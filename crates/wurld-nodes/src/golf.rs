@@ -6,8 +6,8 @@ use wurld_anim::clip::map_poses;
 use wurld_anim::pose::{nlerp, rest_pose, sample_track, set_world_rotation, world_transforms};
 use wurld_anim::retarget::require_joint;
 use wurld_anim::skin::{BONE_INDEX, BONE_WEIGHT};
-use wurld_core::math::{cos, sin};
-use wurld_core::{Clip, Geometry, Material, Quat, Skeleton, Vec3, Vec4, names};
+use wurld_core::math::{cos, sin, smoothstep};
+use wurld_core::{Clip, Geometry, Material, Quat, Skeleton, Vec2, Vec3, Vec4, names};
 use wurld_graph::{Cook, CookResult, NodeDef, ParamDef, Registry, ValueType};
 
 pub(super) fn register(registry: &mut Registry) {
@@ -158,6 +158,76 @@ impl Kit {
         }
         self.shirt * shade
     }
+
+    // The short-sleeved Rocketbox golfer has separate panels in his UV atlas.
+    // Follow the cut of the fabric, including the overlapping shirt tails and
+    // shorts. At the cuffs the original brown ribbing is close to skin colour.
+    fn polo(&self, body: &Geometry, original: &[Vec3], colors: &mut [Vec3], out: &mut Geometry) {
+        let Some(uv) = body.points().get::<Vec2>(names::UV) else {
+            return;
+        };
+        let Some(normals) = out.points_mut().get_mut::<Vec3>(names::N) else {
+            return;
+        };
+        let mut fitted = Vec::new();
+        for (i, &p) in body.positions().iter().enumerate() {
+            let Vec2 { x: u, y: v } = uv[i];
+            let side = p.x.signum();
+            let leg_or_arm = u < 0.20 || (0.47..0.67).contains(&u);
+            let light = original[i].y.max(0.0).sqrt();
+            let n = &mut normals[i];
+            if leg_or_arm && (0.44..0.61).contains(&v) && p.y > 1.2 {
+                // Round the sleeve about the raised upper arm. Keep the
+                // shoulder seam and the inside of the turned cuff intact.
+                let r = (p.x.abs() + p.y - 1.638) * 0.5;
+                let radial = Vec3::new(side * r, r, p.z + 0.022).normalize_or(*n);
+                let blend = smoothstep(0.48, 0.55, v) * smoothstep(0.607, 0.591, v);
+                *n = n.lerp(radial, 0.45 * blend).normalize_or(*n);
+                let cap = smoothstep(0.195, 0.239, p.x.abs()) * smoothstep(1.315, 1.445, p.y);
+                if cap > 0.0 {
+                    fitted.push((i, p - Vec3::new(side * 0.008, 0.003, 0.0) * cap));
+                }
+                colors[i] = self.shirt * if v > 0.584 { 0.52 + 0.65 * light } else { 0.25 + light };
+            } else if leg_or_arm && v < 0.25 && (0.44..0.99).contains(&p.y) {
+                // The hem folds back inside the shorts. A shallow diagonal
+                // crease runs up from the inside of the knee to the pocket.
+                let hem = if v > 0.233 {
+                    0.44
+                } else if v > 0.226 {
+                    0.80
+                } else {
+                    1.0
+                };
+                let crease = sin(38.0 * p.y - 19.0 * p.x.abs() + 5.0 * p.z);
+                let pull = smoothstep(0.47, 0.54, p.y) * smoothstep(0.94, 0.82, p.y);
+                let round = Vec3::new(p.x - side * 0.107, 0.0, p.z - 0.012).normalize_or(*n);
+                let knee = smoothstep(0.65, 0.50, p.y) * smoothstep(0.233, 0.228, v);
+                *n = (n.lerp(round, 0.35 * knee) + Vec3::Y * (0.18 * pull * crease)).normalize_or(*n);
+                // Lift the hanging fabric a centimetre clear of the knee.
+                // Keep the edge sewn to the leg at the back of the fold.
+                let lift = smoothstep(0.58, 0.471, p.y) * smoothstep(0.247, 0.236, v);
+                if lift > 0.0 {
+                    let tuck = Vec3::new((side * 0.107 - p.x) * 0.085, 0.011, (0.012 - p.z) * 0.053);
+                    fitted.push((i, p + tuck * lift));
+                }
+                colors[i] = self.bottom * ((0.31 + 1.15 * light) * hem * (1.0 + 0.09 * pull * crease));
+            } else if (0.22..0.44).contains(&u) && (0.88..1.58).contains(&p.y) {
+                // Small folds collect at the waist. They live in the rest
+                // mesh so the skinning moves them with the fabric.
+                let fold = sin(53.0 * p.y + 11.0 * p.x - 9.0 * p.z) * smoothstep(1.28, 1.02, p.y);
+                *n = (*n + Vec3::Y * (0.22 * fold)).normalize_or(*n);
+                colors[i] = self.shirt * ((0.24 + light) * (1.0 + 0.085 * fold));
+            } else if (0.04..0.103).contains(&p.y) && (0.026..0.115).contains(&p.z) {
+                // Shadow on the tongue between the raised eyelets.
+                let tongue = if side > 0.0 { 0.467 } else { 0.20 };
+                colors[i] *= 1.0 - 0.62 * smoothstep(0.018, 0.006, (u - tongue).abs());
+            }
+        }
+        let points = out.positions_mut();
+        for (i, p) in fitted {
+            points[i] = p;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -261,6 +331,27 @@ impl Trim {
         }
         self.stitch(self.geo.num_points() as u32 - 38, 19, false);
     }
+
+    // Four bars across the shoe tongue, fitted in the figure's rest space.
+    // The ends tuck into the eyelets, leaving the middle slightly raised.
+    fn laces(&mut self, foot: usize, side: f32) {
+        for row in 0..4 {
+            let slope = if row % 2 == 0 { 0.002 } else { -0.002 };
+            for edge in [-0.0028, 0.0028] {
+                for u in [side, 0.0, -side] {
+                    let t = row as f32 / 3.0 + (edge + slope * u) / 0.046;
+                    let dip = 0.0085 * (u * u + (1.0 - t) * u.max(0.0)) + 0.002 * u;
+                    let p = Vec3::new(
+                        side * (0.142 + 0.011 * t + 0.022 * u),
+                        0.096 - 0.0335 * t - dip,
+                        0.044 + 0.046 * t - 0.005 * u,
+                    );
+                    self.point(p, foot, Vec3::new(0.79, 0.78, 0.72) * (1.0 - 0.52 * u.abs()));
+                }
+            }
+            self.stitch(self.geo.num_points() as u32 - 6, 3, false);
+        }
+    }
 }
 
 fn dress(c: &mut Cook) -> CookResult {
@@ -286,6 +377,10 @@ fn dress(c: &mut Cook) -> CookResult {
         colors.push(kit.dye(&bone.name, p, original[i], waist, rest[neck]));
     }
     let mut out = (*body).clone();
+    let short_sleeves = body.materials.contains_key("character/rocketbox/male-adult-01");
+    if short_sleeves {
+        kit.polo(&body, original, &mut colors, &mut out);
+    }
     out.points_mut().set(names::CD, colors)?;
     let mut trim = Trim::default();
     let style = c.str("headwear");
@@ -294,6 +389,10 @@ fn dress(c: &mut Cook) -> CookResult {
         trim.headwear(head, rest[head], height, c.vec3("hat"), style == "visor");
     }
     trim.collar(neck, rest[neck], kit.shirt);
+    if short_sleeves && body.num_points() > 4000 {
+        trim.laces(require_joint(&skeleton, "L Foot")?, 1.0);
+        trim.laces(require_joint(&skeleton, "R Foot")?, -1.0);
+    }
     let mut parts = trim.geo;
     parts.compute_normals();
     let n = parts.num_points();
@@ -397,8 +496,15 @@ mod tests {
                 }}"#
             ));
             let n = body.num_points();
-            assert_eq!(&dressed.positions()[..n], body.positions());
-            assert!((n + 1..n + 250).contains(&dressed.num_points()));
+            for (i, &p) in body.positions().iter().enumerate() {
+                let delta = p.distance(dressed.positions()[i]);
+                if delta != 0.0 {
+                    assert_eq!(model, "male-adult-01");
+                    assert!(delta < 0.014);
+                    assert!((0.44..0.58).contains(&p.y) || (1.315..1.49).contains(&p.y));
+                }
+            }
+            assert!((n + 1..n + 300).contains(&dressed.num_points()));
             let face = original.skeleton.joint_index("Head").unwrap() as f32;
             let indices = dressed.points().get::<Vec4>(BONE_INDEX).unwrap();
             let weights = dressed.points().get::<Vec4>(BONE_WEIGHT).unwrap();
@@ -425,6 +531,60 @@ mod tests {
             assert!((posed.positions()[n].distance(dressed.positions()[n]) - 0.1).abs() < 1e-4);
             assert!(posed.positions().iter().all(|p| p.is_finite()));
         }
+    }
+
+    #[test]
+    fn overlapping_hems_keep_their_colours_and_laces_follow_their_own_foot() {
+        let model = wurld_anim::library::character("rocketbox/male-adult-01").unwrap();
+        let body = model.geometry(0);
+        let dressed = cook_geometry(
+            r#"{
+                "body": {"type":"character_load","params":{"id":"rocketbox/male-adult-01"}},
+                "rig": {"type":"skeleton_load","params":{"id":"rocketbox/male-adult-01"}},
+                "out": {"type":"golf_apparel","inputs":{"geometry":"body","skeleton":"rig"},
+                        "params":{"shirt":[1,0,0],"bottom":[0,0,1],"headwear":"none"}}
+            }"#,
+        );
+        let colors = dressed.points().get::<Vec3>(names::CD).unwrap();
+        let probe = |at: Vec3| {
+            let index = body.positions().iter().position(|p| p.distance(at) < 0.001).unwrap();
+            colors[index].normalize()
+        };
+        // The shirt front hangs lower than the waistband of the shorts.
+        assert!(probe(Vec3::new(0.0, 0.890, 0.167)).distance(Vec3::X) < 1e-5);
+        assert!(probe(Vec3::new(0.147, 0.961, 0.103)).distance(Vec3::Z) < 1e-5);
+        // UV seams have two copies of the same point. Fitting either panel
+        // must leave them together, including where cloth meets skin.
+        let mut seams = std::collections::BTreeMap::new();
+        for (&p, &q) in body.positions().iter().zip(dressed.positions()) {
+            let key = p.to_array().map(f32::to_bits);
+            if let Some(other) = seams.insert(key, q) {
+                assert_eq!(other, q);
+            }
+        }
+        let mut pose = rest_pose(&model.skeleton);
+        let left = model.skeleton.joint_index("L Foot").unwrap();
+        pose.local[left].translation.y += 0.05;
+        let posed = skin_with(
+            &dressed,
+            &model.skeleton,
+            &pose,
+            SkinMethod::DualQuaternion,
+            &Mat4::IDENTITY,
+        )
+        .unwrap();
+        let mut laces = [0; 2];
+        for i in body.num_points()..dressed.num_points() {
+            let p = dressed.positions()[i];
+            if p.y > 0.15 {
+                continue;
+            }
+            let is_left = p.x > 0.0;
+            laces[usize::from(is_left)] += 1;
+            let expected = if is_left { 0.05 } else { 0.0 };
+            assert!((posed.positions()[i].distance(p) - expected).abs() < 1e-4);
+        }
+        assert_eq!(laces, [24, 24]);
     }
 
     #[test]
