@@ -8,9 +8,51 @@ import { build } from 'vite'
 const web = fileURLToPath(new URL('../', import.meta.url))
 const source = resolve(web, '../legacy')
 const outDir = join(web, 'public/explore')
+
+// The archived renderers have separate final passes. Install the shared
+// transform in those passes only. Refuse to build if a hook moves, since
+// applying two contrast curves would alter every material on the site.
+function displayPass() {
+  const settings = join(source, 'src/engine/world.js')
+  const landscape = join(source, 'src/engine/post.js')
+  const venue = join(source, 'src/kit/look.js')
+  return {
+    name: 'wurld-display',
+    transform(code, id) {
+      if (id !== landscape && id !== venue && id !== settings) return
+      const replace = (match, next) => {
+        if (code.split(match).length !== 2) this.error('Expected exactly one ' + match + ' in ' + id)
+        code = code.replace(match, next)
+      }
+      if (id === settings) {
+        // Retain the pinhole in smooth mode, and all explicit aperture settings.
+        replace('settings.fstop ?? (smooth ? 0 : 2.1)', 'settings.fstop ?? (smooth ? 0 : 4)')
+        return code
+      }
+      const useDisplay = "import { display, displayUniforms } from '/display.js'"
+      if (id === landscape) {
+        replace("import { display } from '../kit/world/display.js'", useDisplay)
+        replace('uExposure: { value: 1 }', '...displayUniforms, uExposure: { value: 1 }')
+        // Keep sharpening, bloom, vignetting and grain. Drop the S-curve
+        // and saturation pass the landscape applied to encoded sRGB.
+        const start = 'c=displayColour(c,vec3(0.),0.,uExposure);'
+        const end = 'float n=h12(gl_FragCoord'
+        const first = code.indexOf(start)
+        const last = code.indexOf(end, first)
+        if (first < 0 || last < 0) this.error('Missing landscape display pass')
+        return "import '/stone.js'\n" + code.slice(0, first + start.length) + '\n      ' + code.slice(last)
+      }
+      replace("import { display } from './world/display.js'", useDisplay)
+      replace('const U = { exposure:', 'const U = { ...displayUniforms, exposure:')
+      return code
+    },
+  }
+}
+
 await build({
   root: join(web, 'src/explore'),
   configFile: false,
+  plugins: [displayPass()],
   base: './',
   publicDir: join(source, 'public'),
   // Imports from outside web/ must resolve to the packages in web/package-lock.json.
@@ -33,5 +75,5 @@ await build({
 const stills = join(outDir, 'stills')
 mkdirSync(stills)
 for (const name of ['teven', 'fernwater', 'warrenview', 'canopy', 'terrace']) {
-  copyFileSync(join(source, 'docs', name + '.jpg'), join(stills, name + '.jpg'))
+  copyFileSync(join(web, 'src/explore/stills', name + '.jpg'), join(stills, name + '.jpg'))
 }

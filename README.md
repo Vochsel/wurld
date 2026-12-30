@@ -2,7 +2,7 @@
 
 WURLD makes 3D places, trees and films from code. You write a short script, the engine grows a scene from it, and you look at it in realtime or path trace it for film. It is written in Rust and runs natively and in the browser through WebAssembly.
 
-[![Morning sun through the trees over Teven’s second green and stone bridge](legacy/docs/teven.jpg)](https://wurld-kappa.vercel.app/explore/index.html?world=teven)
+[![Morning sun through the trees over Teven’s second green and stone bridge](web/src/explore/stills/teven.jpg)](https://wurld-kappa.vercel.app/explore/index.html?world=teven)
 
 *[Explore Teven in Three.js](https://wurld-kappa.vercel.app/explore/index.html?world=teven), [fly all nine holes](https://wurld-kappa.vercel.app/explore/index.html?world=teven&fly) or [visit the course in Rust](https://wurld-kappa.vercel.app/viewer.html?world=teven). The renderers have separate scene recipes. [Survey sources and credits](legacy/public/credits.html).*
 
@@ -61,7 +61,7 @@ wurld make tiny && wurld review tiny         # a whole film in a few seconds, th
 - **Films** built with `wurld make`, from the brief and story through layout, animation, effects, lighting, render, grade, edit, sound and checks.
 - **[Skills](.agents/skills)** that teach an agent each job: story, place, asset, animation, effects, camera, render and review.
 
-![A winding creek through Fernwater in the original Three.js renderer](legacy/docs/fernwater.jpg)
+![A winding creek through Fernwater in the Three.js viewer](web/src/explore/stills/fernwater.jpg)
 
 *[Fernwater](https://wurld-kappa.vercel.app/explore/index.html?world=fernwater), a valley grown from one seed in Three.js. The [Rust scene](library/places/fernwater/place.json) is available in Studio.*
 
