@@ -375,13 +375,26 @@ fn water_fog_clouds_particles_and_ribbons() {
     );
 
     // A reach behind the eye must not trigger the copy or a water draw.
-    // Both views contain the same floor and block.
+    // Start both draws with the same visible pond. Removing its reflected
+    // receivers can invalidate the shadow atlas even for a stationary eye.
     let mut hidden = wet.clone();
     Arc::make_mut(&mut hidden.water[0].surface).transform(&Mat4::from_translation(Vec3::Z * 20.0));
-    shoot(&mut renderer, &hidden, &camera(), "hidden-pond");
+    let hidden_frame = shoot(&mut renderer, &hidden, &camera(), "hidden-pond");
     let dry_calls = renderer.stats().draw_calls;
-    shoot(&mut renderer, &plain, &camera(), "dry-again");
+    shoot(&mut renderer, &wet, &camera(), "visible-pond");
+    let dry_frame = shoot(&mut renderer, &plain, &camera(), "dry-again");
     assert_eq!(dry_calls, renderer.stats().draw_calls);
+    // Successive frames jitter by a fraction of a pixel. Allow an average
+    // difference of one RGB code value over the image for moving edges.
+    let difference: u64 = hidden_frame
+        .0
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dry_frame.0.as_chunks::<4>().0)
+        .map(|(a, b)| (0..3).map(|i| u64::from(a[i].abs_diff(b[i]))).sum::<u64>())
+        .sum();
+    assert!(difference < u64::from(3 * WIDTH * HEIGHT), "hidden pond: {difference}");
 
     // Thick fog hides the far ground; clouds grey the sky.
     let mut misty = plain.clone();

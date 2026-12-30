@@ -180,34 +180,54 @@ fn look_rotation(forward: Vec3, up: Vec3) -> Quat {
 
 /// The distinct shapes under `root` and where each is placed.
 #[allow(clippy::type_complexity)]
-fn gather(root: &Arc<Geometry>, merge_below: usize) -> Result<(Vec<Arc<Geometry>>, Vec<Vec<Mat4>>), IoError> {
+fn gather(root: &Arc<Geometry>, options: &GlbOptions) -> Result<(Vec<Arc<Geometry>>, Vec<Vec<Mat4>>), IoError> {
+    #[derive(Clone, Copy)]
+    struct Size {
+        triangles: usize,
+        placements: u64,
+    }
     struct Walk {
         merge_below: usize,
-        triangles: HashMap<*const Geometry, usize>,
+        sizes: HashMap<*const Geometry, Size>,
         index: HashMap<*const Geometry, usize>,
         shapes: Vec<Arc<Geometry>>,
         placed: Vec<Vec<Mat4>>,
     }
     impl Walk {
-        /// Triangles in a geometry and everything instanced under it.
-        fn triangles(&mut self, geo: &Arc<Geometry>) -> usize {
-            if let Some(&n) = self.triangles.get(&Arc::as_ptr(geo)) {
+        /// Count each prototype once. Assume every eligible group is baked
+        /// to get a lower bound on the transforms the GLB needs to hold.
+        fn size(&mut self, geo: &Arc<Geometry>) -> Size {
+            if let Some(&n) = self.sizes.get(&Arc::as_ptr(geo)) {
                 return n;
             }
             let mut total: usize = (0..geo.num_prims())
                 .filter(|&p| geo.prim_kind(p) == PrimKind::Polygon)
                 .map(|p| geo.prim_points(p).len().saturating_sub(2))
                 .sum();
+            let mut placements = u64::from(total > 0);
             let instances = &geo.instances;
             let mut counts = vec![0usize; instances.prototypes().len()];
             for &id in instances.prototype_ids() {
                 counts[id as usize] += 1;
             }
             for (prototype, count) in instances.prototypes().iter().zip(counts) {
-                total = total.saturating_add(self.triangles(prototype).saturating_mul(count));
+                if count == 0 {
+                    continue;
+                }
+                let child = self.size(prototype);
+                total = total.saturating_add(child.triangles.saturating_mul(count));
+                placements = placements.saturating_add(child.placements.saturating_mul(count as u64));
             }
-            self.triangles.insert(Arc::as_ptr(geo), total);
-            total
+            let size = Size {
+                triangles: total,
+                placements: if total <= self.merge_below {
+                    placements.min(1)
+                } else {
+                    placements
+                },
+            };
+            self.sizes.insert(Arc::as_ptr(geo), size);
+            size
         }
 
         fn place(
@@ -233,7 +253,7 @@ fn gather(root: &Arc<Geometry>, merge_below: usize) -> Result<(Vec<Arc<Geometry>
         fn visit(&mut self, geo: &Arc<Geometry>, at: Mat4, copies: usize) -> Result<(), IoError> {
             let nested = !geo.instances.is_empty();
             // Baking pays when the parts would otherwise be placed again for every copy.
-            if nested && copies >= 4 && self.triangles(geo) <= self.merge_below {
+            if nested && copies >= 4 && self.size(geo).triangles <= self.merge_below {
                 return self.place(Arc::as_ptr(geo), || Ok(Arc::new(geo.realize()?)), at);
             }
             if geo.num_prims() > 0 {
@@ -253,12 +273,28 @@ fn gather(root: &Arc<Geometry>, merge_below: usize) -> Result<(Vec<Arc<Geometry>
         }
     }
     let mut walk = Walk {
-        merge_below,
-        triangles: HashMap::new(),
+        merge_below: options.merge_below,
+        sizes: HashMap::new(),
         index: HashMap::new(),
         shapes: Vec::new(),
         placed: Vec::new(),
     };
+    // GLB has a 32-bit length. The smallest JSON placement is {"mesh":0}
+    // and a separator. Each instanced translation, rotation and scale takes
+    // 40 bytes. At most threshold-1 placements per shape can use plain JSON.
+    let count = walk.size(root).placements;
+    let plain = options.instancing.map_or(count, |least| {
+        count.min((walk.sizes.len() as u64).saturating_mul(least.max(2) as u64 - 1))
+    });
+    if plain
+        .saturating_mul(11)
+        .saturating_add((count - plain).saturating_mul(40))
+        > u32::MAX as u64
+    {
+        return Err(error(
+            "The placement data alone exceeds the 32-bit GLB length. Export a smaller layer.",
+        ));
+    }
     walk.visit(root, Mat4::IDENTITY, 1)?;
     Ok((walk.shapes, walk.placed))
 }
@@ -303,7 +339,7 @@ pub fn export_glb_with(scene: &Scene, options: &GlbOptions) -> Result<Vec<u8>, I
         materials.len() - 1
     };
 
-    let (shapes, placed) = gather(&scene.root, options.merge_below)?;
+    let (shapes, placed) = gather(&scene.root, options)?;
     // One glTF mesh per distinct shape that has polygons.
     let mut meshes: Vec<Value> = Vec::new();
     let mut placements: Vec<Vec<Mat4>> = Vec::new();
@@ -1031,6 +1067,28 @@ mod tests {
             );
             assert!(a.dot(b) > 0.99999, "{a:?} vs {b:?}");
         }
+    }
+
+    #[test]
+    fn a_forest_that_exceeds_file_limits_is_counted_before_expansion() {
+        let mut group = Arc::new(quad("leaf"));
+        for _ in 0..4 {
+            let mut next = Geometry::new();
+            let id = next.instances.add_prototype(group);
+            next.instances.extend(std::iter::repeat_n((id, Mat4::IDENTITY), 256));
+            group = Arc::new(next);
+        }
+        let options = GlbOptions {
+            merge_below: 0,
+            ..Default::default()
+        };
+        assert!(gather(&group, &options).unwrap_err().to_string().contains("32-bit GLB"));
+        assert!(
+            crate::obj::export_obj(&group)
+                .unwrap_err()
+                .to_string()
+                .contains("32-bit geometry")
+        );
     }
 
     #[test]

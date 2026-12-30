@@ -16,6 +16,8 @@ use std::sync::Arc;
 use wurld_core::hash::{mix64, unit_f32};
 use wurld_core::{AttribType, Vec3, noise};
 
+pub(super) mod numeric;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprValue {
     Num(f64),
@@ -131,15 +133,27 @@ fn map1(args: &[ExprValue], f: fn(f64) -> f64) -> Result<ExprValue, String> {
     })
 }
 
-fn arithmetic(op: BinOp, a: &ExprValue, b: &ExprValue) -> Result<ExprValue, String> {
-    let f = |x: f64, y: f64| match op {
+fn number_op(op: BinOp, x: f64, y: f64) -> f64 {
+    match op {
         BinOp::Add => x + y,
         BinOp::Sub => x - y,
         BinOp::Mul => x * y,
         BinOp::Div => x / y,
         BinOp::Rem => libm::fmod(x, y),
-        _ => libm::pow(x, y),
-    };
+        BinOp::Pow => libm::pow(x, y),
+        BinOp::Lt => (x < y) as u8 as f64,
+        BinOp::Le => (x <= y) as u8 as f64,
+        BinOp::Gt => (x > y) as u8 as f64,
+        BinOp::Ge => (x >= y) as u8 as f64,
+        BinOp::Eq => (x == y) as u8 as f64,
+        BinOp::Ne => (x != y) as u8 as f64,
+        BinOp::And => (x != 0.0 && y != 0.0) as u8 as f64,
+        BinOp::Or => (x != 0.0 || y != 0.0) as u8 as f64,
+    }
+}
+
+fn arithmetic(op: BinOp, a: &ExprValue, b: &ExprValue) -> Result<ExprValue, String> {
+    let f = |x, y| number_op(op, x, y);
     Ok(match (a, b) {
         (ExprValue::Num(x), ExprValue::Num(y)) => ExprValue::Num(f(*x, *y)),
         (ExprValue::Str(x), ExprValue::Str(y)) if op == BinOp::Add => ExprValue::Str(format!("{x}{y}").into()),
@@ -163,6 +177,17 @@ fn to_vec3(v: [f64; 3]) -> Vec3 {
 
 fn seed_arg(args: &[ExprValue], index: usize) -> Result<u32, String> {
     Ok(args.get(index).map(ExprValue::num).transpose()?.unwrap_or(0.0) as i64 as u32)
+}
+
+fn smooth_step(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn fbm(point: [f64; 3], octaves: f64, seed: u32) -> f64 {
+    noise::fbm(to_vec3(point), octaves as u32, 2.0, 0.5, |p, octave| {
+        noise::perlin3(p, seed ^ (octave << 16))
+    }) as f64
 }
 
 macro_rules! functions {
@@ -201,8 +226,7 @@ functions! {
     };
     "smoothstep", 3, 3, |a| {
         let (e0, e1, x) = (a[0].num()?, a[1].num()?, a[2].num()?);
-        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-        Ok((t * t * (3.0 - 2.0 * t)).into())
+        Ok(smooth_step(e0, e1, x).into())
     };
     // fit(x, from_lo, from_hi, to_lo, to_hi), clamped.
     "fit", 5, 5, |a| {
@@ -233,8 +257,7 @@ functions! {
     // fbm(p, octaves [, seed]): layered perlin noise in -1..1.
     "fbm", 2, 3, |a| {
         let seed = seed_arg(a, 2)?;
-        let n = noise::fbm(to_vec3(a[0].vec()?), a[1].num()? as u32, 2.0, 0.5, |p, octave| noise::perlin3(p, seed ^ (octave << 16)));
-        Ok((n as f64).into())
+        Ok(fbm(a[0].vec()?, a[1].num()?, seed).into())
     };
     // rand(x [, seed]): a hash of a number or vector in 0..1.
     "rand", 1, 2, |a| {

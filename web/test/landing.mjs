@@ -13,9 +13,9 @@
 
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { launchBrowser } from './chromium.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dist = resolve(here, '../dist')
@@ -23,12 +23,6 @@ const args = process.argv.slice(2)
 const out = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : join(here, 'out')
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.png': 'image/png' }
 
-let chromium
-try {
-  ;({ chromium } = await import('playwright'))
-} catch {
-  ;({ chromium } = createRequire(import.meta.url)('playwright'))
-}
 if (!existsSync(join(dist, 'index.html'))) {
   console.error('web/dist/index.html is missing: run `npm run build` first.')
   process.exit(2)
@@ -52,7 +46,7 @@ const check = (ok, message) => {
   if (!ok) problems.push(message)
 }
 mkdirSync(out, { recursive: true })
-const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
+const browser = await launchBrowser()
 const errors = []
 
 async function open(viewport, query = '', options = {}) {

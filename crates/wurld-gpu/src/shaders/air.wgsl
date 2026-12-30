@@ -53,6 +53,12 @@ fn cumulus_amount() -> f32 {
     return 1.0 - smoothstep(0.29, 0.55, frame.clouds.x);
 }
 
+// The daylight response belongs to the physical sky. In particular, the
+// moon in the gradient night preset has a positive elevation too.
+fn cloud_daylight() -> f32 {
+    return frame.haze.w * smoothstep(0.02, 0.23, frame.sun_dir.y);
+}
+
 // The 98 m cells of the coverage grid have nearly vertical sides where
 // a wet column meets clear air. Let the rising air turn across the wind
 // with height, narrowing taller heads and opening gaps between lobes.
@@ -68,7 +74,8 @@ fn cloud_source(p: vec3<f32>, amount: f32) -> vec3<f32> {
     let twist = motion * amount;
     let shear = frame.clouds_wind.xy * (amount * h * 19.0);
     let curl = (vec2<f32>(420.0, -570.0) + h * vec2<f32>(-1020.0, 310.0)) * twist;
-    let lift = thickness * (0.31 * amount * h - twist * (0.061 + 0.34 * rise));
+    let roll = mix(vec3<f32>(0.31, 0.061, 0.34), vec3<f32>(0.43, 0.096, 0.47), cloud_daylight());
+    let lift = thickness * (roll.x * amount * h - twist * (roll.y + roll.z * rise));
     return p + vec3<f32>(curl.x - shear.x, lift, curl.y - shear.y);
 }
 
@@ -82,7 +89,10 @@ fn cloud_density(p: vec3<f32>, detail_weight: f32) -> f32 {
     // In dry air a turret thins before it can reach the top of the baked
     // grid. Otherwise even a small detached wisp can end in a flat cap.
     let crown = 1.0 - broken * smoothstep(0.42, 0.89, h);
-    if coarse >= 0.999 && h >= 0.20 + 0.26 * broken {
+    // Even the driest pocket must have finished its base ramp before
+    // using the opaque interior. By day that can be 0.26 + 0.20 + 0.073.
+    let day = cloud_daylight();
+    if coarse >= 0.999 && h >= 0.20 + (0.26 + 0.08 * day) * broken {
         return crown;
     }
     let q = p - cloud_shift() + frame.cloud_more.yzw;
@@ -95,7 +105,8 @@ fn cloud_density(p: vec3<f32>, detail_weight: f32) -> f32 {
     // Small turbulent filaments mix dry air into the rim. Only evaluate
     // these on the eye ray, where the projected cell still spans pixels.
     // The sun probes integrate the smoother mean over a much longer step.
-    let exposed = 1.0 - smoothstep(0.61, 0.99, coarse);
+    let base_air = day * broken * (1.0 - smoothstep(0.12, 0.43, h));
+    let exposed = 1.0 - smoothstep(0.61 - 0.06 * day, 0.99, coarse) * (1.0 - 0.68 * base_air);
     var curl = 0.0;
     if detail_weight * exposed > 0.0 {
         let small = puff(q.yzx / (DETAIL_PERIOD * 0.107)
@@ -116,10 +127,37 @@ fn cloud_density(p: vec3<f32>, detail_weight: f32) -> f32 {
     // single march step. Broad interiors keep their original extinction.
     let raw = clamp((body + wisps) * (3.5 - 1.85 * broken), 0.0, 1.0);
     let density = raw * mix(1.0, (0.18 + 0.82 * raw) * smoothstep(0.0, 0.12, coarse), broken * exposed);
-    let moisture = clamp(0.31 * (0.45 - billow) + 0.17 * (fine - 0.45) + 0.12 * curl, -0.16, 0.12);
-    let lift = mix(0.14 * (detail - 0.5), moisture - 0.04, broken);
+    let scale = mix(vec3<f32>(0.31, 0.17, 0.12), vec3<f32>(0.49, 0.24, 0.17), day);
+    let moisture = clamp(dot(scale, vec3<f32>(0.45 - billow, fine - 0.45, curl)),
+                         -0.16 - 0.04 * day, 0.12 - 0.005 * day);
+    let lift = mix(0.14 * (detail - 0.5), moisture - 0.04 - 0.033 * day, broken);
     let base = smoothstep(0.0, 0.13 + 0.13 * broken, h + lift);
     return density * base * crown;
+}
+
+// Beyond the main grid, sample two distant banks in volume space.
+// Projecting onto a horizontal sheet here stretches the puffs into
+// long stripes. The vertical envelope keeps the condensation line soft.
+fn horizon_puff(q: vec3<f32>, h: f32) -> f32 {
+    let cell = puff(q / vec3<f32>(4900.0, 1800.0, 5170.0));
+    let low = smoothstep(-0.042, 0.083, h + 0.16 * (cell - 0.45));
+    let cap = 1.0 - smoothstep(0.045, 0.54, h - 0.36 * (cell - 0.45));
+    return smoothstep(0.40, 0.70, cell) * low * cap;
+}
+
+fn horizon_clouds(origin: vec3<f32>, d: vec3<f32>, cloud: vec4<f32>) -> vec4<f32> {
+    let depth = frame.clouds.y - origin.y;
+    let thickness = frame.clouds.z - frame.clouds.y;
+    let strength = cloud_daylight() * cumulus_amount() * smoothstep(0.0, 0.24, frame.clouds.x) * cloud.a
+        * smoothstep(0.0, 0.22, depth / thickness);
+    let height = (d.y * vec2<f32>(15700.0, 26300.0) - depth) / thickness;
+    if strength <= 0.0 || height.y < -0.14 || height.x > 0.75 { return cloud; }
+    let start = origin - cloud_shift() + frame.cloud_more.yzw;
+    let near = horizon_puff(start + d * 15700.0, height.x);
+    let far = horizon_puff(start + d * 26300.0, height.y);
+    let amount = strength * (0.43 * near + 0.28 * far);
+    let rim = mist_light(30000.0) * 0.47 + frame.sun_color.rgb * vec3<f32>(0.83, 0.92, 1.07);
+    return vec4<f32>(cloud.rgb + amount * rim, cloud.a - amount);
 }
 
 // Thin ice cloud above the cumulus. Stretch the same continuous 3D field
@@ -229,7 +267,8 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
     let step = (t1 - t0) / f32(steps);
     // Thin fair-weather clouds have a lower liquid water path than the
     // overcast bake. Use the same attenuation looking into the sun.
-    let extinction = 1.0 - 0.39 * broken;
+    let sunlit_puffs = broken * cloud_daylight();
+    let extinction = 1.0 - 0.39 * broken - 0.10 * sunlit_puffs;
     let sigma = frame.cloud_more.x * extinction;
     let shadow = four_orders(0.42);
     let shadow_late = shadow * (0.42 * shadow.w);
@@ -265,7 +304,7 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
         late += share * exp(-depth * shadow_late);
         ambient += share * sky * (1.0 - 0.6 * h * h);
         above += share * sky * 0.6 * h * h;
-        below += share * (1.0 - smoothstep(0.06, 0.48, h));
+        below += share * (1.0 - smoothstep(0.06, 0.48, h)) * (1.0 + sunlit_puffs * (0.38 - 0.85 * density));
         far += share * t;
         weight += share;
         through = remains;
@@ -289,7 +328,13 @@ fn march_clouds(o: vec3<f32>, d: vec3<f32>, jitter: f32) -> vec4<f32> {
     let light = frame.sun_color.rgb * (PI * sun * (1.0 + 0.42 * broken)) + dome * (ambient * (1.0 + 0.35 * broken))
               + sky_radiance(vec3<f32>(0.0, 1.0, 0.0)) * above + ground * (0.65 * broken * below);
     let range = far / weight;
-    let colour = apply_fog(light / weight, o + d * range);
+    // The first scattering order estimates the direct beam reaching the
+    // cloud. In its shadow the underside picks up more blue skylight.
+    let close = 1.0 - smoothstep(4300.0, 10500.0, range);
+    let shade = sunlit_puffs * (1.0 - smoothstep(0.0, 0.34, early.x / weight)) * clamp(below / weight, 0.0, 1.0);
+    let bounce = light * (1.0 + shade * (0.35 + 0.65 * close) * vec3<f32>(-0.46, -0.34, -0.13));
+    let far_air = smoothstep(4800.0, 12500.0, range) * low_daylight() * (1.0 - smoothstep(0.12, 0.92, cos_sun));
+    let colour = apply_fog(bounce / weight, o + d * range) * (1.0 + far_air * vec3<f32>(0.54, 0.81, 1.09));
     // The clear-air haze in apply_fog is blue. Under a closed layer,
     // multiple scattering makes the light reaching that air much greyer.
     let deck = smoothstep(0.6, 0.95, frame.clouds.x) * (1.0 - smoothstep(base, top, o.y));
@@ -367,7 +412,7 @@ fn fs_air(in: ScreenOut) -> Air {
         // pattern leaves diagonal bands on distant cumulus.
         let phase = unit_f32(mix32((u32(at.x) * 0x85ebca6bu) ^ (u32(at.y) * 0xc2b2ae35u)));
         let sample_at = fract(phase + frame.jitter.z * 0.61803399);
-        out.cloud = cirrus(o, d, march_clouds(o, d, sample_at));
+        out.cloud = cirrus(o, d, horizon_clouds(o, d, march_clouds(o, d, sample_at)));
     }
     var reach = 30000.0;
     if raw > 0.0 {

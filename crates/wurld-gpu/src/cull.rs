@@ -59,9 +59,21 @@ pub(crate) struct Culling {
     /// and the least to go down to for the budget.
     pub finest: f32,
     pub coarsest: f32,
-    /// How far outside the clip volume to look, in metres and per metre from the camera, for
-    /// a view that is kept while the camera moves a little.
+    /// Cache allowances for camera travel (metres) and rotation (per metre
+    /// from the camera in perspective, metres on the parallel shadow map).
     pub margin: [f32; 2],
+}
+
+impl Culling {
+    /// Turning the camera sweeps a plane, but doesn't bring a blade
+    /// of grass closer. Distance checks only need the travel allowance.
+    pub fn plane_margin(&self, distance: f32) -> f32 {
+        self.margin[0]
+            + match self.lens {
+                Lens::Perspective => self.margin[1] * distance,
+                Lens::Parallel(_) => self.margin[1],
+            }
+    }
 }
 
 /// Below this many pixels an instance is left out, and its shadow.
@@ -131,20 +143,13 @@ struct Coverage {
 
 fn clip_patches(patches: &[Patch], at: &InstanceRaw, planes: &[Vec4], culling: &Culling) -> Coverage {
     let rows = at.rows.map(Vec4::from_array);
-    // A point on a light-space boundary can be a long way from the light's
-    // centre even when close to the eye. Keep the cascade's reuse margin too.
-    let half_width = match culling.lens {
-        Lens::Perspective => 0.0,
-        Lens::Parallel(_) => culling.matrix.row(0).truncate().length().max(1e-6).recip(),
-    };
     let mut visible = Coverage::default();
     for patch in patches {
         let centre = patch.bounds.centre().extend(1.0);
         let half = patch.bounds.size().extend(0.0) * 0.5;
         let world = Vec3::from_array(rows.map(|r| r.dot(centre)));
         let extent = Vec3::from_array(rows.map(|r| r.abs().dot(half)));
-        let reach = (world.distance(culling.eye) + extent.length()).max(half_width);
-        let margin = culling.margin[0] + culling.margin[1] * reach;
+        let margin = culling.plane_margin(world.distance(culling.eye) + extent.length());
         if planes
             .iter()
             .any(|p| p.dot(world.extend(1.0)) + p.truncate().abs().dot(extent) < -margin)
@@ -310,16 +315,22 @@ pub(crate) struct Selection {
     listed_count: usize,
 }
 
-/// Chooses what to draw of a scene's meshes, in the buffers of `out`.
+#[cfg(test)]
 pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
     let planes = frustum_planes(&culling.matrix);
+    select_clipped(stocks, culling, &planes, out);
+}
+
+/// Choose from the region that can actually contribute to the pass. The
+/// planes include the water line or the shadow receivers when applicable.
+pub(crate) fn select_clipped(stocks: &[Stock], culling: &Culling, planes: &[Vec4], out: &mut Selection) {
     let mut seen: Vec<Seen> = Vec::new();
     let mut stack: Vec<u32> = Vec::new();
     let mut coverage = Vec::new();
     coverage.resize_with(stocks.len(), Coverage::default);
     for (d, stock) in stocks.iter().enumerate() {
         stack.extend(stock.draw.roots.iter().rev());
-        while let Some(c) = stack.pop() {
+        'chunks: while let Some(c) = stack.pop() {
             let chunk = &stock.draw.chunks[c as usize];
             let (centre, radius) = (chunk.sphere.truncate(), chunk.sphere.w);
             let from = culling.eye.distance(centre);
@@ -329,15 +340,27 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
             if grass && from > stock.draw.grass_end + radius + chunk.instance_reach + culling.margin[0] {
                 continue;
             }
-            // What thins also grows.
-            let grown = if chunk.thin != 0.0 { chunk.instance_radius } else { 0.0 };
-            let margin = culling.margin[0] + culling.margin[1] * from;
-            let inside = planes
-                .iter()
-                .map(|p| p.dot(centre.extend(1.0)))
-                .fold(f32::INFINITY, f32::min);
-            if inside < -(radius + grown + margin) {
-                continue;
+            // What thins also grows. The round radius used to choose a
+            // tree's detail can miss the longest shoots by 6% on surveyed
+            // crowns. Leave them and their sway room at every clip plane.
+            let tree = stock.draw.plant.is_some();
+            let grown = if chunk.thin != 0.0 {
+                chunk.instance_radius
+            } else if tree {
+                0.1 * chunk.instance_radius
+            } else {
+                0.0
+            };
+            let margin = culling.plane_margin(from);
+            // Extra planes are cheap if rejected branches stop at the
+            // first separating plane, before descending into the leaves.
+            let mut inside = f32::INFINITY;
+            for p in planes {
+                let side = p.dot(centre.extend(1.0));
+                if side < -(radius + grown + margin) {
+                    continue 'chunks;
+                }
+                inside = inside.min(side);
             }
             if inside < radius
                 && !stock.patches.is_empty()
@@ -346,7 +369,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 && at.anchor[3] == 0.0
                 && !stock.draw.parts.iter().any(|p| p.material.transmissive)
             {
-                coverage[d] = clip_patches(stock.patches, at, &planes, culling);
+                coverage[d] = clip_patches(stock.patches, at, planes, culling);
                 if coverage[d].spans.is_empty() {
                     continue;
                 }
@@ -354,7 +377,6 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
             // A chunk that is wide for its distance is partly out of view or partly near.
             // Use the hierarchy to reject a forest, but choose each remaining tree by its
             // own radius and distance. Switching a whole Morton cell is visible for miles.
-            let tree = stock.draw.plant.is_some();
             if !chunk.children.is_empty() && (tree || grass || radius > 0.4 * from) {
                 stack.extend(chunk.children.clone().rev());
                 continue;
@@ -515,7 +537,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                     continue;
                 }
                 let pixels = size(radius, distance) / keep(raw.detail[1], per_metre).sqrt();
-                let margin = 5.0 * radius + culling.margin[0] + culling.margin[1] * distance;
+                let margin = 5.0 * radius + culling.plane_margin(distance);
                 if pixels < gone || !in_view(at, margin) {
                     continue;
                 }
@@ -543,7 +565,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
             let chunk = &stock.draw.chunks[s.chunk as usize];
             let radius = chunk.instance_radius;
             let places = &stock.draw.places[chunk.first as usize..][..chunk.count as usize];
-            let margin = 2.0 * chunk.instance_reach + culling.margin[0] + culling.margin[1] * s.from;
+            let margin = 2.0 * chunk.instance_reach + culling.plane_margin(s.from);
             let numbered = (chunk.first..).zip(places).filter(|(_, place)| {
                 s.whole
                     || planes

@@ -8,6 +8,22 @@ use wurld_core::{AttribClass, Geometry, PrimKind, StrColumn, Vec2, Vec3, names};
 /// Geometry as OBJ text. Instances are baked into real geometry; polygons
 /// become faces and polylines become lines, grouped by material name.
 pub fn export_obj(geometry: &Arc<Geometry>) -> Result<String, IoError> {
+    // A whole forest may refer to the same shoot billions of times. Check
+    // the index space of the realised geometry before allocating the copies.
+    if !geometry.instances.is_empty() {
+        let census = geometry.census();
+        for size in [Geometry::num_points, Geometry::num_vertices, Geometry::num_prims] {
+            let count = census.meshes.iter().fold(0u64, |n, (mesh, copies)| {
+                n.saturating_add(copies.saturating_mul(size(mesh) as u64))
+            });
+            if count > u32::MAX as u64 {
+                return Err(IoError::Format {
+                    format: "obj",
+                    message: "Baking this scene exceeds 32-bit geometry indices. Export a smaller layer.".into(),
+                });
+            }
+        }
+    }
     let real = geometry.realize()?;
     let mut out = String::from("# WURLD export: metres, Y up\n");
     for p in real.positions() {

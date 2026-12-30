@@ -1,4 +1,4 @@
-// Smoke test for the studio, in a real browser (headless Chromium, software GL).
+// Smoke test for the studio, in a real browser (headless Chromium, software GL by default).
 //
 //   npm run build && npm test          serves dist/ and tests it
 //   node test/smoke.mjs --url http://localhost:5173/     tests a running dev server
@@ -15,9 +15,9 @@
 
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { launchBrowser } from './chromium.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dist = resolve(here, '../dist')
@@ -35,12 +35,6 @@ const TYPES = {
 }
 
 // Playwright is expected to be installed already, here or globally.
-let chromium
-try {
-  ;({ chromium } = await import('playwright'))
-} catch {
-  ;({ chromium } = createRequire(import.meta.url)('playwright'))
-}
 
 function serve() {
   if (!existsSync(join(dist, 'index.html'))) {
@@ -72,9 +66,7 @@ const check = (ok, message) => {
 const served = urlArg ? null : await serve()
 const base = urlArg ?? served.url
 mkdirSync(out, { recursive: true })
-const browser = await chromium.launch({
-  args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
-})
+const browser = await launchBrowser()
 const errors = []
 
 async function open(viewport, query) {
@@ -217,7 +209,9 @@ try {
 
   // Completions come from the node catalogue: node types, then a node's parameters.
   await page.locator('.script .cm-content').click()
-  await page.keyboard.press('Control+End')
+  // CodeMirror binds document end to Mod-End. Ctrl-End on macOS can
+  // leave the caret inside the last object and truncate the test script.
+  await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.press('Enter')
   await page.keyboard.type('const more = ground.scat')
   await page.waitForSelector('.cm-tooltip-autocomplete', { timeout: 5000 })

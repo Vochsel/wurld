@@ -88,8 +88,10 @@ fn fs_main(in: SkyOut) -> SkyLit {
     // The full sky table also supplies the scene's diffuse lighting.
     // Keep a little more blue in the visible air around the low sun,
     // outside the disc and its central aureole. Leave solid decks alone.
-    let side = smoothstep(0.52, 0.96, dot(dir, sun)) * (1.0 - smoothstep(0.98, 1.0, dot(dir, sun)));
-    color *= 1.0 + low_daylight() * smoothstep(0.025, 0.18, dir.y) * side * vec3<f32>(-0.13, -0.04, 0.09);
+    let daylight = low_daylight();
+    let alignment = dot(dir, sun);
+    let side = smoothstep(0.52, 0.96, alignment) * (1.0 - smoothstep(0.98, 1.0, alignment));
+    color *= 1.0 + daylight * smoothstep(0.025, 0.18, dir.y) * side * vec3<f32>(-0.41, -0.17, 0.13);
 
     // The sun's disc, as bright as the tone map can show.
     if dir.y > -0.01 {
@@ -119,5 +121,12 @@ fn fs_main(in: SkyOut) -> SkyLit {
 
     // Fog between the camera and the far distance.
     color = mix(color, mist_light(30000.0), fog_amount(frame.camera.xyz + dir * 30000.0));
+    // Sunlit haze at grazing angles is brighter and less saturated
+    // than the high blue dome. Protect the direct solar disc.
+    let clear_air = daylight * (1.0 - smoothstep(0.16, 0.91, alignment));
+    let horizon = 1.0 - smoothstep(0.073, 0.272, abs(dir.y));
+    let tint = mix(vec3<f32>(-0.22, -0.057, 0.045), vec3<f32>(0.62, 0.97, 1.08), horizon);
+    let forward = daylight * smoothstep(0.45, 0.96, alignment) * (1.0 - smoothstep(0.994, 1.0, alignment));
+    color *= 1.0 + clear_air * tint + forward * vec3<f32>(-0.23, -0.06, 0.12);
     return SkyLit(vec4<f32>(color, 1.0), vec4<f32>(0.0));
 }

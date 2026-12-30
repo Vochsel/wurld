@@ -1,5 +1,5 @@
 // Smoke test for the viewer (viewer.html), in a real browser: headless
-// Chromium with software GL.
+// Chromium with software GL by default. Set WURLD_BROWSER_GPU=1 for hardware.
 //
 //   npm run build && node test/viewer.mjs        serves dist/ and tests it
 //   node test/viewer.mjs --url http://localhost:5173/    tests a running dev server
@@ -17,9 +17,9 @@
 
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { launchBrowser, useHardware } from './chromium.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dist = resolve(here, '../dist')
@@ -38,13 +38,6 @@ const TYPES = {
   '.jpg': 'image/jpeg',
   '.mp3': 'audio/mpeg',
   '.svg': 'image/svg+xml',
-}
-
-let chromium
-try {
-  ;({ chromium } = await import('playwright'))
-} catch {
-  ;({ chromium } = createRequire(import.meta.url)('playwright'))
 }
 
 function serve() {
@@ -76,12 +69,7 @@ const check = (ok, message) => {
 const served = urlArg ? null : await serve()
 const base = urlArg ?? served.url
 mkdirSync(out, { recursive: true })
-const browser = await chromium.launch(teven ? {
-  executablePath: process.env.CHROME || undefined,
-  args: ['--enable-gpu', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])],
-} : {
-  args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
-})
+const browser = await launchBrowser({ hardware: teven || useHardware, autoplay: !teven })
 const errors = []
 const times = {}
 
@@ -127,13 +115,27 @@ async function still(page) {
 async function settled(page) {
   let last = null
   let same = 0
+  // Sample at each new report from the worker. Small leaves, moving
+  // water and the sky keep animating after the camera has come to rest.
   for (let i = 0; i < 160; i++) {
     const drawn = await V(page, 'v.quality.drawn')
-    for (let wait = 0; wait < 8; wait++) {
-      await page.waitForTimeout(400)
-      if ((await V(page, 'v.quality.drawn')) > drawn) break
-    }
-    const now = await V(page, 'v.snapshot()')
+    await page.waitForFunction((n) => window.loadError || window.wurldViewer.quality.drawn !== n, drawn,
+      { timeout: 30_000, polling: useHardware ? 'raf' : 150 })
+    const now = await page.evaluate(() => {
+      if (window.loadError) throw new Error(window.loadError)
+      // Area-average the samples. Picking a single texel per cell
+      // aliases rustling treetops into large changes in brightness.
+      const samples = window.wurldViewer.snapshot(192, 108)
+      const grid = new Float32Array(48 * 27 * 4)
+      for (let y = 0; y < 108; y++) {
+        for (let x = 0; x < 192; x++) {
+          const i = 4 * (y * 192 + x)
+          const j = 4 * ((y >> 2) * 48 + (x >> 2))
+          for (let k = 0; k < 4; k++) grid[j + k] += samples[i + k] / 16
+        }
+      }
+      return [...grid]
+    })
     // Water and cloud keep moving a little: wait for the large change to pass.
     // A frame drawn in the worker can take a moment to reach the page: black is not settled yet.
     if (last && difference(last, now) < 1.2 && (contrast(now) > 5 || i > 60)) {
@@ -627,7 +629,7 @@ try {
   served?.server.close()
 }
 
-console.log(teven ? '\nTimes in this browser (WebGPU)' : '\nTimes in this browser (software GL):')
+console.log(teven ? '\nTimes in this browser (WebGPU)' : useHardware ? '\nTimes in this browser (native graphics)' : '\nTimes in this browser (software GL)')
 for (const [name, value] of Object.entries(times))
   console.log(typeof value === 'number' ? `  ${name}: ${value.toFixed(0)} ms` : `  ${name}: cook ${value.cook?.toFixed(1)} s, on show after ${value.load.toFixed(1)} s`)
 console.log(problems.length ? `\n${problems.length} problem(s). Screenshots: ${out}` : `\nViewer test passed. Screenshots: ${out}`)

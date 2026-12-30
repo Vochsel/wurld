@@ -400,14 +400,20 @@ pub fn register(registry: &mut Registry) {
             let facing = c.vec3("facing").normalize_or_zero();
             let limit = cos(c.f32("angle").to_radians()) - 1e-5;
             let (min, max) = (c.vec3("min"), c.vec3("max"));
-            let coded = run_per_prim(c.program("where"), &geo, &centres, &normals, "keep")?;
-            let members: Vec<i32> = (0..geo.num_prims())
+            let mut members: Vec<i32> = (0..geo.num_prims())
                 .map(|i| {
                     let faces = facing == Vec3::ZERO || normals[i].dot(facing) >= limit;
                     let inside = centres[i].cmpge(min).all() && centres[i].cmple(max).all();
-                    (faces && inside && coded.as_ref().is_none_or(|k| k[i] != 0.0)) as i32
+                    (faces && inside) as i32
                 })
                 .collect();
+            if let Some(coded) = run_per_prim(c.program("where"), &geo, || (centres, normals), "keep")? {
+                for (member, keep) in members.iter_mut().zip(coded) {
+                    if keep == 0.0 {
+                        *member = 0;
+                    }
+                }
+            }
             let name = c.str("name");
             if name.is_empty() {
                 return Err("a group needs a name".into());
@@ -431,7 +437,7 @@ pub fn register(registry: &mut Registry) {
                             .ok_or_else(|| format!("there is no primitive group `{name}`"))?,
                     ),
                 };
-                let coded = run_per_prim(c.program("where"), &geo, &prim_centres(&geo), &prim_normals(&geo), "blast")?;
+                let coded = run_per_prim(c.program("where"), &geo, || (prim_centres(&geo), prim_normals(&geo)), "blast")?;
                 let invert = c.bool("invert");
                 let keep: Vec<u32> = (0..geo.num_prims() as u32)
                     .filter(|&i| {
@@ -634,17 +640,20 @@ fn from_rows(rows: &[[f32; 4]], ty: AttribType) -> Column {
 fn run_per_prim(
     program: &wurld_graph::Program,
     geo: &Geometry,
-    centres: &[Vec3],
-    normals: &[Vec3],
+    columns: impl FnOnce() -> (Vec<Vec3>, Vec<Vec3>),
     result: &str,
 ) -> Result<Option<Vec<f32>>, CookError> {
+    if program.source().trim().is_empty() {
+        return Ok(None);
+    }
     let mut attribs = geo.prims().clone();
-    attribs.set(names::P, centres.to_vec())?;
-    attribs.set(names::N, normals.to_vec())?;
+    let (centres, normals) = columns();
+    attribs.set(names::P, centres)?;
+    attribs.set(names::N, normals)?;
     attribs.remove(result);
     program.run(&mut attribs)?;
-    Ok(match attribs.column(result) {
-        Some(Column::F32(v)) => Some(v.to_vec()),
+    Ok(match attribs.remove(result) {
+        Some(Column::F32(v)) => Some(Arc::unwrap_or_clone(v)),
         Some(Column::I32(v)) => Some(v.iter().map(|&x| x as f32).collect()),
         _ => None,
     })
@@ -877,6 +886,11 @@ mod tests {
         };
         let open = cook_geometry(&graph(r#"{ "group": "top" }"#));
         assert_eq!((open.num_prims(), open.num_points()), (5, 8));
+        let empty = cook_geometry(&graph(r#"{ "where": "   " }"#));
+        assert_eq!(empty.num_prims(), 6);
+        let integer = cook_geometry(&graph(r#"{ "where": "i@blast = @N.y > 0.5;" }"#));
+        assert_eq!(integer.num_prims(), open.num_prims());
+        assert_eq!(integer.positions(), open.positions());
         let lid = cook_geometry(&graph(r#"{ "group": "top", "invert": true }"#));
         assert_eq!((lid.num_prims(), lid.num_points()), (1, 4));
         lid.validate().unwrap();

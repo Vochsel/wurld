@@ -1,6 +1,6 @@
 //! Device set-up, pipelines and the frame.
 
-use crate::cull::{Culling, Lens, Selection, Stock, frustum_planes, in_view, select};
+use crate::cull::{Culling, Lens, Selection, Stock, frustum_planes, in_view, select_clipped};
 use crate::field::{CanopyField, CloudField, WaterLevels};
 use crate::fx::{self, Targets, Timer};
 use crate::scene::{
@@ -125,36 +125,43 @@ struct View {
     /// The instances on the GPU, in a buffer that only grows.
     buffer: Option<wgpu::Buffer>,
     key: Option<(Culling, u64)>,
+    planes: Vec<Vec4>,
 }
 
 impl View {
     /// How far the camera has moved since this was chosen, as a share of the margin it was
     /// chosen with. From 1 on, something in view may be missing.
-    fn age(&self, culling: &Culling, version: u64) -> f32 {
+    fn age(&self, culling: &Culling, planes: &[Vec4], version: u64) -> f32 {
         let Some((was, of)) = &self.key else {
             return f32::INFINITY;
         };
-        let turned = match (was.lens, culling.lens) {
-            (Lens::Perspective, Lens::Perspective) => {
-                let forward = |c: &Culling| c.matrix.row(3).truncate().normalize_or_zero();
-                forward(was).distance(forward(culling))
-            }
-            // A cascade follows the camera: its place in the world, in half its width.
-            (Lens::Parallel(a), Lens::Parallel(b)) if (a / b - 1.0).abs() < 0.02 => (was.matrix.w_axis
-                - culling.matrix.w_axis)
-                .truncate()
-                .abs()
-                .max_element(),
-            _ => f32::INFINITY,
-        };
         let same = *of == version
+            && planes.len() == self.planes.len()
             && (was.pixels / culling.pixels - 1.0).abs() < 0.15
             && (was.budget, was.limit, was.finest) == (culling.budget, culling.limit, culling.finest);
-        if same {
-            (was.eye.distance(culling.eye) / was.margin[0]).max(turned / was.margin[1])
-        } else {
-            f32::INFINITY
+        if !same {
+            return f32::INFINITY;
         }
+        // Compare the actual side planes. Looking only at the camera's
+        // forward vector misses a roll, a wider lens or a changing aspect.
+        let travel = was.eye.distance(culling.eye);
+        let mut age = travel / was.margin[0];
+        for (&old, &new) in self.planes.iter().zip(planes) {
+            let turn = old.truncate().distance(new.truncate());
+            match (was.lens, culling.lens) {
+                (Lens::Perspective, Lens::Perspective) => {
+                    let offset = new.dot(culling.eye.extend(1.0)) - old.dot(was.eye.extend(1.0));
+                    age = age.max((travel + offset) / was.margin[0]).max(turn / was.margin[1]);
+                }
+                (Lens::Parallel(a), Lens::Parallel(b)) if turn <= 1e-6 && (a / b - 1.0).abs() < 0.02 => {
+                    // A translated or enlarged light-space footprint only
+                    // needs another list once it reaches the cached border.
+                    age = age.max((new.w - old.w) / was.plane_margin(0.0));
+                }
+                _ => return f32::INFINITY,
+            }
+        }
+        age
     }
 
     /// Chooses anew. `others` are the draws that other views have in them.
@@ -164,9 +171,11 @@ impl View {
         queue: &wgpu::Queue,
         scene: &mut GpuScene,
         culling: Culling,
+        planes: Vec<Vec4>,
         others: &HashSet<u32>,
     ) {
         self.key = Some((culling, scene.instance_version));
+        self.planes = planes;
         loop {
             let stocks: Vec<Stock> = scene
                 .draws
@@ -177,7 +186,7 @@ impl View {
                     patches: &scene.mesh(draw.mesh).patches,
                 })
                 .collect();
-            select(&stocks, &culling, &mut self.chosen);
+            select_clipped(&stocks, &culling, &self.planes, &mut self.chosen);
             // Wood seen from near for the first time comes with simpler copies: choose again.
             let runs = &self.chosen.runs;
             let mine: HashSet<u32> = runs.iter().map(|r| r.draw).collect();
@@ -507,6 +516,134 @@ struct Cascades {
     far: [f32; CASCADES],
     texel: [f32; CASCADES],
     count: usize,
+}
+
+/// Four world-space corners at a given forward depth in a perspective
+/// view. The reflected view has the same convention, including overscan.
+fn view_corners(eye: Vec3, matrix: Mat4, depth: f32) -> [Vec3; 4] {
+    let axis = |row| {
+        let v = matrix.row(row).truncate();
+        v / v.length_squared().max(1e-16)
+    };
+    let centre = eye + matrix.row(3).truncate() * depth;
+    let (right, up) = (axis(0) * depth, axis(1) * depth);
+    [
+        centre - right - up,
+        centre + right - up,
+        centre + right + up,
+        centre - right + up,
+    ]
+}
+
+/// Receivers in the reflected camera still choose their cascade by depth
+/// in the main camera. Clip all eight edges of the mirror pyramid against
+/// that depth interval. Its vertices and the new edge intersections span
+/// the entire set of possible reflection samples, including wave deflection.
+fn mirror_receivers(
+    points: &mut Vec<Vec3>,
+    main: &Culling,
+    mirror: crate::reflection::Mirror,
+    far: f32,
+    start: f32,
+    end: f32,
+) {
+    let depth = |p: Vec3| main.matrix.row(3).truncate().dot(p - main.eye);
+    let corners = view_corners(mirror.eye, mirror.matrix, far);
+    for i in 0..4 {
+        let a = corners[i];
+        let da = depth(a);
+        if (start..=end).contains(&da) {
+            points.push(a);
+        }
+        for b in [mirror.eye, corners[(i + 1) % 4]] {
+            let db = depth(b);
+            for split in [start, end] {
+                if (da < split && split < db) || (db < split && split < da) {
+                    points.push(a.lerp(b, (split - da) / (db - da)));
+                }
+            }
+        }
+    }
+    if (start..=end).contains(&depth(mirror.eye)) {
+        points.push(mirror.eye);
+    }
+}
+
+/// Keep every possible shadow ray, including the sky portion of the
+/// camera frustum used for mist. In light space rays travel along Z,
+/// so a receiver's XY bounds also enclose all its off-camera casters.
+fn caster_planes(
+    cascades: &Cascades,
+    i: usize,
+    main: &Culling,
+    mirror: Option<crate::reflection::Mirror>,
+    mirror_far: f32,
+) -> Vec<Vec4> {
+    let mut planes = frustum_planes(&cascades.matrices[i]);
+    if planes.len() != 6 {
+        return planes;
+    }
+    // Cover the full overlap in shadow_lookup, including the first
+    // sample of the air march in front of the camera's near plane.
+    let previous = if i > 0 { cascades.far[i - 1] } else { 0.0 };
+    let earlier = if i > 1 { cascades.far[i - 2] } else { 0.0 };
+    let start = previous - 0.12 * (previous - earlier);
+    let end = cascades.far[i];
+    let mut points = Vec::with_capacity(24);
+    for depth in [start, end] {
+        points.extend(view_corners(main.eye, main.matrix, depth));
+    }
+    if let Some(m) = mirror {
+        // sun_shadow_one clamps the slice number rather than rejecting
+        // samples in front of the first or beyond the last split.
+        let lo = if i == 0 { f32::NEG_INFINITY } else { start };
+        let hi = if i + 1 == cascades.count { f32::INFINITY } else { end };
+        mirror_receivers(&mut points, main, m, mirror_far, lo, hi);
+    }
+
+    // Support the projected frustum in eight directions. No near Z
+    // plane is added: a low sun can pick up a caster a long way away.
+    let (x, y) = (planes[0].truncate(), planes[2].truncate());
+    for axis in [x + y, x - y] {
+        let axis = axis.normalize();
+        planes.push(axis.extend(f32::INFINITY));
+        planes.push((-axis).extend(f32::INFINITY));
+    }
+    // The largest disc is 4.5 texels. Include the bilinear taps, normal
+    // offset, subpixel jitter and the half-resolution mist samples.
+    let padding = 8.0 * cascades.texel[i] + 2.0 * end / main.pixels.max(1.0);
+    for (index, plane) in planes.iter_mut().enumerate() {
+        if index == 4 {
+            continue;
+        }
+        let axis = plane.truncate();
+        let support = points.iter().map(|p| -axis.dot(*p)).fold(f32::NEG_INFINITY, f32::max);
+        plane.w = plane.w.min(support + padding);
+    }
+    planes
+}
+
+/// The cached selection's padded XY bounds, expressed in this frame's
+/// texels. The atlas keeps its original projection and texel alignment.
+fn shadow_window(view: &View, matrix: Mat4, size: u32) -> [u32; 4] {
+    let full = [0, 0, size, size];
+    let Some((was, _)) = &view.key else {
+        return full;
+    };
+    let planes = frustum_planes(&matrix);
+    if planes.len() < 4 || view.planes.len() < 4 {
+        return full;
+    }
+    let pixels = 0.5 * size as f32 * matrix.row(0).truncate().length();
+    let [left, right, bottom, top] = [0, 1, 2, 3].map(|i| {
+        ((planes[i].w - view.planes[i].w - was.plane_margin(0.0)) * pixels)
+            .floor()
+            .clamp(0.0, size as f32) as u32
+    });
+    if left + right >= size || top + bottom >= size {
+        return full;
+    }
+    [left, top, size - left - right, size - top - bottom]
 }
 
 /// Protect the resolution of the three inner maps when extending the landscape map.
@@ -2326,6 +2463,10 @@ impl Inner {
         let first = was_plain == Mat4::ZERO;
         let speed = if first { 0.0 } else { was_eye.distance(camera.position) };
         let spin = if first { 0.0 } else { was_forward.distance(forward) };
+        // An idle view only needs a narrow guard for the jittered edges,
+        // wind and the first camera movement. Retain a larger travel
+        // margin when the camera is moving through the landscape.
+        let guard = (2.0 / width.min(height).max(1) as f32).max(0.015);
         let culling = Culling {
             matrix: plain,
             lens: Lens::Perspective,
@@ -2336,22 +2477,26 @@ impl Inner {
             finest,
             coarsest: finest * 0.25,
             margin: if resting || first {
-                [1.0, 0.1]
+                [1.0, guard]
             } else {
-                [(speed * 10.0).clamp(1.0, 15.0), (spin * 10.0).clamp(0.1, 0.4)]
+                [
+                    (speed * 10.0).clamp(1.0, 15.0),
+                    guard.max((spin * 10.0).clamp(0.045, 0.4)),
+                ]
             },
         };
         self.scene.update_grass(camera.position, culling.margin[0]);
         let version = self.scene.instance_version;
         // One view a frame is renewed before it has to be.
         let mut spare = true;
-        let mut renew = |view: &View, culling: &Culling| {
-            let age = view.age(culling, version);
+        let mut renew = |view: &View, culling: &Culling, planes: &[Vec4]| {
+            let age = view.age(culling, planes, version);
             let exact = view.key.is_some_and(|(was, of)| {
                 of == version
                     && was.matrix == culling.matrix
                     && was.margin == culling.margin
                     && was.pixels == culling.pixels
+                    && view.planes == planes
             });
             if age >= 0.9 || (resting && !exact) {
                 return true;
@@ -2366,9 +2511,10 @@ impl Inner {
                 .flat_map(|v| v.chosen.runs.iter().map(|r| r.draw))
                 .collect()
         };
-        if renew(&self.views[0], &culling) {
+        let planes = frustum_planes(&plain);
+        if renew(&self.views[0], &culling, &planes) {
             let others = others(&self.views, 0);
-            self.views[0].cull(&self.device, &self.queue, &mut self.scene, culling, &others);
+            self.views[0].cull(&self.device, &self.queue, &mut self.scene, culling, planes, &others);
         }
         // Leaves thin out in the shaders by the detail the view settled for.
         let small = culling.pixels * self.views[0].chosen.detail;
@@ -2392,12 +2538,17 @@ impl Inner {
             .as_ref()
             .filter(|_| !visible_water.is_empty())
             .and_then(|_| self.surfaces.mirror(camera.position, plain));
+        let mirror_far = if self.settings.quality == Quality::High {
+            480.0
+        } else {
+            280.0
+        };
         if let Some(m) = mirror {
             use crate::reflection::OVERSCAN;
             let high = self.settings.quality == Quality::High;
             let mut matrix = m.matrix;
             // A finite far plane keeps distant terrain and forest out of the reflection.
-            let far = if high { 480.0 } else { 280.0 };
+            let far = mirror_far;
             let z = (matrix.row(2) - matrix.row(3) * (near / far)) / (1.0 - (near / far).min(0.99));
             matrix.x_axis.z = z.x;
             matrix.y_axis.z = z.y;
@@ -2414,10 +2565,14 @@ impl Inner {
                 coarsest: 0.14,
                 ..culling
             };
-            if renew(&self.views[MIRROR], &local) {
+            // The reflected fragment shader already discards everything
+            // under the local plane. Reject entire runs and patches first.
+            let mut planes = frustum_planes(&matrix);
+            planes.push(Vec3::Y.extend(0.018 - m.level));
+            if renew(&self.views[MIRROR], &local, &planes) {
                 self.reflection_frame = None;
                 let others = others(&self.views, MIRROR);
-                self.views[MIRROR].cull(&self.device, &self.queue, &mut self.scene, local, &others);
+                self.views[MIRROR].cull(&self.device, &self.queue, &mut self.scene, local, planes, &others);
             }
             uniform.mirror = [
                 m.level,
@@ -2431,6 +2586,11 @@ impl Inner {
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
         let mut shadow_frame = [ShadowUniform::zeroed(); CASCADES];
         for (i, shadow) in shadow_frame.iter_mut().enumerate().take(cascades.count) {
+            let planes = caster_planes(&cascades, i, &culling, mirror, mirror_far);
+            // Parallel bounds move in metres, including at points close
+            // to the camera. Use the cascade radius for angular travel.
+            let radius = 0.5 * cascades.texel[i] * self.shadow_size as f32;
+            let sweep = culling.margin[1].min(0.10) * radius;
             let culling = Culling {
                 matrix: cascades.matrices[i],
                 lens: Lens::Parallel(1.0 / cascades.texel[i]),
@@ -2439,12 +2599,13 @@ impl Inner {
                 limit: limit / 2,
                 finest: 1.0,
                 coarsest: 0.1,
+                margin: [culling.margin[0], sweep],
                 ..culling
             };
-            if renew(&self.views[1 + i], &culling) {
+            if renew(&self.views[1 + i], &culling, &planes) {
                 self.shadow_frame = None;
                 let others = others(&self.views, 1 + i);
-                self.views[1 + i].cull(&self.device, &self.queue, &mut self.scene, culling, &others);
+                self.views[1 + i].cull(&self.device, &self.queue, &mut self.scene, culling, planes, &others);
             }
             *shadow = ShadowUniform {
                 view_proj: cascades.matrices[i].to_cols_array_2d(),
@@ -2550,6 +2711,13 @@ impl Inner {
                 let mut masked = false;
                 pass.set_pipeline(&self.pipelines.shadow[0]);
                 pass.set_viewport((i % 2) as f32 * size, (i / 2) as f32 * size, size, size, 0.0, 1.0);
+                let [x, y, w, h] = shadow_window(&self.views[1 + i], cascades.matrices[i], self.shadow_size);
+                pass.set_scissor_rect(
+                    x + (i as u32 % 2) * self.shadow_size,
+                    y + (i as u32 / 2) * self.shadow_size,
+                    w,
+                    h,
+                );
                 pass.set_bind_group(0, &self.shadow_bind_group, &[i as u32 * self.shadow_stride]);
                 if let Some(actors) = &self.actors {
                     stats.draw_calls += actors.draw(&mut pass, cascades.matrices[i], true).1;
@@ -3270,6 +3438,102 @@ impl Inner {
 #[cfg(test)]
 mod renderer_tests {
     use super::*;
+
+    fn camera_view() -> Culling {
+        Culling {
+            matrix: projection(52.0, 1.2, 0.1),
+            lens: Lens::Perspective,
+            eye: Vec3::ZERO,
+            pixels: 700.0,
+            budget: 0,
+            limit: 0,
+            finest: 1.0,
+            coarsest: 0.25,
+            margin: [1.0, 0.015],
+        }
+    }
+
+    #[test]
+    fn cached_view_catches_roll_and_lens_changes() {
+        let main = camera_view();
+        let view = View {
+            key: Some((main, 7)),
+            planes: frustum_planes(&main.matrix),
+            ..View::default()
+        };
+        assert_eq!(view.age(&main, &view.planes, 7), 0.0);
+        let roll = Mat4::from_cols(Vec4::Y, -Vec4::X, Vec4::Z, Vec4::W);
+        for matrix in [
+            main.matrix * roll,
+            projection(56.0, 1.2, 0.1),
+            projection(52.0, 1.4, 0.1),
+        ] {
+            let next = Culling { matrix, ..main };
+            assert!(view.age(&next, &frustum_planes(&matrix), 7) > 1.0);
+        }
+    }
+
+    #[test]
+    fn shadow_bounds_keep_filtered_casters_for_both_cameras_and_overlap() {
+        use crate::reflection::{Mirror, OVERSCAN};
+        let main = camera_view();
+        let mirror = Mirror {
+            level: -1.0,
+            strength: 1.0,
+            eye: -2.0 * Vec3::Y,
+            matrix: Mat4::from_scale(Vec3::new(OVERSCAN, OVERSCAN, 1.0))
+                * main.matrix
+                * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0)),
+        };
+        // An overhead sun. A tall branch can lie entirely offscreen.
+        let rotation = Mat4::from_cols(Vec4::X, Vec4::Z, -Vec4::Y, Vec4::W);
+        let matrix = orthographic(-100.0, 100.0, -100.0, 100.0, -300.0, 300.0) * rotation;
+        let cascades = Cascades {
+            matrices: [matrix; CASCADES],
+            far: [10.0, 30.0, 55.0, 80.0],
+            texel: [200.0 / 1024.0; CASCADES],
+            count: CASCADES,
+        };
+        let shadow = Culling {
+            lens: Lens::Parallel(1.0 / cascades.texel[1]),
+            matrix,
+            margin: [1.0, 2.0],
+            ..main
+        };
+        let view = View {
+            key: Some((shadow, 3)),
+            planes: caster_planes(&cascades, 1, &main, Some(mirror), 90.0),
+            ..View::default()
+        };
+        let [x, y, w, h] = shadow_window(&view, matrix, 1024);
+        assert!(w < 600 && h < 600);
+        for depth in [8.8, 21.0, 30.0] {
+            for (eye, projection) in [(main.eye, main.matrix), (mirror.eye, mirror.matrix)] {
+                for p in view_corners(eye, projection, depth) {
+                    let caster = (p + 150.0 * Vec3::Y + 6.0 * cascades.texel[1] * Vec3::X).extend(1.0);
+                    assert!(view.planes.iter().all(|plane| plane.dot(caster) >= -1e-4));
+                    let clip = matrix * caster;
+                    let px = (clip.x * 0.5 + 0.5) * 1024.0;
+                    let py = (0.5 - clip.y * 0.5) * 1024.0;
+                    assert!((x as f32..(x + w) as f32).contains(&px));
+                    assert!((y as f32..(y + h) as f32).contains(&py));
+                }
+            }
+        }
+        let outside = Vec4::new(60.0, 0.0, -22.0, 1.0);
+        assert!(frustum_planes(&matrix).iter().all(|plane| plane.dot(outside) > 0.0));
+        assert!(view.planes.iter().any(|plane| plane.dot(outside) < 0.0));
+        let mut moved = view.planes.clone();
+        moved[0].w += 1.5;
+        assert!(view.age(&shadow, &moved, 3) < 1.0);
+        let translated = Culling {
+            eye: 1.5 * Vec3::X,
+            ..shadow
+        };
+        assert!(view.age(&translated, &moved, 3) > 1.0);
+        moved[0].w += 2.0;
+        assert!(view.age(&shadow, &moved, 3) > 1.0);
+    }
 
     #[test]
     fn small_views_scale_the_soft_budget_only() {

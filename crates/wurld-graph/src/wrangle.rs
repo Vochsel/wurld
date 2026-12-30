@@ -1,6 +1,6 @@
 //! Running per-element code over attributes.
 
-use crate::expr::{ExprValue, Program};
+use crate::expr::{ExprValue, Program, numeric::Plan};
 use wurld_core::{AttribSet, AttribType, Column, StrColumn, Vec2, Vec3};
 
 /// The values a program writes to one attribute, in the attribute's type.
@@ -13,12 +13,12 @@ enum Output {
 }
 
 impl Output {
-    fn new(ty: AttribType, name: &str) -> Result<Self, String> {
+    fn new(ty: AttribType, name: &str, count: usize) -> Result<Self, String> {
         Ok(match ty {
-            AttribType::F32 => Output::F32(Vec::new()),
-            AttribType::I32 => Output::I32(Vec::new()),
-            AttribType::Vec2 => Output::Vec2(Vec::new()),
-            AttribType::Vec3 => Output::Vec3(Vec::new()),
+            AttribType::F32 => Output::F32(Vec::with_capacity(count)),
+            AttribType::I32 => Output::I32(Vec::with_capacity(count)),
+            AttribType::Vec2 => Output::Vec2(Vec::with_capacity(count)),
+            AttribType::Vec3 => Output::Vec3(Vec::with_capacity(count)),
             AttribType::Str => Output::Str(StrColumn::default()),
             AttribType::Vec4 => return Err(format!("@{name} is vec4, which code cannot write yet")),
         })
@@ -171,7 +171,26 @@ impl Program {
     ) -> Result<Vec<Option<Output>>, String> {
         let mut outputs: Vec<Option<Output>> = self.slots.iter().map(|_| None).collect();
         let mut values = vec![ExprValue::Num(0.0); self.slots.len()];
-        for i in range {
+        let count = range.len();
+        let writers: Vec<_> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.is_attr && s.written)
+            .collect();
+        let mut plan = if count >= 128 {
+            Plan::new(self, inputs, len)
+        } else {
+            None
+        };
+        let mut evaluate = |i: usize, values: &mut [ExprValue]| -> Result<(), String> {
+            if let Some(plan) = &mut plan {
+                plan.run(i, inputs);
+                for &(s, _) in &writers {
+                    values[s] = plan.output(s);
+                }
+                return Ok(());
+            }
             for (s, slot) in self.slots.iter().enumerate() {
                 values[s] = match (&inputs[s], slot.name.as_str()) {
                     (Some(column), _) => read(column, i),
@@ -183,7 +202,7 @@ impl Program {
                 };
             }
             for statement in &self.statements {
-                let value = statement.eval(&values).map_err(|e| format!("element {i}: {e}"))?;
+                let value = statement.eval(values).map_err(|e| format!("element {i}: {e}"))?;
                 let target = &mut values[statement.slot];
                 match (statement.component, value) {
                     (None, value) => *target = value,
@@ -208,10 +227,11 @@ impl Program {
                     }
                 }
             }
-            for (s, slot) in self.slots.iter().enumerate() {
-                if !(slot.is_attr && slot.written) {
-                    continue;
-                }
+            Ok(())
+        };
+        for i in range {
+            evaluate(i, &mut values)?;
+            for &(s, slot) in &writers {
                 if outputs[s].is_none() {
                     let ty = match (types.get(s).copied().flatten(), &inputs[s], slot.hint, &values[s]) {
                         (Some(settled), _, _, _) => settled,
@@ -221,7 +241,7 @@ impl Program {
                         (None, None, None, ExprValue::Vec3(_)) => AttribType::Vec3,
                         (None, None, None, ExprValue::Str(_)) => AttribType::Str,
                     };
-                    outputs[s] = Some(Output::new(ty, &slot.name)?);
+                    outputs[s] = Some(Output::new(ty, &slot.name, count)?);
                 }
                 let output = outputs[s].as_mut().expect("the output was just created");
                 output
@@ -276,6 +296,63 @@ mod tests {
             run("@P = sqrt('x')"),
             "element 0: sqrt(): expected a number or vector, found a string"
         );
+    }
+
+    #[test]
+    fn numeric_rows_match_interpreted_rows_bit_for_bit() {
+        let len = 257;
+        let mut points = AttribSet::with_len(len);
+        let positions: Vec<_> = (0..len)
+            .map(|i| Vec3::new(i as f32 * -0.125, (i % 13) as f32 - 6.0, (i % 3) as f32))
+            .collect();
+        points.set("P", positions).unwrap();
+        points.set("uv", vec![Vec2::new(0.123, -0.0); len]).unwrap();
+        points.set("id", (0..len as i32).collect::<Vec<_>>()).unwrap();
+        points.set("weight", vec![0.7f32; len]).unwrap();
+        let mut program = Program::parse(
+            "p = @P; d = length(vec3(p.x + 4, 0, p.z - 1)); j = @id % 3;
+             hit = d < 6 || (j != 0 && abs(p.y) <= 3);
+             k = smoothstep(5, -2, d) + max(0, min(@weight, noise(p)));
+             h = hit ? (j ? fbm(p * $F, 2) : k) : clamp(sin(d) + cos(p.x), 0, 1);
+             c = lerp(0.12, vec3(k, h, 0.91), h); c = j >= 1 ? c : c * k;
+             @Cd = c; @P.y += @Cd.y; @uv = @uv + p * 0.2; @mask = !hit;
+             @a.z = @ptnum / @numelem; i@v = (@elemnum > 71) + (j == 0);
+             @neg = -@uv.x; @cut = (d - h) ^ 2;",
+        )
+        .unwrap();
+        program.bind(&mut |_| Ok(ExprValue::Num(0.21))).unwrap();
+        let inputs: Vec<_> = program.slots.iter().map(|s| points.column(&s.name).cloned()).collect();
+        assert!(Plan::new(&program, &inputs, len).is_some());
+        let batch = program.run_range(&inputs, 0..len, len, &[]).unwrap();
+        for i in 0..len {
+            // One-row runs always use the original evaluator. Give each
+            // row the true index and column length, including built-ins.
+            let single = program.run_range(&inputs, i..i + 1, len, &[]).unwrap();
+            for (batch, row) in batch.iter().zip(&single) {
+                match (batch, row) {
+                    (None, None) => {}
+                    (Some(Output::I32(a)), Some(Output::I32(b))) => assert_eq!(a[i], b[0]),
+                    (Some(Output::F32(a)), Some(Output::F32(b))) => assert_eq!(a[i].to_bits(), b[0].to_bits()),
+                    (Some(Output::Vec2(a)), Some(Output::Vec2(b))) => {
+                        assert_eq!(a[i].to_array().map(f32::to_bits), b[0].to_array().map(f32::to_bits));
+                    }
+                    (Some(Output::Vec3(a)), Some(Output::Vec3(b))) => {
+                        assert_eq!(a[i].to_array().map(f32::to_bits), b[0].to_array().map(f32::to_bits));
+                    }
+                    _ => panic!("different output types at row {i}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dynamic_branch_keeps_its_original_short_circuit_and_diagnostic() {
+        let mut points = AttribSet::with_len(200);
+        let run = |code: &str, points: &mut AttribSet| Program::parse(code).unwrap().run(points);
+        run("@ok = 1 || sqrt('unused');", &mut points).unwrap();
+        let error = run("@test = @ptnum < 137 ? 1 : 'oops';", &mut points).unwrap_err();
+        assert_eq!(error, "element 137: cannot store a string in @test");
+        assert!(!points.has("test"));
     }
     #[test]
     fn long_columns_give_the_same_result_in_pieces() {
