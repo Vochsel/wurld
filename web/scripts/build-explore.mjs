@@ -4,6 +4,10 @@ import { copyFileSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
+import { landscapePass } from './landscape.mjs'
+import { forestPass } from './forest.mjs'
+import { stonePass } from './stone.mjs'
+import { swardPass } from './sward.mjs'
 
 const web = fileURLToPath(new URL('../', import.meta.url))
 const source = resolve(web, '../legacy')
@@ -52,7 +56,7 @@ function displayPass() {
 await build({
   root: join(web, 'src/explore'),
   configFile: false,
-  plugins: [displayPass()],
+  plugins: [displayPass(), landscapePass(source), stonePass(source), swardPass(), forestPass()],
   base: './',
   publicDir: join(source, 'public'),
   // Imports from outside web/ must resolve to the packages in web/package-lock.json.
