@@ -171,6 +171,13 @@ try {
     const rested = await L(page, 'v.cooks + v.frames')
     await page.waitForTimeout(2000)
     check((await L(page, 'v.cooks + v.frames')) === rested, 'off screen it stops cooking and drawing')
+    const bridge = page.locator('.stills a[href="viewer.html?world=teven&view=bridge"] img')
+    await bridge.scrollIntoViewIfNeeded()
+    check(await bridge.evaluate(async (image) => {
+      await image.decode()
+      return image.naturalWidth === 1280 && image.naturalHeight === 720
+    }), 'the course still loads and links to its bridge camera')
+    check(await page.locator('a[href*="world=the-cast"], img[src$="/cast.webp"]').count() === 0, 'the gallery has no cast preview or link')
     const links = await page.locator('a[href^="studio.html"], a[href^="viewer.html"]').count()
     check(links >= 8 && (await page.locator('a[href^="/"]').count()) === 0, `links to the studio and viewer are relative (${links})`)
     await page.context().close()

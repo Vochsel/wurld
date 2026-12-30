@@ -1,6 +1,6 @@
 # WURLD
 
-WURLD makes 3D places, trees, characters and films from code. You write a short script, the engine grows a scene from it, and you look at it in realtime or path trace it for film. It is written in Rust and runs natively and in the browser through WebAssembly.
+WURLD makes 3D places, trees and films from code. You write a short script, the engine grows a scene from it, and you look at it in realtime or path trace it for film. It is written in Rust and runs natively and in the browser through WebAssembly.
 
 ![A stony creek between a meadow and rainforest](web/public/landing/fernwater.webp)
 
@@ -57,11 +57,12 @@ wurld make tiny && wurld review tiny         # a whole film in a few seconds, th
 - **Places:** a river valley, a real golf course, a canyon, an alpine lake, a snowy wood and a corner pub in Sydney with its rooms and street.
 - **Assets:** 88 parametric plants, rocks, buildings, vehicles and pieces of furniture, each a graph with its own controls.
 - **Trees** grown year by year, with wind that travels through a wood and bends them limb by limb.
-- **Characters** with skin, hair, fur and knitwear, who walk, act and speak.
-- **Films:** `wurld make` takes a brief and a story through layout, acting, animation, effects, lighting, render, grade, edit, sound and checks. [Pip and Moss](library/productions/pip-and-moss) is the longest so far, at 35 seconds.
+- **Films** built with `wurld make`, from the brief and story through layout, animation, effects, lighting, render, grade, edit, sound and checks.
 - **[Skills](.agents/skills)** that teach an agent each job: story, place, asset, animation, effects, camera, render and review.
 
-![Six characters in a studio](web/public/landing/cast.webp)
+![A stone bridge and its reflection at Teven Golf Course](web/public/landing/teven.webp)
+
+*The [Teven course](library/places/teven/place.json) in the realtime renderer. [Map and survey credits](web/public/credits.html#teven).*
 
 ## Where it is going
 

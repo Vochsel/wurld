@@ -1,7 +1,7 @@
 # Pictures on the landing page
 
-All of these were made with WURLD from scripts and graphs in `library/` and are released under
-CC0 1.0 (public domain dedication), like the library files they come from.
+These pictures were made with WURLD from scripts and graphs in `library/`. The Teven image
+uses the survey data credited below. The other pictures are released under CC0 1.0.
 
 | File | Source |
 | --- | --- |
@@ -9,6 +9,6 @@ CC0 1.0 (public domain dedication), like the library files they come from.
 | `fernwater.webp` | `library/places/fernwater` |
 | `oak-crown.webp` | `library/assets/plant/english-oak.json` |
 | `teddys.webp` | an interior study built from the library's building parts |
-| `cast.webp` | `library/places/the-cast` |
+| `teven.webp` | `library/places/teven/place.json`, bridge camera, WebGPU at high quality. [Map, elevation and canopy data credits](../credits.html#teven). |
 | `warrenview.webp` | `library/places/warrenview` |
 | `redwall.webp` | `library/places/redwall` |

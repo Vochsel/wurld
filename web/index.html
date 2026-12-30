@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#3f6ea8" />
-    <meta name="description" content="WURLD is a Rust and WebAssembly engine that makes 3D places, trees, characters and films from short scripts. The picture at the top of this page is the engine running." />
+    <meta name="description" content="Grow trees, build 3D places and make films from short scripts. Try WURLD’s Rust and WebAssembly engine in your browser." />
     <title>WURLD: places, trees and films from code</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f4f7e4' stroke-width='1.4'%3E%3Crect width='24' height='24' rx='5' fill='%23152721' stroke='none'/%3E%3Cg transform='rotate(-24 12 12)'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Cellipse cx='12' cy='12' rx='3.8' ry='8'/%3E%3Cellipse cx='12' cy='12' rx='8' ry='2.9'/%3E%3C/g%3E%3C/svg%3E" />
     <link rel="preload" as="image" href="landing/oak-poster.webp" />
@@ -29,7 +29,7 @@
       </nav>
       <div class="lede">
         <h1>A world, written as&nbsp;code.</h1>
-        <p>WURLD is a Rust and WebAssembly engine that makes places, trees, characters and whole films from short scripts. This oak is not a video. The engine is running in this page, and the script below is what it runs.</p>
+        <p>WURLD turns short scripts into landscapes, buildings and films. Its Rust engine runs in your browser through WebAssembly. Change the numbers below to grow this oak in real time.</p>
       </div>
       <section class="script" aria-labelledby="script-name">
         <p class="file" id="script-name"><span>library/places/landing-oak/place.js</span> <a href="studio.html?open=landing-oak">Open in the studio</a></p>
@@ -50,10 +50,10 @@
           <p>Everything here was made by scripts in the library and drawn by the engine's own renderers.</p>
         </div>
         <div class="stills">
-          <figure class="s-a"><a href="viewer.html?world=fernwater"><img loading="lazy" src="landing/fernwater.webp" width="960" height="540" alt="A stony creek running between a grassy bank and rainforest." /></a><figcaption><b>Fernwater.</b> A creek invented from a seed: terrain, water, stones and forest. <a href="viewer.html?world=fernwater">Visit it</a></figcaption></figure>
-          <figure class="s-b"><img loading="lazy" src="landing/oak-crown.webp" width="800" height="800" alt="The crown of an oak against the sky, seen from below." /><figcaption><b>A grown oak.</b> Simulated year by year: light, vigour, shedding and sag.</figcaption></figure>
+          <figure class="s-a"><a href="viewer.html?world=fernwater"><img loading="lazy" src="landing/fernwater.webp" width="960" height="540" alt="A stony creek running between a grassy bank and rainforest." /></a><figcaption><b>Fernwater.</b> A creek and a forest grown from one seed. <a href="viewer.html?world=fernwater">Visit it</a></figcaption></figure>
+          <figure class="s-b"><img loading="lazy" src="landing/oak-crown.webp" width="800" height="800" alt="The crown of an oak against the sky, seen from below." /><figcaption><b>A grown oak.</b> Each year, branches compete for light.</figcaption></figure>
           <figure class="s-c"><img loading="lazy" src="landing/teddys.webp" width="960" height="540" alt="A bar interior with brick walls, timber tables and green stools." /><figcaption><b>An interior.</b> Walls, joinery, furniture and lamps, all from parts.</figcaption></figure>
-          <figure class="s-d"><a href="viewer.html?world=the-cast"><img loading="lazy" src="landing/cast.webp" width="1280" height="720" alt="Six stylised characters standing in a row and waving." /></a><figcaption><b>The cast.</b> Characters with hair, fur and knitwear made of strands. <a href="viewer.html?world=the-cast">Meet them</a></figcaption></figure>
+          <figure class="s-d"><a href="viewer.html?world=teven&amp;view=bridge"><img loading="lazy" src="landing/teven.webp" width="1280" height="720" alt="A stone footbridge arches over a rocky creek at Teven Golf Course." /></a><figcaption><b>Teven.</b> A golf course in NSW, rebuilt from survey data. <a href="viewer.html?world=teven&amp;view=bridge">Visit it</a> · <a href="credits.html#teven">Data credits</a></figcaption></figure>
           <figure class="s-e"><a href="viewer.html?world=warrenview"><img loading="lazy" src="landing/warrenview.webp" width="960" height="540" alt="A two-storey corner hotel at dusk with a red car passing." /></a><figcaption><b>Warren View.</b> A real street corner rebuilt from survey and map data. <a href="viewer.html?world=warrenview">Visit it</a></figcaption></figure>
           <figure class="s-f"><a href="viewer.html?world=redwall"><img loading="lazy" src="landing/redwall.webp" width="960" height="540" alt="A desert canyon with banded red cliffs and a sandy floor." /></a><figcaption><b>Redwall.</b> A canyon of banded rock over a sand floor. <a href="viewer.html?world=redwall">Visit it</a></figcaption></figure>
         </div>
@@ -96,8 +96,7 @@ wurld review tiny    <span># framing, feet on the ground, continuity, pacing</sp
             <ul>
               <li>The story is still written by a person or an agent. The pipeline starts from it.</li>
               <li>In the realtime renderer lamps cast no shadows, and glass mirrors the sky but not the room.</li>
-              <li>WebGPU in a browser is untested on real hardware here. The tests cover WebGL&nbsp;2 and the CPU path tracer.</li>
-              <li>No cloth on characters and no fluid surface simulation.</li>
+              <li>Cloth and water surfaces have no full physics simulation.</li>
               <li>GLB export carries no skins, animation or textures.</li>
               <li>A cook cannot be interrupted, and a browser tab has four gigabytes at most.</li>
             </ul>
