@@ -660,11 +660,15 @@ impl GpuScene {
         let mut keys = Vec::with_capacity(flat.meshes.len());
         // Meshes that are gone leave before new ones arrive, so that changing from one large
         // scene to another does not hold both.
+        // Geometry is at least four-byte aligned. Bit zero identifies
+        // a whole plant, bit one the thin blades derived from a clump.
+        let fringe = crate::grass::fringe_source(&flat.meshes).map(|g| (Arc::as_ptr(g) as usize | 2, g));
         let wanted: std::collections::HashSet<usize> = flat
             .meshes
             .iter()
             .map(|g| Arc::as_ptr(g) as usize)
             .chain(flat.plants.iter().map(|p| plant_key(&p.poses[0].geometry)))
+            .chain(fringe.map(|(key, _)| key))
             .collect();
         let before = self.meshes.len();
         self.grass.retain(|key| wanted.contains(&key));
@@ -753,6 +757,13 @@ impl GpuScene {
             });
             mesh.last_used = generation;
             keys.push(key);
+        }
+        if let Some((key, source)) = fringe {
+            let mesh = self.meshes.entry(key).or_insert_with(|| {
+                stats.meshes_uploaded += 1;
+                upload_mesh(device, &crate::grass::fringe_mesh(source), &[], &[], None)
+            });
+            mesh.last_used = self.generation;
         }
         self.meshes.retain(|_, mesh| mesh.last_used == self.generation);
         stats.meshes = self.meshes.len();
@@ -905,6 +916,23 @@ impl GpuScene {
                         .collect(),
                 });
             }
+        }
+        if let Some((key, _)) = fringe {
+            let mesh = &self.meshes[&key];
+            changed |= old.remove(&key).is_none();
+            draws.push(MeshDraw {
+                mesh: key,
+                grass_end: crate::grass::FRINGE,
+                parts: draw_parts(mesh),
+                triangles: mesh.triangles,
+                instances: Vec::new(),
+                places: Vec::new(),
+                chunks: Vec::new(),
+                roots: Vec::new(),
+                whole: false,
+                plant: None,
+                hash: 0,
+            });
         }
         if changed || !old.is_empty() {
             self.instance_version += 1;
@@ -1492,10 +1520,10 @@ fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>, atlas: &Sprigs)
 
 // Clustering separate materials on rigid models can leave holes at their
 // seams and collapse long, thin panels such as a roof. Keep the mesh when
-// a handful of copies together cost at most 96 Ki corners. Plants have
+// small batches together cost at most 96 Ki corners. Plants have
 // their own level selection, even when only one of them was placed.
 fn simplify_repeated(placements: u32, corners: usize, materials: usize) -> bool {
-    placements > 8 || materials < 3 || corners.saturating_mul(placements as usize) > 96 * 1024
+    placements > 32 || materials < 3 || corners.saturating_mul(placements as usize) > 96 * 1024
 }
 
 // Match a layered hf_mesh with a world-space turf material. Its first
@@ -1994,6 +2022,10 @@ mod patch_tests {
     #[test]
     fn keep_the_seams_of_sparsely_placed_rigid_assemblies() {
         assert!(!simplify_repeated(5, 14_000, 9));
+        // A row of pennants must remain opaque in the light projection.
+        // Clustering the thin sheets can turn their folds into holes.
+        assert!(!simplify_repeated(18, 2_000, 4));
+        assert!(simplify_repeated(18, 6_000, 4));
         assert!(simplify_repeated(5, 14_000, 1));
         assert!(simplify_repeated(5, 90_000, 9));
         assert!(simplify_repeated(500, 120, 9));

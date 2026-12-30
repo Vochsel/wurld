@@ -82,6 +82,13 @@ fn finish(surface: &str, roughness: f32, metallic: f32, subsurface: f32) -> Mate
             });
         }
         "boards" | "wood" => {
+            // The fitted cabinets carry satin varnish over the timber.
+            // Leave the structural wood and the posts unfinished.
+            if surface == "boards" {
+                material.coat = 0.5;
+                material.coat_roughness = 0.35;
+                material.roughness = roughness.min(0.45);
+            }
             material.pattern = Some(PatternLayer {
                 space: PatternSpace::Object,
                 pattern: Pattern::Grain {
@@ -90,7 +97,7 @@ fn finish(surface: &str, roughness: f32, metallic: f32, subsurface: f32) -> Mate
                     seed: 87,
                 },
                 color: Vec3::new(0.79, 0.76, 0.72),
-                roughness: 0.81,
+                roughness: if surface == "boards" { 0.53 } else { 0.81 },
                 bump: -0.00032,
             });
         }
@@ -226,6 +233,16 @@ mod tests {
         bytes.extend((stream.len() as u32).to_le_bytes());
         bytes.extend(stream);
         bytes
+    }
+
+    #[test]
+    fn only_finished_boards_reflect_through_a_coat() {
+        let board = finish("boards", 0.61, 0.0, 0.0);
+        let post = finish("wood", 0.8, 0.0, 0.0);
+        assert!(board.coat > 0.0 && board.coat_roughness < board.roughness);
+        assert_eq!(post.coat, 0.0);
+        assert!(board.pattern.is_some() && post.pattern.is_some());
+        assert_ne!(board.name, post.name);
     }
 
     #[test]

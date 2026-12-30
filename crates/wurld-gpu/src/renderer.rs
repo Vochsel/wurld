@@ -972,7 +972,10 @@ impl Inner {
         };
 
         let shadow_size = match settings.shadow_resolution {
-            0 if backend == wgpu::Backend::Gl => 1024,
+            // Half-resolution tiles drop narrow posts between light-grid
+            // samples in the second slice. Reserve them for the low-cost
+            // GL mode and let the adapter limit constrain smaller devices.
+            0 if backend == wgpu::Backend::Gl && settings.quality == Quality::Smooth => 1024,
             0 => 2048,
             n => n.clamp(256, 4096),
         }

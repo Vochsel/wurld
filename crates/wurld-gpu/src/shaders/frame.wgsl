@@ -288,6 +288,25 @@ fn sky_light(n: vec3<f32>) -> SkyLight {
     return SkyLight(max(even + odd, vec3<f32>(0.0)) * fill, max(even - odd, vec3<f32>(0.0)) * fill);
 }
 
+// Return a share of the light intercepted by broken cloud. The broad
+// forward lobe keeps the direction of the sun. The rest arrives across
+// the dome, so first project the intercepted energy onto the horizontal.
+// The authored sky already accounts for the underside of a solid deck.
+fn cloud_scatter(through: f32) -> vec2<f32> {
+    let elevation = max(frame.sun_dir.y, 0.0);
+    let diffuse = frame.haze.w * (1.0 - through) * (1.0 - smoothstep(0.26, 0.75, frame.clouds.x));
+    return diffuse * elevation * vec2<f32>(0.10, 0.06 + 0.12 * elevation);
+}
+
+fn surface_sky(n: vec3<f32>, spread: f32, scatter: f32) -> SkyLight {
+    let sky = sky_light(n);
+    let diffuse = frame.sun_color.rgb * scatter;
+    // Back faces see a diffuse return from the ground hemisphere.
+    let band = 0.41 * n.y * (1.0 - spread);
+    return SkyLight(mix(sky.front, frame.sh[0].rgb, spread) + diffuse * (0.59 + band),
+                    mix(sky.back, frame.sh[0].rgb, spread) + diffuse * (0.59 - band));
+}
+
 // Radiance leaving a white diffuse surface that faces `n`, lit by the sky.
 fn sky_irradiance(n: vec3<f32>) -> vec3<f32> {
     return sky_light(n).front;

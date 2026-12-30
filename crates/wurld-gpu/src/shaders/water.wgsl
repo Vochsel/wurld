@@ -182,7 +182,9 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     r -= 2.0 * min(0.0, dot(r, up)) * up;
     let sun = frame.sun_dir.xyz;
     let forest = canopy_light(in.world);
-    let lit = canopy_sun(in.world, sun_shadow(in.world, up, in.clip.xy), forest.y) * cloud_shadow(in.world);
+    let sky_through = cloud_shadow(in.world);
+    let scatter = cloud_scatter(sky_through);
+    let lit = canopy_sun(in.world, sun_shadow(in.world, up, in.clip.xy), forest.y) * sky_through;
     // GGX alpha is roughness squared. Widen the highlight by the lost slope variance,
     // with a finite solar disc and micro-ripples replacing unresolved sparkles.
     let variance = min(0.045, waves.variance * 0.58 + 0.0015 * frame.effects.z);
@@ -218,7 +220,7 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let current = smooth01(0.015, 0.21, in.speed);
     let return_light = mix(vec2<f32>(0.6), vec2<f32>(0.27, 0.67), current);
     let body = water.color.rgb * (frame.sun_color.rgb * max(sun.y, 0.0) * lit * return_light.x
-        + sky_irradiance(up) * open * return_light.y);
+        + surface_sky(up, 0.0, scatter.y + scatter.x * max(sun.y, 0.0)).front * open * return_light.y);
 
     // The multisampled path blends over the opaque bed already in the target.
     // Only the scattered part carries opacity. Reflections must not be premultiplied twice.

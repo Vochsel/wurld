@@ -14,7 +14,9 @@ const SIDE: usize = 16;
 const SLOTS: usize = SIDE * SIDE;
 const INNER: f32 = 15.0;
 const REACH: f32 = 27.0;
+pub(crate) const FRINGE: f32 = 54.0;
 const MAX_MARGIN: f32 = 15.0;
+const THIN_DENSITY: f32 = 0.36;
 type Key = (i32, i32);
 
 #[derive(Default)]
@@ -31,6 +33,7 @@ struct Library {
     prototypes: Vec<Prototype>,
     turf: Vec<usize>,
     rough: Vec<usize>,
+    fringe: Vec<usize>,
 }
 
 struct Prototype {
@@ -60,7 +63,7 @@ struct Field {
 
 struct Cell {
     // Outside the inner window the only possible survivors are the
-    // longest-lived seed heads. A change of tier preserves their roots.
+    // longer stems and fringe. A change of tier preserves their roots.
     distant: bool,
     plants: Vec<Plant>,
 }
@@ -77,6 +80,66 @@ enum Cut {
     Mown,
     Rough,
     Understorey,
+    Fringe,
+}
+
+// One low-cost clump grown from the rough prototype's height, pigment
+// and material. It lives in the same place at all ranges. Thin triangles
+// give the bank a broken silhouette without a camera-facing grass card.
+pub(crate) fn fringe_source(meshes: &[Arc<Geometry>]) -> Option<&Arc<Geometry>> {
+    if !meshes.iter().any(|g| g.points().has("rough_fill")) {
+        return None;
+    }
+    meshes
+        .iter()
+        .find(|g| blade_height(g) >= 0.07 && !g.materials.is_empty())
+}
+
+pub(crate) fn fringe_mesh(source: &Geometry) -> Arc<Geometry> {
+    let height = blade_height(source);
+    let pigment = source
+        .points()
+        .get::<Vec3>(names::CD)
+        .map_or(Vec3::ONE, |c| c.iter().copied().sum::<Vec3>() / c.len() as f32);
+    let mut points = Vec::new();
+    let mut colours = Vec::new();
+    let mut normals = Vec::new();
+    let mut flex = Vec::new();
+    let radial = |angle| Vec3::new(cos(angle), 0.0, sin(angle));
+    for clump in 0..5u32 {
+        let root = radial(2.4 * clump as f32) * (0.093 * (clump as f32).sqrt());
+        for leaf in 0..4 {
+            let seed = mix32(4 * clump + leaf + 132);
+            let r = |n| unit_f32(mix32(seed ^ n));
+            let out = radial(2.4 * leaf as f32 + clump as f32 + 0.62 * r(13));
+            let side = out.cross(Vec3::Y);
+            let base = root + out * (0.041 * r(17));
+            let wide = side * (0.0036 + 0.0026 * r(33));
+            let tip = base + (Vec3::Y * (0.61 + 0.51 * r(41)) + out * (0.09 + 0.46 * r(55))) * height;
+            points.extend([base - wide, base + wide, tip]);
+            let n = (Vec3::Y * 0.67 - out).normalize();
+            normals.extend([(n - side * 0.3).normalize(), (n + side * 0.3).normalize(), n]);
+            let tint = pigment * (0.76 + 0.48 * r(71));
+            colours.extend([tint * 0.54, tint * 0.54, tint * Vec3::new(1.57, 1.31, 1.01)]);
+            flex.extend([0.0f32, 0.0, 1.0]);
+        }
+    }
+    let count = points.len() as u32;
+    let mut g = Geometry::from_points(points);
+    for i in (0..count).step_by(3) {
+        g.add_polygon(&[i, i + 1, i + 2]);
+    }
+    g.points_mut().set(names::N, normals).expect("one normal per point");
+    g.points_mut().set(names::CD, colours).expect("one colour per point");
+    g.points_mut().set("flex", flex).expect("one weight per point");
+    g.attribs_mut(wurld_core::AttribClass::Detail)
+        .set("grass_blade_points", vec![count as i32])
+        .expect("one marker per clump");
+    g.materials = source.materials.clone();
+    if let Some(name) = source.materials.keys().next() {
+        g.prims_mut().set_constant_str(names::MATERIAL, name);
+    }
+    Arc::new(g)
 }
 
 fn key(p: Vec3) -> Key {
@@ -169,7 +232,8 @@ impl Field {
         let points = self.ground.points();
         let turf = points.get::<f32>("turf_density");
         let rough = points.get::<f32>("rough_density");
-        if distant && (rough.is_none() || library.rough.is_empty()) {
+        let fringe = !library.fringe.is_empty() && points.has("rough_fill");
+        if distant && !fringe && (rough.is_none() || library.rough.is_empty()) {
             return plants;
         }
         let fill = points.get::<f32>("rough_fill").or(rough);
@@ -205,7 +269,10 @@ impl Field {
                         // Reject the shorter plants before barycentrics or
                         // interpolation. The decision is per slot, so all
                         // triangles overlapping the same slot can skip it.
-                        if distant && rough_end(rank(stem)) <= INNER {
+                        let thin = unit_f32(mix32(id ^ 741));
+                        let candidate = fringe && thin < THIN_DENSITY;
+                        let long_stem = !distant || rough_end(rank(stem)) > INNER;
+                        if !long_stem && !candidate {
                             filled[slot] = true;
                             continue;
                         }
@@ -226,16 +293,21 @@ impl Field {
                         // flowering stalks and put a denser mat of shorter
                         // leaves between them, all within the same budget.
                         let bunch = roll >= cut && roll < cut + 0.48 * wild;
+                        let mat = fill.map_or(0.0, sample).clamp(0.0, 1.0);
+                        // Keep the slim blades in the openings between coarse
+                        // stems. A hidden short stem still reserves its slot,
+                        // so changing the cell tier cannot plant a new root.
+                        let fine = candidate && !bunch && roll >= cut && thin < THIN_DENSITY * mat;
                         let growth = if distant {
                             None
                         } else if roll < cut {
                             Some(Cut::Mown)
-                        } else if roll < cut + fill.map_or(0.0, sample).clamp(0.0, 1.0) {
+                        } else if roll < cut + mat {
                             Some(Cut::Understorey)
                         } else {
                             None
                         };
-                        if !bunch && growth.is_none() {
+                        if !(bunch && long_stem || fine) && growth.is_none() {
                             continue;
                         }
                         let tall = height.map_or(1.0, sample);
@@ -255,7 +327,14 @@ impl Field {
                         }
                         // A stem grows through the understorey. Vary its
                         // bearing independently without moving either root.
-                        if bunch && let Some(plant) = library.place(stem, point, normal, tall, colour, Cut::Rough) {
+                        if bunch
+                            && long_stem
+                            && let Some(plant) = library.place(stem, point, normal, tall, colour, Cut::Rough)
+                        {
+                            plants.push(plant);
+                        } else if fine
+                            && let Some(plant) = library.place(stem, point, normal, tall, colour, Cut::Fringe)
+                        {
                             plants.push(plant);
                         }
                     }
@@ -276,6 +355,12 @@ impl Library {
         let (choices, end, stretch, pigment) = match growth {
             Cut::Mown => (&self.turf, 12.0 - 6.0 * rank, 1.0, Vec3::ONE),
             Cut::Rough => (&self.rough, rough_end(rank), 1.0, Vec3::ONE),
+            Cut::Fringe => (
+                &self.fringe,
+                26.0 + (FRINGE - 26.0) * q,
+                0.8 + 0.5 * random(67),
+                Vec3::new(1.27, 1.06, 0.82),
+            ),
             // The turf prototype has fine, numerous young shoots. Let them
             // grow to 6–9 cm under the coarser, widely spaced seed heads.
             Cut::Understorey => (
@@ -337,7 +422,14 @@ impl Grass {
                     continue;
                 }
                 let lib = &mut self.library;
-                let choices = if height < 0.07 { &mut lib.turf } else { &mut lib.rough };
+                // Only the renderer's own clump starts without placements.
+                let choices = if draw.instances.is_empty() {
+                    &mut lib.fringe
+                } else if height < 0.07 {
+                    &mut lib.turf
+                } else {
+                    &mut lib.rough
+                };
                 choices.push(lib.prototypes.len());
                 lib.prototypes.push(Prototype {
                     draw: index,
@@ -356,21 +448,34 @@ impl Grass {
                 ground.push(geo.clone());
             }
         }
-        // A root supports one mat of blades and at most one taller clump.
-        let layers: usize = ground
-            .iter()
-            .map(|g| 1 + usize::from(g.points().has("rough_density")))
-            .sum();
+        if ground.is_empty() || self.library.prototypes.is_empty() {
+            return;
+        }
         // Leave the smaller window and its full density to a mown lawn.
         // Even if every root grows, both tiers fit the instance budget.
-        self.reach = if !self.library.rough.is_empty() && ground.iter().any(|g| g.points().has("rough_density")) {
+        self.reach = if !self.library.fringe.is_empty() {
+            FRINGE
+        } else if !self.library.rough.is_empty() && ground.iter().any(|g| g.points().has("rough_density")) {
             REACH
         } else {
             INNER
         };
         let rings = ((self.reach + MAX_MARGIN) / CELL).ceil() as usize;
-        let per_cell = (spare / (2 * rings + 1).pow(2) / layers.max(1)).min(SLOTS);
-        if self.library.prototypes.is_empty() || per_cell == 0 {
+        // A site supports a mat and at most one taller plant. Reserve a
+        // full window only for the stems. Charging every outer cell for
+        // a second, invisible layer would remove blades beside the eye.
+        let pad = rings as f32 * CELL - self.reach + 0.5 * 3.0_f32.sqrt() * CELL;
+        let inner = (((INNER + pad) / CELL + 0.5).floor() as usize).min(rings);
+        let layers: usize = ground
+            .iter()
+            .map(|g| {
+                let tall = g.points().has("rough_density")
+                    || (g.points().has("rough_fill") && !self.library.fringe.is_empty());
+                (2 * inner + 1).pow(2) + usize::from(tall) * (2 * rings + 1).pow(2)
+            })
+            .sum();
+        let per_cell = (spare / layers).min(SLOTS);
+        if per_cell == 0 {
             return;
         }
         self.per_cell = per_cell;
@@ -406,7 +511,7 @@ impl Grass {
             draw.places.truncate(p.instances);
             draw.chunks.truncate(p.chunks);
             draw.roots.truncate(p.roots);
-            draw.grass_end = draw.grass_end.max(if p.height < 0.07 { INNER } else { self.reach });
+            draw.grass_end = draw.grass_end.max(if p.height < 0.07 { INNER } else { REACH });
         }
         let mut spans = vec![(0, Aabb::EMPTY, 0.0f32); templates.len()];
         for field in &mut self.fields {
@@ -505,6 +610,7 @@ mod tests {
                 .into(),
             turf: vec![0],
             rough: vec![1],
+            fringe: vec![],
         }
     }
 
@@ -520,6 +626,71 @@ mod tests {
         geo.points_mut().set(layer, vec![density; 4]).unwrap();
         geo.points_mut().set("turf_height", vec![height; 4]).unwrap();
         Field::new(Arc::new(geo))
+    }
+
+    #[test]
+    fn the_fine_clump_requires_a_mask_and_reuses_the_rough_material() {
+        let mut blade = Geometry::from_points(vec![-0.01 * Vec3::X, 0.01 * Vec3::X, 0.12 * Vec3::Y]);
+        blade.add_polygon(&[0, 1, 2]);
+        blade
+            .materials
+            .insert("hay".into(), Arc::new(wurld_core::Material::default()));
+        blade.prims_mut().set_constant_str(names::MATERIAL, "hay");
+        blade
+            .points_mut()
+            .set(names::CD, vec![Vec3::new(0.18, 0.14, 0.05); 3])
+            .unwrap();
+        blade
+            .attribs_mut(wurld_core::AttribClass::Detail)
+            .set("grass_blade_points", vec![3i32])
+            .unwrap();
+        let mut meshes = vec![Arc::new(blade), plot("rough_density", 1.0, 1.0).ground];
+        assert!(fringe_source(&meshes).is_none());
+        meshes.push(plot("rough_fill", 1.0, 1.0).ground);
+        let g = fringe_mesh(fringe_source(&meshes).unwrap());
+        assert!(Arc::ptr_eq(&g.materials["hay"], &meshes[0].materials["hay"]));
+        assert_eq!((g.num_points(), g.num_prims()), (60, 20));
+        assert!((0.1..0.14).contains(&blade_height(&g)));
+        assert!(
+            g.points()
+                .get::<Vec3>(names::CD)
+                .unwrap()
+                .iter()
+                .all(|v| v.x > v.y && v.y > v.z)
+        );
+        for leaf in g.positions().as_chunks::<3>().0 {
+            assert_eq!((leaf[0].y, leaf[1].y), (0.0, 0.0));
+            assert!(leaf[2].y > 0.0 && leaf[0] != leaf[1]);
+        }
+    }
+
+    #[test]
+    fn fine_blades_keep_their_roots_colour_and_lifetime_through_the_outer_window() {
+        let lib = Library {
+            fringe: vec![1],
+            ..library()
+        };
+        let mut field = plot("rough_fill", 1.0, 1.0);
+        for wild in [0.0f32, 0.46, 1.0] {
+            Arc::make_mut(&mut field.ground)
+                .points_mut()
+                .set("rough_density", vec![wild; 4])
+                .unwrap();
+            for budget in [71, SLOTS] {
+                let near = field.plant((1, -1), &lib, budget, false);
+                assert!(near.len() <= 2 * budget);
+                let far = field.plant((1, -1), &lib, budget, true);
+                assert_eq!(
+                    far,
+                    near.into_iter().filter(|p| p.raw.detail[1] > INNER).collect::<Vec<_>>()
+                );
+                assert!(far.iter().any(|p| p.raw.detail[1] > 42.0));
+                assert!(far.iter().all(|p| p.raw.detail[1] <= FRINGE));
+            }
+        }
+        for (layer, value) in [("rough_fill", 0.0), ("turf_density", 1.0)] {
+            assert!(plot(layer, value, 1.0).plant((0, 0), &lib, SLOTS, true).is_empty());
+        }
     }
 
     #[test]

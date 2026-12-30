@@ -118,7 +118,8 @@ pub struct GpuSettings {
     /// Multisampling at `smooth`, where there is no temporal pass: 1 or 4. Falls back to 1 where the device cannot multisample float targets.
     pub msaa: u32,
     pub shadows: bool,
-    /// Size in texels of one shadow cascade. 0 picks 2048, or 1024 on WebGL.
+    /// Size in texels of one shadow cascade. 0 picks 2048, or 1024 with Smooth on WebGL.
+    /// A tile always fits half the device's maximum texture dimension.
     pub shadow_resolution: u32,
     /// How far from the camera shadows reach, in metres. 0 fits the scene.
     pub shadow_distance: f32,

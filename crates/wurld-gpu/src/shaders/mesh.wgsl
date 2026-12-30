@@ -585,6 +585,28 @@ fn pane_coord(at: vec3<f32>, pane: Pane) -> vec2<f32> {
     return vec2<f32>(dot(at.xz, vec2<f32>(pane.plane.z, -pane.plane.x)), at.y);
 }
 
+// A low band of daylight comes through the principal opening from the
+// ground outside. Estimate its projected solid angle from the two half
+// spans. Move the sample towards the nearer half of a broad sheet.
+fn window_fill(world: vec3<f32>, n: vec3<f32>, open: f32) -> f32 {
+    let pane = frame.panes[0];
+    let plane = pane.plane;
+    let span = pane.rect.zw - pane.rect.xy;
+    let uv = pane_coord(world, pane);
+    let centre = clamp(uv, pane.rect.xy + 0.24 * span, pane.rect.zw - 0.24 * span);
+    let d = dot(vec4<f32>(world, 1.0), plane);
+    let toward = vec3<f32>(plane.z, 0.0, -plane.x) * (centre.x - uv.x)
+               + vec3<f32>(0.0, centre.y - uv.y, 0.0) - d * plane.xyz;
+    let r2 = max(dot(toward, toward), 0.04);
+    let half2 = 0.25 * span * span;
+    let extent = span.x * span.y * abs(d) * inverseSqrt(r2 * (r2 + half2.x) * (r2 + half2.y));
+    // Broad diffuse return also reaches the backs of shelves. Mask fully
+    // enclosed probes and let the ordinary sky take over outside the grid.
+    let facing = 0.46 + 0.54 * max(dot(n, toward) * inverseSqrt(r2), 0.0);
+    let access = (1.0 - open) * sqrt(open) * smoothstep(0.11, 0.19, open);
+    return min(1.0, extent / PI) * facing * access;
+}
+
 // Full-height glazing is coated. Open guard panels let more light through.
 fn window_beam(world: vec3<f32>, dir: vec3<f32>, blur: f32) -> f32 {
     var hit = 0.0;
@@ -741,6 +763,24 @@ fn finish_at(in: VertexOut, front: bool) -> Finish {
             base = mix(base, material.pattern_color.rgb, t);
             roughness = mix(roughness, material.pattern_b.y, t);
             height = material.pattern_b.x * t;
+            // The long axis of a varnished counter runs perpendicular to
+            // the main shop window. Filter across the grain so the fibres
+            // survive a grazing view along the board.
+            if material.pattern_i.x == 4u && material.layers.x > 0.0 && in_room(in.world) && abs(surface.y) > 0.67 {
+                let normal = frame.panes[0].plane.xz;
+                let across = vec2<f32>(normal.y, -normal.x);
+                let q = vec2<f32>(dot(p.xz, across), dot(p.xz, normal));
+                let footprint = vec2<f32>(max(abs(dot(dx.xz, across)), abs(dot(dy.xz, across))),
+                                          max(abs(dot(dx.xz, normal)), abs(dot(dy.xz, normal))));
+                let bow = grain_band(q * vec2<f32>(21.0, 1.9), dot(footprint, vec2<f32>(21.0, 1.9)), 137u);
+                let grain = grain_band(q * vec2<f32>(174.0, 4.1) + vec2<f32>(bow, 0.0),
+                                       dot(footprint, vec2<f32>(174.0, 4.1)), 173u);
+                let bands = grain_band(q * vec2<f32>(63.0, 2.1), dot(footprint, vec2<f32>(63.0, 2.1)), 183u);
+                let pigment = 0.51 * grain + 0.28 * bands + 0.20 * bow;
+                base *= 1.0 + pigment;
+                height = pigment * 0.00014;
+                roughness -= 0.27 * pigment;
+            }
         }
         if matt && porous_stone() {
             let patina = stone_patina(p, dx, dy, in.world, surface.y);
@@ -921,15 +961,19 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
 
     let l = frame.sun_dir.xyz;
     let sun = frame.sun_color.rgb;
+    let sky_through = cloud_shadow(in.world);
+    let scatter = cloud_scatter(sky_through);
     var color = vec3<f32>(0.0);
     let wrap = softness();
     if (dot(n, l) > -max(wrap.x, max(wrap.y, wrap.z)) || subsurface > 0.0) && dot(sun, sun) > 0.0 {
         // Bump changes the shading normal, never the shadow-map bias.
         let facing = select(-surface, surface, dot(surface, l) >= 0.0);
-        let lit = canopy_sun(in.world, sun_shadow(in.world, facing, in.clip.xy), canopy.y)
-            * cloud_shadow(in.world);
+        let lit = canopy_sun(in.world, sun_shadow(in.world, facing, in.clip.xy), canopy.y) * (sky_through + scatter.x);
         if lit > 0.0 {
-            var direct = direct_light(s, n, v, l, sun_width2());
+            // Broaden the specular lobe only where scattered light
+            // dominates the beam. Keep the clear solar core sharp.
+            let width = sun_width2() + 0.08 * scatter.x * (1.0 - smoothstep(0.0, 0.38, sky_through)) / max(0.001, sky_through + scatter.x);
+            var direct = direct_light(s, n, v, l, width);
             if standing > 0.0 {
                 let slope = sward_shelter(dot(surface, l), shelter, v.y);
                 // Grazing across the cut, a ray sees many dark blade sides
@@ -962,14 +1006,20 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
         }
     }
 
-    let sky = sky_light(n);
+    let sky = surface_sky(n, spread, scatter.y);
     let probe = room_light(in.world, surface);
     let access = canopy.x * probe.a * cavity_sky(surface);
-    let ambient = mix(sky.front, frame.sh[0].rgb, spread) * access + probe.rgb;
+    var ambient = sky.front * access + probe.rgb;
+    var daylight = vec3<f32>(0.0);
+    if indoor {
+        daylight = sun * (max(l.y, 0.0) * sky_through);
+        let ground = frame.sh[0].rgb * 1.1 + (daylight + sun * (scatter.x * max(l.y, 0.0) + scatter.y)) * 0.15;
+        ambient += ground * (canopy.x * window_fill(in.world, n, probe.a));
+    }
     // Multiple scattering between neighbouring blades is diffuse. Tint
     // the bounced skylight with the local grass and preserve cast shade.
     let bounce = select(vec3<f32>(1.0), vec3<f32>(1.23, 1.26, 1.1) - frame.sh[0].w * vec3<f32>(0.16, 0.28, 0.28), blade);
-    let opposite = mix(sky.back, frame.sh[0].rgb, spread) * access + probe.rgb;
+    let opposite = sky.back * access + probe.rgb;
     color += (albedo * ambient + through * opposite) * sky_open * bounce;
     // At high roughness the lobe tends towards the hemisphere about the normal.
     // Matt terrain needs no angular texture lookup. Coat and base share one on gloss.
@@ -978,10 +1028,15 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
     var mirror = ambient;
     if sharp + coat_sharp > 0.0 {
         let ray = reflect(-v, n);
-        mirror = sky_radiance(ray) * access + probe.rgb;
+        let reflected_sky = sky_radiance(ray);
+        mirror = reflected_sky * access + probe.rgb;
         if indoor {
-            let pane = window_beam(in.world, ray, roughness * 0.33);
-            mirror = mix(mirror, sky_radiance(ray) * canopy.x, pane);
+            // A broad reflection of the opening shares the narrower of
+            // the two lobes. The direct sun highlight is already resolved.
+            let pane = window_beam(in.world, ray, min(roughness, coat_roughness) * 0.46);
+            let diffuse_sky = frame.sh[0].rgb * vec3<f32>(1.80, 1.72, 1.62);
+            let glow = daylight * (0.62 * smoothstep(0.33, 0.998, dot(l, ray)));
+            mirror = mix(mirror, (diffuse_sky + 0.4 * reflected_sky + glow) * canopy.x, pane);
         }
     }
     color += under * reflected * mix(ambient, mirror, sharp) * sky_gloss;
@@ -1021,11 +1076,12 @@ fn fs_reflected(in: VertexOut, @builtin(front_facing) front: bool) -> @location(
     let forest = canopy_light(in.world);
     let open = crown_visibility(in);
     let stubble = select(0.0, in.crown.z, in.plant_height < 0.0);
-    let sunlight = frame.sun_color.rgb * (cosine * open.y + stubble) * canopy_sun(in.world, sun_shadow_one(in.world), forest.y)
-        * cloud_shadow(in.world);
-    let sky = sky_light(n);
-    let ambient = (mix(sky.front, frame.sh[0].rgb, spread) * reflected
-        + mix(sky.back, frame.sh[0].rgb, spread) * transmitted) * forest.x;
+    let sky_through = cloud_shadow(in.world);
+    let scatter = cloud_scatter(sky_through);
+    let sunlight = frame.sun_color.rgb * (cosine * open.y + stubble) * canopy_sun(in.world, sun_shadow_one(in.world), forest.y) * (sky_through + scatter.x);
+    let sky = surface_sky(n, spread, scatter.y);
+    let ambient = (sky.front * reflected
+        + sky.back * transmitted) * forest.x;
     var base = in.color * paint.base;
     if material.emission.w <= 0.0 && material.params.z <= 0.0 {
         base *= 1.0 - 0.5 * bank_wetness(in.world);
