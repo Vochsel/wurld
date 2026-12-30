@@ -42,6 +42,37 @@ pub(crate) enum Lens {
     Parallel(f32),
 }
 
+/// The swept eye of a take. The two chords include the apex of a flight.
+/// Only distance-dependent mesh choices use these points. Clipping always
+/// uses the actual camera, as does the continuous turf blend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FilmRail(pub [Vec4; 3]);
+
+impl FilmRail {
+    pub fn new(path: &[wurld_core::Camera]) -> Option<Self> {
+        let first = path.first()?.position;
+        let mid = path[path.len() / 2].position;
+        let last = path.last()?.position;
+        let start = |a: Vec3, b: Vec3| a.extend(1.0 / a.distance_squared(b).max(1e-12));
+        Some(Self([start(first, mid), start(mid, last), last.extend(1.0)]))
+    }
+
+    pub fn packed(rail: Option<Self>) -> [[f32; 4]; 3] {
+        rail.map_or([[0.0; 4]; 3], |r| r.0.map(|v| v.to_array()))
+    }
+
+    fn distance(self, p: Vec3) -> f32 {
+        let segment = |a: Vec4, b: Vec4| {
+            let relative = p - a.truncate();
+            let delta = b.truncate() - a.truncate();
+            let t = (relative.dot(delta) * a.w).clamp(0.0, 1.0);
+            (relative - delta * t).length_squared()
+        };
+        let [a, b, c] = self.0;
+        segment(a, b).min(segment(b, c)).sqrt()
+    }
+}
+
 /// What a view is culled for.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Culling {
@@ -62,9 +93,14 @@ pub(crate) struct Culling {
     /// Cache allowances for camera travel (metres) and rotation (per metre
     /// from the camera in perspective, metres on the parallel shadow map).
     pub margin: [f32; 2],
+    pub film: Option<FilmRail>,
 }
 
 impl Culling {
+    fn distance(&self, p: Vec3) -> f32 {
+        self.film.map_or_else(|| self.eye.distance(p), |rail| rail.distance(p))
+    }
+
     /// Turning the camera sweeps a plane, but doesn't bring a blade
     /// of grass closer. Distance checks only need the travel allowance.
     pub fn plane_margin(&self, distance: f32) -> f32 {
@@ -259,7 +295,7 @@ fn tree_choice(
     };
     let mut level = levels.iter().take_while(|l| threshold(l) >= pixels).count();
     let mut travel = culling.margin[0];
-    if culling.lens != Lens::Perspective {
+    if culling.film.is_some() || culling.lens != Lens::Perspective {
         return (level, 0.0, travel);
     }
     // Book the same pair when approaching either side of the 16% fade.
@@ -555,7 +591,11 @@ pub(crate) fn select_clipped(
         'chunks: while let Some(c) = stack.pop() {
             let chunk = &stock.draw.chunks[c as usize];
             let (centre, radius) = (chunk.sphere.truncate(), chunk.sphere.w);
-            let from = culling.eye.distance(centre);
+            let from = if stock.draw.grass_end > 0.0 {
+                culling.eye.distance(centre)
+            } else {
+                culling.distance(centre)
+            };
             // The distance test in the vertex shader is from each root. Allow
             // for the offset from that root and all travel in a cached view.
             let grass = stock.draw.grass_end > 0.0;
@@ -603,15 +643,13 @@ pub(crate) fn select_clipped(
             // A chunk that is wide for its distance is partly out of view or partly near.
             // Use the hierarchy to reject a forest, but choose each remaining tree by its
             // own radius and distance. Switching a whole Morton cell is visible for miles.
-            if !chunk.children.is_empty() && (tree || grass || radius > 0.4 * from) {
+            if !chunk.children.is_empty() && (tree || grass || culling.film.is_some() || radius > 0.4 * from) {
                 stack.extend(chunk.children.clone().rev());
                 continue;
             }
             let from = if tree {
                 debug_assert_eq!(chunk.count, 1);
-                let distance = culling
-                    .eye
-                    .distance(tree_centre(&stock.draw.instances[chunk.first as usize]));
+                let distance = culling.distance(tree_centre(&stock.draw.instances[chunk.first as usize]));
                 if !crown_visible(culling, chunk.instance_radius, distance) {
                     continue;
                 }
@@ -761,7 +799,7 @@ pub(crate) fn select_clipped(
             }
             for (spray, radius, raw) in plant.leaves(at) {
                 let at = Vec3::new(raw.rows[0][3], raw.rows[1][3], raw.rows[2][3]);
-                let distance = at.distance(culling.eye).max(1e-3);
+                let distance = culling.distance(at).max(1e-3);
                 let per_metre = culling.pixels * detail / distance;
                 if spray == u32::MAX || per_metre < turn(raw.detail) {
                     continue;
@@ -775,7 +813,7 @@ pub(crate) fn select_clipped(
                 let instance = listed.len() as u32 | LISTED;
                 listed.push(raw);
                 let pick = Pick { instance, pixels, fade };
-                if culling.lens == Lens::Perspective && shoot.printed_shoot() {
+                if culling.film.is_none() && culling.lens == Lens::Perspective && shoot.printed_shoot() {
                     shoots.push(picks.draw(spray), spray, pick, distance);
                 } else {
                     picks.draw(spray)[shoot.level(pixels * detail)].push(pick);
@@ -818,10 +856,20 @@ pub(crate) fn select_clipped(
                 0.0 => 1.0,
                 thin => keep(thin, culling.pixels * detail / distance),
             };
-            if printed || stock.draw.grass_end > 0.0 || (chunk.count > 1 && chunk.sphere.w > 0.12 * s.from) {
+            if culling.film.is_some()
+                || printed
+                || stock.draw.grass_end > 0.0
+                || (chunk.count > 1 && chunk.sphere.w > 0.12 * s.from)
+            {
                 // Each by its own distance, as the shader will see it.
                 for (instance, &[x, y, z, measure]) in numbered {
-                    let distance = Vec3::new(x, y, z).distance(culling.eye).max(1e-3);
+                    let point = Vec3::new(x, y, z);
+                    let distance = if stock.draw.grass_end > 0.0 {
+                        point.distance(culling.eye)
+                    } else {
+                        culling.distance(point)
+                    }
+                    .max(1e-3);
                     let pixels = if printed {
                         // The chunk's largest radius can change when a
                         // Morton cell splits. A shoot's own radius cannot.
@@ -854,10 +902,16 @@ pub(crate) fn select_clipped(
                             pixels,
                             fade: 0.0,
                         };
-                        if printed && culling.lens == Lens::Perspective {
+                        if culling.film.is_none() && printed && culling.lens == Lens::Perspective {
                             shoots.push(lists, d, pick, distance);
                         } else {
-                            lists[stock.level(pixels * detail)].push(pick);
+                            // The blade clump is a single authored shape throughout the shot.
+                            let level = if culling.film.is_some() && stock.draw.grass_end > 0.0 {
+                                0
+                            } else {
+                                stock.level(pixels * detail)
+                            };
+                            lists[level].push(pick);
                         }
                     }
                 }
@@ -879,7 +933,7 @@ pub(crate) fn select_clipped(
         }
         // Keep the two models of a tree separate. Joining by draw cost would also make a
         // tree's detail jump as other trees enter and leave the view.
-        let join = if stock.draw.whole || printed {
+        let join = if culling.film.is_some() || stock.draw.whole || printed {
             0
         } else {
             stock.levels.len()
@@ -953,6 +1007,9 @@ pub(crate) fn select_clipped(
                     // Mark the grass only after the triangle budget has used
                     // the ordinary rank, including rank zero.
                     raw.detail[0] = -1.0 - raw.detail[0];
+                    if culling.film.is_some() {
+                        raw.detail[1] = draw.places[p.instance as usize][3];
+                    }
                 }
                 raw
             }));
@@ -1073,7 +1130,44 @@ mod tests {
             finest: 1.0,
             coarsest: 0.25,
             margin: [15.0, 0.1],
+            film: None,
         }
+    }
+
+    #[test]
+    fn the_closest_approach_keeps_the_same_tree_in_camera_and_light() {
+        let arc = [Vec3::ZERO, Vec3::new(0.0, 6.0, 10.0), Vec3::Z * 20.0].map(|position| wurld_core::Camera {
+            position,
+            ..Default::default()
+        });
+        let rail = FilmRail::new(&arc);
+        let plant = Vec3::new(2.0, 6.0, 10.0);
+        let levels = [48.0, 24.0, 12.0].map(|pixels| Level {
+            pixels,
+            indices: 0..3,
+            parts: vec![],
+        });
+        for lens in [Lens::Perspective, Lens::Parallel(60.0)] {
+            for eye in arc.iter().map(|p| p.position) {
+                let c = Culling {
+                    eye,
+                    lens,
+                    film: rail,
+                    budget: 0,
+                    limit: 0,
+                    ..walking()
+                };
+                let d = c.distance(plant);
+                assert!((d - 2.0).abs() < 0.0001);
+                let detail = budget_detail(&c, Some(0.2), |_| panic!("film has no moving budget"));
+                assert_eq!(detail, c.finest);
+                let (level, fade, _) = tree_choice(&levels, 0.5, d, &c, detail, true);
+                assert_eq!((level, fade), (0, 0.0));
+            }
+        }
+        assert!(FilmRail::new(&[]).is_none());
+        let fixed = FilmRail::new(&arc[0..1]).unwrap();
+        assert_eq!(fixed.distance(Vec3::X), 1.0);
     }
 
     #[test]

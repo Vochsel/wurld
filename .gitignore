@@ -5,6 +5,7 @@ dist
 __pycache__/
 target/
 /renders
+/shots/
 web/test/out
 # Mixed by scripts/speak.mjs from the lines beside it.
 library/places/**/*.wav

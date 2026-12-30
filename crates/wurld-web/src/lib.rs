@@ -259,6 +259,41 @@ pub async fn create_viewport(canvas: JsValue, width: u32, height: u32, webgl: bo
         height,
         ..Default::default()
     };
+    open_viewport(canvas, settings, webgl).await
+}
+
+/// A Max viewport for one offline take. Send the unjittered camera path
+/// including both endpoints. Each render still takes the true subframe pose.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(js_name = createFilmViewport)]
+pub async fn create_film_viewport(canvas: JsValue, width: u32, height: u32, path: &str) -> Result<Viewport, JsError> {
+    let film_path: Vec<wurld_core::Camera> =
+        serde_json::from_str(path).map_err(|e| JsError::new(&format!("film path: {e}")))?;
+    if film_path.is_empty()
+        || film_path.iter().any(|c| {
+            !c.position.is_finite()
+                || !c.target.is_finite()
+                || c.position.distance_squared(c.target) < 1e-8
+                || !(1.0..=170.0).contains(&c.fov)
+        })
+    {
+        return Err(JsError::new("expected a nonempty film path of valid camera poses"));
+    }
+    let settings = wurld_gpu::GpuSettings {
+        width,
+        height,
+        quality: wurld_gpu::Quality::High,
+        shadow_resolution: 4096,
+        triangle_limit: 0,
+        triangle_budget: 0,
+        film_path,
+        ..Default::default()
+    };
+    open_viewport(canvas, settings, false).await
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn open_viewport(canvas: JsValue, settings: wurld_gpu::GpuSettings, webgl: bool) -> Result<Viewport, JsError> {
     let renderer = if canvas.is_instance_of::<web_sys::OffscreenCanvas>() {
         wurld_gpu::Renderer::new_offscreen_canvas(canvas.unchecked_into(), settings, !webgl).await
     } else if canvas.is_instance_of::<web_sys::HtmlCanvasElement>() {
@@ -429,7 +464,11 @@ impl Viewport {
             s.triangles,
             s.frames,
             self.renderer.settings().msaa,
-            self.renderer.settings().quality.name(),
+            if self.renderer.settings().film_path.is_empty() {
+                self.renderer.settings().quality.name()
+            } else {
+                "max"
+            },
             s.accumulated,
             s.render_size.0,
             s.render_size.1,

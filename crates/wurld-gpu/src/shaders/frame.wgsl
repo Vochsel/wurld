@@ -31,7 +31,8 @@ struct Frame {
     cascade_vp: array<mat4x4<f32>, 4>,
     cascade_far: vec4<f32>,   // view distance where each cascade ends
     cascade_texel: vec4<f32>, // metres per shadow texel
-    shadow: vec4<f32>,        // 1 / atlas size, cascade count, unused
+    shadow: vec4<f32>,        // 1 / atlas size, cascade count, offline shot, unused
+    film_rail: array<vec4<f32>, 3>,
     light_count: vec4<u32>,   // lights, ripples, lights with shadows, unused
     lights: array<Light, 16>,
     prev_view_proj: mat4x4<f32>,  // the last frame, without its jitter
@@ -61,6 +62,11 @@ struct Frame {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
+
+fn film_eye(at: vec3<f32>) -> vec3<f32> {
+    if frame.shadow.z > 0.5 { return rail_eye(at, frame.film_rail); }
+    return frame.camera.xyz;
+}
 
 const PI: f32 = 3.14159265;
 
@@ -157,7 +163,7 @@ fn canopy_light(world: vec3<f32>) -> vec2<f32> {
     let c = stand_sample((world.xz - frame.canopy.xy) * frame.canopy.z, 0.0);
     let below = (c.g - (world.y - frame.canopy.w) * c.r) / max(c.b, 0.001);
     let open = 1.0 - (0.56 * c.r + 0.21 * c.a) * smoothstep(0.0, 0.67, below);
-    let distance = length(world - frame.camera.xyz);
+    let distance = length(world - film_eye(world));
     var blocked = 0.0;
     if frame.sun_color.w > 0.5 && distance > 25.0 {
         let p = vec4<f32>(world, 1.0);
@@ -188,15 +194,38 @@ fn hill_sun(world: vec3<f32>) -> f32 {
     return smoothstep(-penumbra, penumbra, clearance);
 }
 
+// The film maps are nested squares perpendicular to the sun. An
+// unchanged point keeps the same shadow footprint over the whole take.
+// Leave eight tile texels for the normal offset, disc and bilinear taps.
+// Clip space spans two units and one tile spans half the atlas.
+fn film_shadow_edge(c: i32, world: vec3<f32>) -> f32 {
+    let p = abs((frame.cascade_vp[c] * vec4<f32>(world, 1.0)).xy);
+    return max(p.x, p.y);
+}
+
+fn film_shadow_limit() -> f32 {
+    return 1.0 - 32.0 * frame.shadow.x;
+}
+
+fn film_shadow_blend(edge: f32) -> f32 {
+    return smoothstep(0.83, film_shadow_limit(), edge);
+}
+
 // Blend the two estimates of the same occlusion exactly once. Fading
 // the last cascade to white and multiplying by a second fade introduces
-// a bright band in a fully shaded forest. The handoff follows view depth,
-// even on a wide lens, in both the main and reflected views.
+// a bright band in a fully shaded forest. Live views follow view depth
+// and film views follow the outer projection, including in reflections.
 fn canopy_sun(world: vec3<f32>, resolved: f32, cover: f32) -> f32 {
     if frame.sun_color.w < 0.5 { return 1.0; }
-    let end = frame.cascade_far[max(i32(frame.shadow.y) - 1, 0)];
-    let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
-    let far = smoothstep(0.78 * end, end, depth);
+    let last = max(i32(frame.shadow.y) - 1, 0);
+    var far = 0.0;
+    if frame.shadow.z > 0.5 {
+        far = film_shadow_blend(film_shadow_edge(last, world));
+    } else {
+        let end = frame.cascade_far[last];
+        let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
+        far = smoothstep(0.78 * end, end, depth);
+    }
     let near_light = resolved * (1.0 - 0.35 * cover);
     // Both projections can see the same hill. Intersect visibility
     // instead of multiplying two independently filtered penumbrae.

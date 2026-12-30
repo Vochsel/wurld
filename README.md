@@ -6,6 +6,8 @@ WURLD makes 3D places, trees and films from code. You write a short script, the 
 
 *[Explore Teven in Three.js](https://wurld-kappa.vercel.app/explore/index.html?world=teven), [fly all nine holes](https://wurld-kappa.vercel.app/explore/index.html?world=teven&fly) or [visit the course in Rust](https://wurld-kappa.vercel.app/viewer.html?world=teven). Both viewers use the same [landscape recipe and 22 viewpoints](.agents/skills/wurld-place/SKILL.md#survey-sources-and-teven). [Survey sources and credits](legacy/public/credits.html).*
 
+[Render the Teven film locally](docs/ARCHITECTURE.md#a-teven-film-from-the-realtime-renderer) with the Rust WebGPU viewer. Max keeps tree detail and sun shadows stable over each camera move. The edit covers all nine holes with stereo sound and exports a 2560 × 1440 master and a 30-second 1080p cut to `shots/`.
+
 ```js
 import { asset, params } from "wurld"
 

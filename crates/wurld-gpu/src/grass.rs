@@ -15,6 +15,9 @@ const SLOTS: usize = SIDE * SIDE;
 const INNER: f32 = 15.0;
 const REACH: f32 = 27.0;
 pub(crate) const FRINGE: f32 = 54.0;
+// Preserve full density on a 1M-placement film viewport. Increasing
+// all fade distances together leaves each cell tier's survivors unchanged.
+const FILM: f32 = 4.0 / 3.0;
 const MAX_MARGIN: f32 = 15.0;
 const THIN_DENSITY: f32 = 0.36;
 type Key = (i32, i32);
@@ -25,7 +28,8 @@ pub(crate) struct Grass {
     library: Library,
     window: Option<([i32; 3], i32)>,
     reach: f32,
-    per_cell: usize,
+    per_cell: [usize; 2],
+    film: bool,
 }
 
 #[derive(Default)]
@@ -460,25 +464,25 @@ impl Grass {
         } else {
             INNER
         };
-        let rings = ((self.reach + MAX_MARGIN) / CELL).ceil() as usize;
-        // A site supports a mat and at most one taller plant. Reserve a
-        // full window only for the stems. Charging every outer cell for
-        // a second, invisible layer would remove blades beside the eye.
-        let pad = rings as f32 * CELL - self.reach + 0.5 * 3.0_f32.sqrt() * CELL;
-        let inner = (((INNER + pad) / CELL + 0.5).floor() as usize).min(rings);
-        let layers: usize = ground
+        // Charge the full window for tall stems and just the inner
+        // window for their understorey. Never vary density with motion.
+        let tall = ground
             .iter()
-            .map(|g| {
-                let tall = g.points().has("rough_density")
-                    || (g.points().has("rough_fill") && !self.library.fringe.is_empty());
-                (2 * inner + 1).pow(2) + usize::from(tall) * (2 * rings + 1).pow(2)
+            .filter(|g| {
+                g.points().has("rough_density") || (g.points().has("rough_fill") && !self.library.fringe.is_empty())
             })
-            .sum();
-        let per_cell = (spare / layers).min(SLOTS);
-        if per_cell == 0 {
+            .count();
+        self.per_cell = [1.0, FILM].map(|scale| {
+            let reach = self.reach * scale;
+            let rings = ((reach + MAX_MARGIN) / CELL).ceil() as usize;
+            let pad = rings as f32 * CELL - reach + 0.5 * 3.0_f32.sqrt() * CELL;
+            let inner = (((INNER * scale + pad) / CELL + 0.5).floor() as usize).min(rings);
+            let layers = ground.len() * (2 * inner + 1).pow(2) + tall * (2 * rings + 1).pow(2);
+            (spare / layers).min(SLOTS)
+        });
+        if self.per_cell == [0, 0] {
             return;
         }
-        self.per_cell = per_cell;
         for geo in ground {
             if let Some(i) = previous.fields.iter().position(|f| Arc::ptr_eq(&f.ground, &geo)) {
                 let mut field = previous.fields.swap_remove(i);
@@ -491,19 +495,42 @@ impl Grass {
         }
     }
 
-    pub fn update(&mut self, draws: &mut [MeshDraw], eye: Vec3, margin: f32) {
+    pub fn update(&mut self, draws: &mut [MeshDraw], eye: Vec3, margin: f32, film: bool) {
+        let scale = if film { FILM } else { 1.0 };
+        let per_cell = self.per_cell[usize::from(film)];
+        if self.film != film {
+            self.film = film;
+            self.window = None;
+            for field in &mut self.fields {
+                field.cells.clear();
+            }
+            // InstanceRaw retains the exact original endpoint. The active
+            // distance in places is also packed for every GPU pass by cull.
+            // Include authored grass even on terrain without streamed turf.
+            for draw in draws.iter_mut().filter(|d| d.grass_end > 0.0) {
+                let mut end = 0.0f32;
+                for (raw, place) in draw.instances.iter().zip(&mut draw.places) {
+                    place[3] = raw.detail[1] * scale;
+                    end = end.max(place[3]);
+                }
+                if end > 0.0 {
+                    draw.grass_end = end;
+                }
+            }
+        }
         if self.fields.is_empty() {
             return;
         }
         let centre = (eye / CELL).floor();
-        let rings = ((self.reach + margin.clamp(0.0, MAX_MARGIN)) / CELL).ceil() as i32;
+        let reach = self.reach * scale;
+        let rings = ((reach + margin.clamp(0.0, MAX_MARGIN)) / CELL).ceil() as i32;
         let window = (centre.as_ivec3().to_array(), rings);
         if self.window.replace(window) == Some(window) {
             return;
         }
         let snap = (centre + Vec3::splat(0.5)) * CELL;
         // The eye can be half the cell diagonal from its snapped centre.
-        let pad = rings as f32 * CELL - self.reach + 0.5 * 3.0_f32.sqrt() * CELL;
+        let pad = rings as f32 * CELL - reach + 0.5 * 3.0_f32.sqrt() * CELL;
         let templates = &self.library.prototypes;
         for p in templates {
             let draw = &mut draws[p.draw];
@@ -511,7 +538,14 @@ impl Grass {
             draw.places.truncate(p.instances);
             draw.chunks.truncate(p.chunks);
             draw.roots.truncate(p.roots);
-            draw.grass_end = draw.grass_end.max(if p.height < 0.07 { INNER } else { REACH });
+            let range = if p.instances == 0 {
+                FRINGE
+            } else if p.height < 0.07 {
+                INNER
+            } else {
+                REACH
+            };
+            draw.grass_end = draw.grass_end.max(range * scale);
         }
         let mut spans = vec![(0, Aabb::EMPTY, 0.0f32); templates.len()];
         for field in &mut self.fields {
@@ -531,17 +565,17 @@ impl Grass {
                     let offset = (Vec2::new(x as f32, z as f32).abs() - Vec2::splat(0.5)).max(Vec2::ZERO) * CELL;
                     let dy = snap.y - snap.y.clamp(bounds.min.y, bounds.max.y);
                     let distance2 = offset.length_squared() + dy * dy;
-                    if distance2 > (self.reach + pad) * (self.reach + pad) {
+                    if distance2 > (reach + pad) * (reach + pad) {
                         continue;
                     }
-                    let distant = distance2 > (INNER + pad) * (INNER + pad);
+                    let distant = distance2 > (INNER * scale + pad) * (INNER * scale + pad);
                     let cached = field
                         .cells
                         .remove(&cell)
                         .filter(|c| c.distant == distant)
                         .unwrap_or_else(|| Cell {
                             distant,
-                            plants: field.plant(cell, &self.library, self.per_cell, distant),
+                            plants: field.plant(cell, &self.library, per_cell, distant),
                         });
                     if cached.plants.is_empty() {
                         next.insert(cell, cached);
@@ -553,13 +587,14 @@ impl Grass {
                     for plant in &cached.plants {
                         let raw = &plant.raw;
                         let at = Vec3::new(raw.rows[0][3], raw.rows[1][3], raw.rows[2][3]);
-                        if at.distance_squared(snap) > (raw.detail[1] + pad) * (raw.detail[1] + pad) {
+                        let end = raw.detail[1] * scale;
+                        if at.distance_squared(snap) > (end + pad) * (end + pad) {
                             continue;
                         }
                         let proto = &templates[plant.prototype];
                         let draw = &mut draws[proto.draw];
                         draw.instances.push(*raw);
-                        draw.places.push(at.extend(raw.detail[1]).to_array());
+                        draw.places.push(at.extend(end).to_array());
                         let (_, bounds, scale) = &mut spans[plant.prototype];
                         bounds.add(at);
                         *scale = scale.max(plant.scale);

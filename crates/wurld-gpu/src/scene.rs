@@ -575,8 +575,8 @@ impl GpuScene {
 
     /// Existing views own a copy of all plants within their travel margin.
     /// Only the outer, invisible cells change as this window advances.
-    pub fn update_grass(&mut self, eye: Vec3, margin: f32) {
-        self.grass.update(&mut self.draws, eye, margin);
+    pub fn update_grass(&mut self, eye: Vec3, margin: f32, film: bool) {
+        self.grass.update(&mut self.draws, eye, margin, film);
     }
 
     pub fn set(
@@ -2175,6 +2175,7 @@ mod patch_tests {
                 finest: 1.0,
                 coarsest: 0.1,
                 margin: [0.0; 2],
+                film: None,
             };
             let mut out = Selection::default();
             select(&stock, &view, &mut out);
@@ -2269,6 +2270,7 @@ mod patch_tests {
                 finest: 1.0,
                 coarsest: 0.1,
                 margin: [0.0; 2],
+                film: None,
             };
             let mut out = Selection::default();
             select(&stock, &view, &mut out);
@@ -2313,7 +2315,7 @@ mod plant_tests {
             .unwrap();
         let meshes = [Arc::new(slope), Arc::new(tuft)];
         let mesh = |key: usize| (&meshes[key], 0.11);
-        let original = InstanceRaw {
+        let mut original = InstanceRaw {
             rows: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
             ..InstanceRaw::zeroed()
         };
@@ -2330,10 +2332,13 @@ mod plant_tests {
             plant: None,
             hash: 0,
         });
+        original.detail = [0.25, 15.0];
+        draws[1].instances[0] = original;
+        draws[1].places[0][3] = 15.0;
         let mut grass = crate::grass::Grass::default();
         grass.configure(&draws, mesh, 100_000);
         let here = Vec3::new(2.0, 1.5, 2.0);
-        grass.update(&mut draws, here, 1.0);
+        grass.update(&mut draws, here, 1.0, false);
         let local = draws[1].instances.clone();
         assert_eq!(local.len(), 1 + 16 * 16);
         for tuft in &local[1..] {
@@ -2343,14 +2348,28 @@ mod plant_tests {
             assert!((tuft.rows[0][1] + 0.25 * tuft.rows[1][1]).abs() < 1e-6);
             assert!((6.0..=12.0).contains(&tuft.detail[1]));
         }
+        // A film can start without leaving the current cell. Extend both
+        // authored and streamed fades without moving roots or accumulating
+        // roundoff on return to interactive rendering.
+        let places = draws[1].places.clone();
+        grass.update(&mut draws, here, 1.0, true);
+        assert_eq!(draws[1].instances, local);
+        assert_eq!(draws[1].grass_end, 20.0);
+        for (old, new) in places.iter().zip(&draws[1].places) {
+            assert_eq!(&old[..3], &new[..3]);
+            assert_eq!(new[3], old[3] * (4.0 / 3.0));
+        }
+        grass.update(&mut draws, here, 1.0, false);
+        assert_eq!(draws[1].places, places);
+        assert_eq!(draws[1].grass_end, 15.0);
         // Cross the cache boundary and expand the travel margin. Every
         // overlapping root retains its original transform, tint and rank.
-        grass.update(&mut draws, Vec3::new(4.1, 1.5, 2.0), 4.0);
+        grass.update(&mut draws, Vec3::new(4.1, 1.5, 2.0), 4.0, false);
         assert_eq!(draws[1].instances, local);
-        grass.update(&mut draws, Vec3::splat(90.0), 15.0);
+        grass.update(&mut draws, Vec3::splat(90.0), 15.0, false);
         assert_eq!(draws[1].instances, [original]);
         assert!(draws[1].chunks.is_empty() && draws[1].roots.is_empty());
-        grass.update(&mut draws, here, 1.0);
+        grass.update(&mut draws, here, 1.0, false);
         assert_eq!(draws[1].instances, local);
         assert_eq!(draws[1].places.len(), local.len());
         let mut selection = Selection::default();
@@ -2369,6 +2388,7 @@ mod plant_tests {
             finest: 1.0,
             coarsest: 0.1,
             margin: [1.0, 0.1],
+            film: None,
         };
         select(&stock, &view, &mut selection);
         assert_eq!(selection.triangles, 256);
@@ -2454,6 +2474,7 @@ mod plant_tests {
                 finest: 1.0,
                 coarsest: 0.1,
                 margin: [0.0; 2],
+                film: None,
             };
             let mut out = Selection::default();
             select(&stock, &view, &mut out);
@@ -2527,6 +2548,7 @@ mod plant_tests {
             finest: detail,
             coarsest: detail,
             margin: [0.0; 2],
+            film: None,
         };
         let mut out = Selection::default();
         select(
@@ -2585,6 +2607,7 @@ mod plant_tests {
                 finest: 1.0,
                 coarsest: 0.25,
                 margin: [1.0, 0.0],
+                film: None,
             };
             let mut out = Selection::default();
             let stock = Stock {
@@ -2656,6 +2679,7 @@ mod plant_tests {
                 finest: 1.0,
                 coarsest: 0.1,
                 margin: [0.0; 2],
+                film: None,
             };
             let mut selection = Selection::default();
             select(&stock, &view, &mut selection);

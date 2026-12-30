@@ -101,6 +101,9 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
     var eye = frame.camera.xyz;
     if reflected { eye -= 2.0 * above_mirror(eye) * mirror_normal(); }
+    if frame.shadow.z > 0.5 && in.detail.x >= 0.0 && in.detail.y != 0.0 {
+        eye = film_eye(origin);
+    }
     let pixels = select(frame.wind_time.w, frame.mirror.z, reflected);
     let scale = detail_scale(in.detail, origin, eye, pixels, in.anchor.w);
     let p = vec4<f32>(in.position * scale, 1.0);
@@ -445,7 +448,9 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32, 
             let depth = 0.47 * spray + 0.34 * stand.x + 0.14 * low + 0.24 * lay + 0.085 * chaff;
             // The tips hide the darker thatch at the roots. As the geometry
             // fades out the ground alone carries the integrated leaf colour.
-            let near = 1.0 - smooth01(1.5, 13.0 + 8.0 * rough, distance(p, frame.camera.xyz));
+            // Keep the thatch dark through the longer film fade in grass.rs.
+            let reach = (13.0 + 8.0 * rough) * select(1.0, 4.0 / 3.0, frame.shadow.z > 0.5);
+            let near = 1.0 - smooth01(1.5, reach, distance(p, frame.camera.xyz));
             let shade = rough * (0.18 * dry - 0.118) + 0.08 * broad - near * (0.185 + 0.115 * rough);
             let gold = rough * (0.27 * dry + 0.07 * slope - 0.043) + 0.13 * spray - 0.095 * near + 0.115 * chaff;
             let pile = 0.61 + 0.56 * rough;

@@ -3,6 +3,7 @@ struct ShadowPass {
     wind: vec4<f32>,
     more: vec4<f32>,   // turbulence, time, light-grid noise phase, pixels per radian for thinning small things
     camera: vec4<f32>, // eye and the main view's pixels per radian
+    film_rail: array<vec4<f32>, 3>,
 }
 
 @group(0) @binding(0) var<uniform> pass_data: ShadowPass;
@@ -21,7 +22,11 @@ struct VertexIn {
 
 fn shadow_position(in: VertexIn) -> vec4<f32> {
     let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
-    let scale = detail_scale(in.detail, origin, pass_data.camera.xyz, pass_data.more.w, in.anchor.w);
+    var eye = pass_data.camera.xyz;
+    if pass_data.film_rail[2].w > 0.5 && in.detail.x >= 0.0 && in.detail.y != 0.0 {
+        eye = rail_eye(origin, pass_data.film_rail);
+    }
+    let scale = detail_scale(in.detail, origin, eye, pass_data.more.w, in.anchor.w);
     let p = vec4<f32>(in.position * scale, 1.0);
     var rest = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
     if in.detail.x < 0.0 {

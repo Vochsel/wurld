@@ -1,7 +1,7 @@
 //! Device set-up, pipelines and the frame.
 
 use crate::actors::ActorPass;
-use crate::cull::{Culling, Lens, Selection, Stock, frustum_planes, in_view, select_clipped};
+use crate::cull::{Culling, FilmRail, Lens, Selection, Stock, frustum_planes, in_view, select_clipped};
 use crate::field::{CanopyField, CloudField, WaterLevels};
 use crate::fx::{self, Targets, Timer};
 use crate::scene::{
@@ -16,7 +16,7 @@ use wurld_core::math::{cos, pow, sin, tan};
 use wurld_core::{Camera, Image, LightKind, Mat4, Pattern, Scene, Vec3, Vec4};
 
 const NOISE: &str = include_str!("shaders/noise.wgsl");
-const FRAME: &str = include_str!("shaders/frame.wgsl");
+const FRAME: &str = concat!(include_str!("shaders/rail.wgsl"), include_str!("shaders/frame.wgsl"));
 const SHADOW_LOOKUP: &str = include_str!("shaders/shadow_lookup.wgsl");
 const WIND: &str = include_str!("shaders/wind.wgsl");
 const SCREEN: &str = include_str!("shaders/screen.wgsl");
@@ -61,6 +61,7 @@ struct FrameUniform {
     cascade_far: [f32; 4],
     cascade_texel: [f32; 4],
     shadow: [f32; 4],
+    film_rail: [[f32; 4]; 3],
     light_count: [u32; 4],
     lights: [LightUniform; LIGHTS],
     prev_view_proj: [[f32; 4]; 4],
@@ -97,6 +98,7 @@ struct ShadowUniform {
     wind: [f32; 4],
     more: [f32; 4],
     camera: [f32; 4],
+    film_rail: [[f32; 4]; 3],
 }
 
 #[repr(C)]
@@ -707,6 +709,47 @@ fn shadow_window(view: &View, matrix: Mat4, size: u32) -> [u32; 4] {
         return full;
     }
     [left, top, size - left - right, size - top - bottom]
+}
+
+/// Fit nested, stationary light-space squares to a sampled camera move.
+/// The next square includes the entire inner one before its blend starts.
+/// Padding covers jitter, filtered taps, bias and intermediate shutter poses.
+fn film_squares(
+    path: &[Camera],
+    aspect: f32,
+    far: [f32; CASCADES],
+    lx: Vec3,
+    ly: Vec3,
+    size: u32,
+) -> [[f32; 3]; CASCADES] {
+    let mut squares = [[0.0; 3]; CASCADES];
+    for (i, end) in far.into_iter().enumerate() {
+        let mut lo = [f32::MAX; 2];
+        let mut hi = [f32::MIN; 2];
+        for camera in path {
+            let m = projection(camera.fov, aspect, camera.near.max(0.01)) * camera.view_matrix();
+            for corner in view_corners(camera.position, m, end)
+                .into_iter()
+                .chain([camera.position])
+            {
+                for (j, axis) in [lx, ly].iter().enumerate() {
+                    let v = axis.dot(corner);
+                    lo[j] = lo[j].min(v);
+                    hi[j] = hi[j].max(v);
+                }
+            }
+        }
+        let x = (lo[0] + hi[0]) * 0.5;
+        let y = (lo[1] + hi[1]) * 0.5;
+        let mut radius = (hi[0] - x).max(hi[1] - y) + 0.5;
+        if i > 0 {
+            let [cx, cy, last] = squares[i - 1];
+            radius = radius.max(((cx - x).abs().max((cy - y).abs()) + last) / 0.8);
+        }
+        let pad = size as f32 / (size as f32 - 24.0);
+        squares[i] = [x, y, radius * pad];
+    }
+    squares
 }
 
 /// Protect the resolution of the three inner maps when extending the landscape map.
@@ -1643,7 +1686,15 @@ impl Inner {
         });
 
         let shadow_layout = layout("shadow", &[Some(shadow)]);
-        let shadow_module = shader(device, "shadow", &[WIND, include_str!("shaders/shadow.wgsl")]);
+        let shadow_module = shader(
+            device,
+            "shadow",
+            &[
+                WIND,
+                include_str!("shaders/rail.wgsl"),
+                include_str!("shaders/shadow.wgsl"),
+            ],
+        );
         let shadow = [
             ("shadow", ("vs_main", None)),
             ("leaf shadow", ("vs_sprig", Some("fs_sprig"))),
@@ -2241,10 +2292,12 @@ impl Inner {
             return out;
         }
         let reach = bounds.size().length();
-        let near = camera.near.max(0.05);
+        let path = &self.settings.film_path;
+        let reference = path.first().unwrap_or(camera);
+        let near = reference.near.max(0.05);
         let far = shadow_splits(
             near,
-            camera.position.distance(bounds.centre()) + reach * 0.5,
+            reference.position.distance(bounds.centre()) + reach * 0.5,
             self.settings.shadow_distance,
         );
         let forward = (camera.target - camera.position).normalize_or(Vec3::NEG_Z);
@@ -2274,6 +2327,7 @@ impl Inner {
             z_max = z_max.max(z);
         }
 
+        let film = (!path.is_empty()).then(|| film_squares(path, aspect, far, lx, ly, self.shadow_size));
         let mut start = near;
         for (i, end) in far.into_iter().enumerate() {
             let (distance, radius) = slice_sphere(start, end, tan_x * tan_x + tan_y * tan_y, self.shadow_size);
@@ -2282,6 +2336,8 @@ impl Inner {
             // Move in whole texels so shadow edges do not crawl.
             let cx = (lx.dot(centre) / texel).floor() * texel;
             let cy = (ly.dot(centre) / texel).floor() * texel;
+            let [cx, cy, radius] = film.as_ref().map_or([cx, cy, radius], |squares| squares[i]);
+            let texel = 2.0 * radius / self.shadow_size as f32;
             let margin = 1.0 + reach * 0.01;
             let projection = orthographic(
                 cx - radius,
@@ -2470,7 +2526,13 @@ impl Inner {
             cascade_vp: cascades.matrices.map(|m| m.to_cols_array_2d()),
             cascade_far: cascades.far,
             cascade_texel: cascades.texel,
-            shadow: [0.5 / self.shadow_size as f32, cascades.count as f32, 0.0, 0.0],
+            shadow: [
+                0.5 / self.shadow_size as f32,
+                cascades.count as f32,
+                if self.settings.film_path.is_empty() { 0.0 } else { 1.0 },
+                0.0,
+            ],
+            film_rail: FilmRail::packed(FilmRail::new(&self.settings.film_path)),
             light_count: [order.len() as u32, self.ripples.len() as u32, 0, 0],
             lights,
             prev_view_proj: self.prev_view_proj.to_cols_array_2d(),
@@ -2654,16 +2716,33 @@ impl Inner {
         // wind and the first camera movement. Retain a larger travel
         // margin when the camera is moving through the landscape.
         let guard = (2.0 / width.min(height).max(1) as f32).max(0.015);
+        // A capture never trades geometry already in view to pay for a
+        // new stand entering the frame. Size once for the closest approach
+        // and the longest lens, and reserve no moving-view budget.
+        let film = FilmRail::new(&self.settings.film_path);
+        let (budget, limit, finest) = if film.is_some() {
+            (0, 0, 1.25)
+        } else {
+            (budget, limit, finest)
+        };
+        let fov = self
+            .settings
+            .film_path
+            .iter()
+            .map(|c| c.fov)
+            .reduce(f32::min)
+            .unwrap_or(camera.fov);
         let culling = Culling {
+            film,
             matrix: plain,
             lens: Lens::Perspective,
             eye: camera.position,
-            pixels: height as f32 / (2.0 * tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5)),
+            pixels: height as f32 / (2.0 * tan(fov.clamp(1.0, 170.0).to_radians() * 0.5)),
             budget,
             limit,
             finest,
             coarsest: finest * 0.25,
-            margin: if resting || first {
+            margin: if film.is_some() || resting || first {
                 [1.0, guard]
             } else {
                 [
@@ -2672,11 +2751,12 @@ impl Inner {
                 ]
             },
         };
-        self.scene.update_grass(camera.position, culling.margin[0]);
+        self.scene
+            .update_grass(camera.position, culling.margin[0], film.is_some());
         let version = self.scene.instance_version;
         // One view a frame is renewed before it has to be.
         let mut spare = true;
-        let continuous = !first && !resting && speed <= 15.0 && spin < 0.25;
+        let continuous = film.is_none() && !first && !resting && speed <= 15.0 && spin < 0.25;
         let mut renew = |view: &mut View, culling: &Culling, planes: &[Vec4]| {
             let age = view.age(culling, planes, version);
             let exact = view.key.is_some_and(|(was, of)| {
@@ -2774,7 +2854,11 @@ impl Inner {
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
         let mut shadow_frame = [ShadowUniform::zeroed(); CASCADES];
         for (i, shadow) in shadow_frame.iter_mut().enumerate().take(cascades.count) {
-            let planes = caster_planes(&cascades, i, &culling, mirror);
+            let planes = if film.is_some() {
+                frustum_planes(&cascades.matrices[i])
+            } else {
+                caster_planes(&cascades, i, &culling, mirror)
+            };
             // Parallel bounds move in metres, including at points close
             // to the camera. Use the cascade radius for angular travel.
             let radius = 0.5 * cascades.texel[i] * self.shadow_size as f32;
@@ -2798,6 +2882,7 @@ impl Inner {
             *shadow = ShadowUniform {
                 view_proj: cascades.matrices[i].to_cols_array_2d(),
                 wind: uniform.wind,
+                film_rail: uniform.film_rail,
                 more: [
                     uniform.wind_time[0],
                     if uniform.wind[2] > 0.0 { time } else { 0.0 },
@@ -3644,6 +3729,46 @@ mod renderer_tests {
             finest: 1.0,
             coarsest: 0.25,
             margin: [1.0, 0.015],
+            film: None,
+        }
+    }
+
+    #[test]
+    fn film_light_squares_cover_every_sample_and_never_double_blend() {
+        let path = [
+            (Vec3::new(127.0, 83.0, 253.0), Vec3::new(10.0, 28.0, 32.0)),
+            (Vec3::new(110.0, 68.0, 220.0), Vec3::new(-5.0, 20.0, 42.0)),
+            (Vec3::new(87.0, 53.0, 192.0), Vec3::new(-19.0, 12.0, 52.0)),
+        ]
+        .map(|(position, target)| Camera {
+            position,
+            target,
+            fov: 44.0,
+            ..Default::default()
+        });
+        let sun = Vec3::new(0.86, 0.29, -0.42).normalize();
+        let lx = Vec3::Y.cross(sun).normalize();
+        let ly = sun.cross(lx);
+        let far = shadow_splits(0.1, 4000.0, 0.0);
+        let aspect = 16.0 / 9.0;
+        for size in [512, 2048, 4096] {
+            let squares = film_squares(&path, aspect, far, lx, ly, size);
+            for (i, [x, y, radius]) in squares.into_iter().enumerate() {
+                if i > 0 {
+                    let [cx, cy, last] = squares[i - 1];
+                    assert!(last + (cx - x).abs().max((cy - y).abs()) < radius * 0.82);
+                }
+                for pose in &path {
+                    let m = projection(pose.fov, aspect, pose.near) * pose.view_matrix();
+                    for p in view_corners(pose.position, m, far[i])
+                        .into_iter()
+                        .chain([pose.position])
+                    {
+                        let edge = (lx.dot(p) - x).abs().max((ly.dot(p) - y).abs()) / radius;
+                        assert!(edge < 1.0 - 16.0 / size as f32);
+                    }
+                }
+            }
         }
     }
 

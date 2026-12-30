@@ -969,9 +969,38 @@ Parity with the previous viewer:
 
 Credits and licences of the sounds and Earth pictures are in `web/public/credits.html`, carried over from `legacy/`. `web/test/viewer.mjs` (part of `npm test`) drives the built viewer from a sub-path in headless Chromium, desktop and phone, with one check or more for each row above, and writes pictures to `web/test/out/viewer-*.png`; `--quick` uses the small places only.
 
+### A Teven film from the realtime renderer
+
+The Teven showcase captures the viewer's Rust WebGPU backend at a fixed 30 frames per second. It runs offscreen, with no interface, globe or screen recorder. The camera and scene clock advance by sample time even when one frame takes longer than a thirtieth of a second. The separate `wurld make` pipeline is described below.
+
+From `web/`, with the web dependencies, Playwright and a hardware WebGPU Chromium available, plus ffmpeg with libx264 and ffprobe on the path, run
+
+```sh
+npm run wasm
+node test/teven-reel.mjs
+node scripts/teven-reel.mjs board
+node scripts/teven-reel.mjs film
+node scripts/teven-master.mjs
+node scripts/teven-master.mjs --short
+```
+
+- `teven-edit.mjs` defines the 20 camera moves in metres and seconds. The two cuts that follow a strike use continuous motion capture time. On the first the camera shares the ball's flight equation. On the ninth a film-only copy of the graph lets the ball drop below the lip while the other balls stay on the green.
+- The board gives three panels per shot in `.cache/teven-reel/board/` at the repo root. The film writes individual H.264 takes in `.cache/teven-reel/film/`. Append space-separated shot names to either command to work on just those shots, for example `film drive one`. Set `CHROME` for a specific executable or `REEL_DIR` for a different output folder. Use the same film folder for assembly.
+- Max is the default for both panels and takes. Each take starts a fresh viewport with shadows, wind, moving actors, camera metering and the ACES SDR grade. Set `QUALITY=high` to compare the interactive renderer at identical poses. High uses its own `.cache/teven-reel/high/` folder. An explicit `REEL_DIR` overrides either location, so use separate directories for different settings.
+- At 2560 × 1440 the camera integrates at least two exposures per frame, with a shorter shutter and denser sampling around the drive. `WIDTH` accepts a multiple of 32 at 16:9. `SAMPLES` can raise the minimum. The capture copies each presentation texture before waiting for the GPU. It checks for device errors and empty images, then streams raw frames directly to the encoder over a loopback connection. A take replaces its cached version only when the encoder closes successfully.
+- `teven-mix.mjs` layers the lossless environmental effects in `legacy/sound/` at 48 kHz with sample-timed contact sounds. The master checks the takes, copies the video, adds stereo AAC and credits and checks the result. It defaults to `shots/teven-wurld-2k.mp4`, takes an optional output filename and preserves existing films. Set `THROUGH=one` for a review cut ending at the first flight. The 30-second social edit (`--short`) opens on the drive, keeps both strokes at real speed and crossfades the atmosphere around the cuts. It adds the closing title, scales to 1080p and checks the 512 MB limit. It defaults to `shots/teven-wurld-x.mp4` and needs ffmpeg with drawtext. Keep local film exports out of Git.
+
+#### Holding detail through a shot
+
+`createFilmViewport(canvas, width, height, path)` takes a JSON array of camera poses. Pass a new path at a cut. Teven sends 65 samples per move including its endpoints. Each subframe uses the true camera for visibility, reflections and perspective.
+
+- `GpuSettings.film_path` fixes detail from the narrowest field of view and the nearest approach over two segments connecting the start, middle and end. The direct, reflected and shadow views stop trading detail for a moving triangle budget. They still use size on screen or on the light map to omit subpixel work. For a route with several bends, split it into moves or extend the two-segment approximation in both `FilmRail` and `rail.wgsl`.
+- The renderer fits four nested squares in light space around the sampled frusta. Each requests 4096 × 4096 texels, subject to the device texture limit. Within a take, the shadow texels, filter taps and blend bands stay fixed in the world. The next map covers the entire blend. The outer map blends into the canopy field. Light draws keep offscreen casters throughout each square. Wind and actors can still move their shadows.
+- Grass keeps its authored shape and fades gradually with the actual eye. Max extends the three ranges from 15, 27 and 54 metres to 20, 36 and 72 metres. The material carries the surface at longer distances. Instance storage still respects the device budget.
+
 ### Known limits
 
-- Shadow and budget-limited tree swaps can still change silhouettes. Terrain patches cull independently but retain their authored tessellation. Realtime checks include native Metal, Chrome WebGPU on Apple silicon and Chromium WebGL2 on SwiftShader.
+- Interactive shadow and budget-limited tree swaps can still change silhouettes. Terrain patches cull independently but retain their authored tessellation. Realtime checks include native Metal, Chrome WebGPU on Apple silicon and Chromium WebGL2 on SwiftShader.
 - Not drawn in real time: smoke volumes, motion blur, shadows from local lights, image textures, reflections off anything but water. See the parity table for what is partly there.
 - The realtime renderer's sky table and tone curve are copies of `wurld-render`'s, from before `wurld-gpu` depended on it; they belong in one place, shared.
 - A cook cannot be interrupted or sliced: the worker keeps the interface live, but the viewport waits for the cook, and in `?inline` mode the page waits too. `wasm32` has four gigabytes at most; a place can cook natively and still be too large for a tab.

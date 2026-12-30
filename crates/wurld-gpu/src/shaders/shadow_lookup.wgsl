@@ -9,6 +9,38 @@ fn shadow_slice(depth: f32) -> i32 {
     return c;
 }
 
+struct ShadowChoice {
+    layer: i32,
+    blend: f32,
+}
+
+// Use unbiased positions for both sides of a seam. In film mode the
+// next square contains this one inside its own unblended region. The
+// last square hands over to the stand field instead of another map.
+fn choose_shadow(world: vec3<f32>) -> ShadowChoice {
+    let count = i32(frame.shadow.y);
+    if frame.shadow.z > 0.5 {
+        for (var c = 0; c < count; c++) {
+            let edge = film_shadow_edge(c, world);
+            if edge < film_shadow_limit() {
+                return ShadowChoice(c, film_shadow_blend(edge));
+            }
+        }
+        return ShadowChoice(count, 1.0);
+    }
+    let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
+    let c = shadow_slice(depth);
+    let end = frame.cascade_far[c];
+    if c >= count || depth > end { return ShadowChoice(count, 0.0); }
+    // Renderer::cascades fits the next map over the last 12% of this slice.
+    let start = select(0.0, frame.cascade_far[max(c - 1, 0)], c > 0);
+    let overlap = end - 0.12 * (end - start);
+    if c + 1 < count && depth > overlap {
+        return ShadowChoice(c, smooth01(overlap, end, depth));
+    }
+    return ShadowChoice(c, 0.0);
+}
+
 fn shadow_visibility(c: i32, p: vec3<f32>, frag: vec2<f32>) -> f32 {
     let clip = frame.cascade_vp[c] * vec4<f32>(p, 1.0);
     let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
@@ -55,10 +87,10 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> f32 {
     if frame.sun_color.w < 0.5 {
         return 1.0;
     }
-    let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
-    let c = shadow_slice(depth);
+    let choice = choose_shadow(world);
+    let c = choice.layer;
     let count = i32(frame.shadow.y);
-    if c >= count || depth > frame.cascade_far[c] {
+    if c >= count {
         return 1.0;
     }
     // The caster already has a slope bias. Offset the receiver mainly at
@@ -66,16 +98,9 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> f32 {
     let nl = clamp(dot(n, frame.sun_dir.xyz), 0.0, 1.0);
     let bias = n * (0.9 * sqrt(1.0 - nl * nl)) + frame.sun_dir.xyz * 0.2;
     let lit = shadow_visibility(c, world + bias * frame.cascade_texel[c], frag);
-    let end = frame.cascade_far[c];
-    if c + 1 == count {
-        return lit;
-    }
-    // Renderer::cascades fits the next map over the last 12% of this slice.
-    let start = select(0.0, frame.cascade_far[max(c - 1, 0)], c > 0);
-    let overlap = end - 0.12 * (end - start);
-    if depth > overlap {
+    if c + 1 < count && choice.blend > 0.0 {
         let next = shadow_visibility(c + 1, world + bias * frame.cascade_texel[c + 1], frag);
-        return mix(lit, next, smooth01(overlap, end, depth));
+        return mix(lit, next, choice.blend);
     }
     return lit;
 }
@@ -94,17 +119,25 @@ fn shadow_tap(c: i32, world: vec3<f32>) -> f32 {
 
 // Mirrored surfaces and sun shafts use the same split overlap as the
 // main receiver. Only samples within the guard need the second tap.
-fn sun_shadow_one(world: vec3<f32>) -> f32 {
-    let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
-    let c = shadow_slice(depth);
+fn coarse_shadow(world: vec3<f32>, mist: bool) -> f32 {
+    let choice = choose_shadow(world);
+    let c = choice.layer;
     let count = i32(frame.shadow.y);
-    let end = frame.cascade_far[c];
-    if c >= count || depth > end { return 1.0; }
-    let lit = shadow_tap(c, world);
-    let start = select(0.0, frame.cascade_far[max(c - 1, 0)], c > 0);
-    let overlap = end - 0.12 * (end - start);
-    if c + 1 < count && depth > overlap {
-        return mix(lit, shadow_tap(c + 1, world), smooth01(overlap, end, depth));
+    var lit = 1.0;
+    if c < count {
+        lit = shadow_tap(c, world);
+        if c + 1 < count && choice.blend > 0.0 {
+            return mix(lit, shadow_tap(c + 1, world), choice.blend);
+        }
+    }
+    // Mirrored surfaces already do this handoff in canopy_sun. The
+    // shaft integrator only needs a field lookup at the outer boundary.
+    if mist && frame.shadow.z > 0.5 && choice.blend > 0.0 {
+        return mix(lit, 1.0 - 0.95 * canopy_light(world).y, choice.blend);
     }
     return lit;
+}
+
+fn sun_shadow_one(world: vec3<f32>) -> f32 {
+    return coarse_shadow(world, false);
 }

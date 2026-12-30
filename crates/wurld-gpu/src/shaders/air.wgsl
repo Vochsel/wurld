@@ -391,7 +391,7 @@ fn sun_shafts(o: vec3<f32>, d: vec3<f32>, reach: f32, frag: vec2<f32>) -> vec3<f
         let t = limit * mix(f0 * f0, f1 * f1, jitter);
         let p = o + d * t;
         let fogged = fog_along(eye_density, t1, d.y * t1);
-        let lit = min(sun_shadow_one(p), hill_sun(p)) * cloud_shadow(p);
+        let lit = min(coarse_shadow(p, true), hill_sun(p)) * cloud_shadow(p);
         sunlit += (fogged - before) * lit;
         before = fogged;
         if before > 0.999 { break; }

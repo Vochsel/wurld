@@ -121,6 +121,10 @@ pub struct GpuSettings {
     /// Size in texels of one shadow cascade. 0 picks 2048, or 1024 with Smooth on WebGL.
     /// A tile always fits half the device's maximum texture dimension.
     pub shadow_resolution: u32,
+    /// Ordered camera samples of an offline shot. A nonempty path fixes the
+    /// light projections and foliage detail over the entire move. Empty for
+    /// the interactive, budgeted renderer.
+    pub film_path: Vec<Camera>,
     /// How far from the camera shadows reach, in metres. 0 fits the scene.
     pub shadow_distance: f32,
     /// Stops of exposure added to the scene's own.
@@ -157,6 +161,7 @@ impl Default for GpuSettings {
             msaa: 4,
             shadows: true,
             shadow_resolution: 0,
+            film_path: Vec::new(),
             shadow_distance: 0.0,
             exposure: 0.0,
             auto_exposure: false,
