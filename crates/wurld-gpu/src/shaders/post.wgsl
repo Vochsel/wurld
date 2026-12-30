@@ -36,10 +36,32 @@ fn encode_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
 
+// Combine neighbouring aperture samples only within the same depth layer.
+// The focus pass leaves the signed blur radius in the spare alpha channel.
+fn lens_colour(uv: vec2<f32>) -> vec3<f32> {
+    let centre = textureSampleLevel(hdr, screen_sampler, uv, 0.0);
+    let radius = abs(centre.a);
+    if frame.lens.z == 0.0 || radius < 1.0 {
+        return centre.rgb;
+    }
+    let stride = mix(0.5, 0.85, smoothstep(2.0, 9.0, radius)) / vec2<f32>(textureDimensions(hdr));
+    let corners = array<vec2<f32>, 4>(vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0));
+    var total = centre.rgb;
+    var weight = 1.0;
+    for (var i = 0; i < 4; i++) {
+        let neighbour = textureSampleLevel(hdr, screen_sampler, uv + corners[i] * stride, 0.0);
+        let w = 1.0 - smoothstep(0.10, 0.30, abs(neighbour.a - centre.a) / radius);
+        total += w * neighbour.rgb;
+        weight += w;
+    }
+    return mix(centre.rgb, total / weight, smoothstep(1.0, 2.5, radius));
+}
+
 @fragment
 fn fs_main(in: ScreenOut) -> @location(0) vec4<f32> {
     // The scene may have been drawn smaller than the display.
-    var scene = max(textureSampleLevel(hdr, screen_sampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
+    var scene = max(lens_colour(in.uv), vec3<f32>(0.0));
     scene += textureSampleLevel(glow, screen_sampler, in.uv, 0.0).rgb * frame.lens.w;
     var color = agx(scene * exposure(metered));
     // Match Grade::apply in wurld_render, in display-linear light, before sRGB.

@@ -205,9 +205,22 @@ impl View {
     }
 }
 
+/// Budget the main view to the internal resolution. A fixed allowance keeps
+/// the nearest plants and the distant skyline when the host scales down.
+fn geometry_budget(quality: Quality, requested: usize, (w, h): (u32, u32)) -> usize {
+    let pixels = (w as usize).saturating_mul(h as usize).min(1_750_000);
+    match quality {
+        Quality::Smooth => requested.min(750_000 + pixels),
+        Quality::Auto => requested.min(1_500_000 + 2 * pixels),
+        Quality::High => requested,
+    }
+}
+
 struct Pipelines {
-    mesh: wgpu::RenderPipeline,
-    mesh_double: wgpu::RenderPipeline,
+    // Single and double sided, in that order. Multisampling keeps the
+    // original coverage at primitive edges, with a single pair of pipelines.
+    mesh: [wgpu::RenderPipeline; 2],
+    solid: Option<[wgpu::RenderPipeline; 2]>,
     reflected: Option<wgpu::RenderPipeline>,
     glass: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
@@ -1261,8 +1274,16 @@ impl Inner {
             samples,
             motion: Some(true),
         };
-        let mesh = build(mesh_spec("mesh", Some(wgpu::Face::Back)));
-        let mesh_double = build(mesh_spec("mesh double sided", None));
+        let pair = |label, double, fragment| {
+            [(label, Some(wgpu::Face::Back)), (double, None)].map(|(label, cull)| {
+                build(Spec {
+                    entries: ("vs_main", Some(fragment)),
+                    ..mesh_spec(label, cull)
+                })
+            })
+        };
+        let mesh = pair("mesh", "mesh double sided", "fs_main");
+        let solid = (samples == 1).then(|| pair("solid", "solid double sided", "fs_solid"));
         let reflected = (fine && !layouts.fx.packed).then(|| {
             build(Spec {
                 entries: ("vs_reflected", Some("fs_reflected")),
@@ -1569,7 +1590,7 @@ impl Inner {
 
         Pipelines {
             mesh,
-            mesh_double,
+            solid,
             reflected,
             glass,
             shadow,
@@ -2204,11 +2225,12 @@ impl Inner {
         let mut uniform = self.frame_uniform(camera, time, view_proj, plain, jitter, near, &cascades);
 
         // What a frame may weigh by quality: `auto` has to hold on a laptop.
-        let (budget, limit, finest) = match self.settings.quality {
-            Quality::Smooth => (self.settings.triangle_budget.min(2_500_000), 5_000_000, 0.8),
-            Quality::Auto => (self.settings.triangle_budget.min(5_000_000), 8_000_000, 1.0),
+        let budget = geometry_budget(self.settings.quality, self.settings.triangle_budget, self.targets.size);
+        let (limit, finest) = match self.settings.quality {
+            Quality::Smooth => (5_000_000, 0.8),
+            Quality::Auto => (8_000_000, 1.0),
             // No machine draws the thousand million triangles a wood asks for.
-            Quality::High => (self.settings.triangle_budget, 20_000_000, 2.0),
+            Quality::High => (20_000_000, 2.0),
         };
         let limit = match self.settings.triangle_limit {
             0 => limit,
@@ -2606,52 +2628,60 @@ impl Inner {
             pass.set_bind_group(0, &self.frame_bind_group, &[0]);
             let view = &self.views[0];
             let stride = size_of::<InstanceRaw>() as u64;
-            let mut double = None;
             let mut bound = u32::MAX;
             let mut glass = Vec::new();
-            for (run, instances) in view.chosen.runs.iter().zip(view.buffer.iter().cycle()) {
-                let draw = &self.scene.draws[run.draw as usize];
-                let mesh = self.scene.mesh(draw.mesh);
-                let Some((vertex, index)) = &mesh.buffers else {
-                    continue;
-                };
-                if std::mem::replace(&mut bound, run.draw) != run.draw {
-                    pass.set_vertex_buffer(0, vertex.slice(..));
-                    pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
-                }
-                let first = run.first as u64 * stride;
-                pass.set_vertex_buffer(1, instances.slice(first..first + run.count as u64 * stride));
-                for (i, part) in draw.parts.iter().enumerate() {
-                    let indices = run.indices(match run.level {
-                        0 => part.indices.clone(),
-                        level => mesh.levels[level as usize - 1].parts[i].clone(),
-                    });
-                    if indices.is_empty() {
-                        continue;
+            // Solid surfaces first, then the depth-dependent cutouts in the
+            // same render pass. Only aggregate plant meshes carry spray UVs.
+            let solids = self.pipelines.solid.as_ref();
+            let batches = solids.into_iter().chain(std::iter::once(&self.pipelines.mesh));
+            for (batch, pipelines) in batches.enumerate() {
+                let mut double = None;
+                for (run, instances) in view.chosen.runs.iter().zip(view.buffer.iter().cycle()) {
+                    let draw = &self.scene.draws[run.draw as usize];
+                    if solids.is_some() {
+                        let masked = draw.plant.is_some() || run.fading || draw.parts.iter().any(|p| p.material.cutout);
+                        if masked as usize != batch {
+                            continue;
+                        }
                     }
-                    if part.material.transmissive {
-                        // Sort whole instanced runs, so a street of windows stays
-                        // batched. Their middle instance represents the run.
-                        let rows = view.chosen.instances[(run.first + run.count / 2) as usize].rows;
-                        let p = mesh.centre.extend(1.0);
-                        let centre = Vec3::from_array(rows.map(|row| Vec4::from_array(row).dot(p)));
-                        let depth = plain.row(3).dot(centre.extend(1.0));
-                        glass.push((depth, *run, indices, part.material.offset));
+                    let mesh = self.scene.mesh(draw.mesh);
+                    let Some((vertex, index)) = &mesh.buffers else {
                         continue;
+                    };
+                    if std::mem::replace(&mut bound, run.draw) != run.draw {
+                        pass.set_vertex_buffer(0, vertex.slice(..));
+                        pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
                     }
-                    // A twig that has become a card is seen from both sides.
-                    let both = part.material.double_sided || run.level > 0;
-                    if double != Some(both) {
-                        double = Some(both);
-                        pass.set_pipeline(if both {
-                            &self.pipelines.mesh_double
-                        } else {
-                            &self.pipelines.mesh
+                    let first = run.first as u64 * stride;
+                    pass.set_vertex_buffer(1, instances.slice(first..first + run.count as u64 * stride));
+                    for (i, part) in draw.parts.iter().enumerate() {
+                        let indices = run.indices(match run.level {
+                            0 => part.indices.clone(),
+                            level => mesh.levels[level as usize - 1].parts[i].clone(),
                         });
+                        if indices.is_empty() {
+                            continue;
+                        }
+                        if part.material.transmissive {
+                            // Sort whole instanced runs, so a street of windows stays
+                            // batched. Their middle instance represents the run.
+                            let rows = view.chosen.instances[(run.first + run.count / 2) as usize].rows;
+                            let p = mesh.centre.extend(1.0);
+                            let centre = Vec3::from_array(rows.map(|row| Vec4::from_array(row).dot(p)));
+                            let depth = plain.row(3).dot(centre.extend(1.0));
+                            glass.push((depth, *run, indices, part.material.offset));
+                            continue;
+                        }
+                        // A twig that has become a card is seen from both sides.
+                        let both = part.material.double_sided || run.level > 0;
+                        if double != Some(both) {
+                            double = Some(both);
+                            pass.set_pipeline(&pipelines[both as usize]);
+                        }
+                        pass.set_bind_group(1, &self.scene.material_bind_group, &[part.material.offset]);
+                        pass.draw_indexed(indices, 0, 0..run.count);
+                        stats.draw_calls += 1;
                     }
-                    pass.set_bind_group(1, &self.scene.material_bind_group, &[part.material.offset]);
-                    pass.draw_indexed(indices, 0, 0..run.count);
-                    stats.draw_calls += 1;
                 }
             }
             for (vertex, index, count) in &self.scene.ribbons {
@@ -2663,7 +2693,7 @@ impl Inner {
             }
             stats.triangles = view.chosen.triangles;
             if let Some(actors) = &self.actors {
-                pass.set_pipeline(&self.pipelines.mesh_double);
+                pass.set_pipeline(&self.pipelines.mesh[1]);
                 let (visible, calls, triangles) = actors.draw(&mut pass, view_proj, false);
                 stats.visible_instances += visible;
                 stats.draw_calls += calls;
@@ -3144,8 +3174,22 @@ impl Inner {
 }
 
 #[cfg(test)]
-mod shadow_tests {
+mod renderer_tests {
     use super::*;
+
+    #[test]
+    fn small_views_scale_the_soft_budget_only() {
+        let small = (640, 360);
+        let full = (1920, 1080);
+        for (quality, cap) in [(Quality::Smooth, 2_500_000), (Quality::Auto, 5_000_000)] {
+            let low = geometry_budget(quality, usize::MAX, small);
+            assert!(low > cap / 3 && low < cap / 2);
+            assert_eq!(geometry_budget(quality, usize::MAX, full), cap);
+            assert_eq!(geometry_budget(quality, 50_000, full), 50_000);
+            assert_eq!(geometry_budget(quality, 0, small), 0);
+        }
+        assert_eq!(geometry_budget(Quality::High, 12_000_000, small), 12_000_000);
+    }
 
     #[test]
     fn landscape_reach_preserves_the_inner_cascades() {

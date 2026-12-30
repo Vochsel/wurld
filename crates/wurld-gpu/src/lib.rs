@@ -125,7 +125,8 @@ pub struct GpuSettings {
     pub auto_exposure: bool,
     /// How many triangles a frame aims for. Beyond it everything small on screen is drawn
     /// with less detail (simpler copies, fewer and larger leaves), down to a quarter. At
-    /// `smooth` it counts as at most 2.5 million, at `auto` as at most 5. 0 is no aim.
+    /// `smooth` the aim is capped at 750,000 plus the internal pixel count, up to
+    /// 2.5 million. `auto` doubles those values. 0 is no aim.
     pub triangle_budget: usize,
     /// A ceiling the budget does not have. Where less detail is not enough, instances are
     /// thinned, the smallest on screen the most, and then left out: the distance of a heavy

@@ -234,6 +234,8 @@ pub(crate) struct MaterialSlot {
     /// Byte offset of the material in the material buffer.
     pub offset: u32,
     pub double_sided: bool,
+    /// Material opacity may discard a fragment using a dithered threshold.
+    pub cutout: bool,
     /// Blend a clear shell or glass over opaque geometry, skipping it in shadow maps.
     pub transmissive: bool,
 }
@@ -559,6 +561,7 @@ impl GpuScene {
                 MaterialSlot {
                     offset: (slot * stride) as u32,
                     double_sided: material.double_sided,
+                    cutout: material.alpha < 1.0,
                     transmissive: material.shell || (material.transmission > 0.0 && material.metallic < 1.0),
                 },
             );
@@ -1857,6 +1860,7 @@ mod plant_tests {
         let out = trees(Lens::Perspective, 1.0, 0);
         assert_eq!(out.triangles, 12);
         assert_eq!(out.runs.len(), 2);
+        assert!(out.runs.iter().all(|r| r.fading));
         let fades: Vec<_> = out.instances.iter().map(|i| (i.anchor[2], i.tint[3])).collect();
         assert_eq!(fades, [(3.0, 0.0), (0.0, 21.0), (0.0, -21.0), (-3.0, 0.0)]);
     }
@@ -1869,6 +1873,7 @@ mod plant_tests {
         assert_eq!(shadows.triangles, 12);
         for out in [limited, shadows] {
             assert_eq!(out.instances.len(), 3);
+            assert!(out.runs.iter().all(|r| !r.fading));
             assert!(out.instances.iter().all(|i| i.tint[3] == 0.0));
         }
     }

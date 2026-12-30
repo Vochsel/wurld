@@ -18,6 +18,8 @@ pub(crate) struct Run {
     /// Where in the view's instances.
     pub first: u32,
     pub count: u32,
+    /// An instance in this run uses a complementary tree cross-fade.
+    pub fading: bool,
     /// A slice of the index buffer, or the full address space for a normal run.
     slice: [u32; 2],
     /// Cost per instance before splitting this run into the surviving patches.
@@ -581,6 +583,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 level: level as u32,
                 first: 0,
                 count: list.len() as u32,
+                fading: false,
                 slice: [0, u32::MAX],
                 weight: weight(d, level),
             };
@@ -613,6 +616,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 let mut raw = *raw_of(draw, &listed, p.instance);
                 // The pose number is only needed while enumerating a plant on the CPU.
                 raw.tint[3] = p.fade;
+                run.fading |= p.fade != 0.0;
                 if draw.grass_end > 0.0 {
                     // Mark the grass only after the triangle budget has used
                     // the ordinary rank, including rank zero.
@@ -676,6 +680,7 @@ mod tests {
             level: 1,
             first: 0,
             count: 300,
+            fading: false,
             slice: [0, u32::MAX],
             weight: 4,
         };

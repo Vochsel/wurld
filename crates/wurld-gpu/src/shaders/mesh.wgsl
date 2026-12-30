@@ -310,9 +310,7 @@ fn shell(in: VertexOut, n: vec3<f32>, v: vec3<f32>, a2: f32) -> vec4<f32> {
     return vec4<f32>(apply_fog_layer(color, in.world, opacity), opacity);
 }
 
-@fragment
-fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
-    let result = shade(in, front);
+fn lit_motion(in: VertexOut, result: Shaded) -> Lit {
     var velocity = motion_of(in);
     // Preserve the valid-motion flag (>= 0.5). The contact pass can then
     // remove sunlight without putting the sky or a light bulb in shadow.
@@ -320,14 +318,34 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
     return Lit(result.color, velocity);
 }
 
+// A dedicated entry point with no possible discard. Tile renderers can
+// reject hidden fragments of terrain, grass and buildings before shading.
+@fragment
+fn fs_solid(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
+    return lit_motion(in, shade(in, finish_at(in, front)));
+}
+
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
+    return lit_motion(in, shade(in, cutout(in, finish_at(in, front))));
+}
+
 @fragment
 fn fs_glass(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
-    let color = shade(in, front).color;
+    let color = shade(in, cutout(in, finish_at(in, front))).color;
     if !front && material.subsurface_color.w < 0.5 { discard; }
     return Lit(color, vec4<f32>(0.0));
 }
 
-fn shade(in: VertexOut, front: bool) -> Shaded {
+struct Finish {
+    surface: vec3<f32>,
+    normal: vec3<f32>,
+    variance: f32,
+    base: vec3<f32>,
+    roughness: f32,
+}
+
+fn finish_at(in: VertexOut, front: bool) -> Finish {
     let surface = normalize(select(-in.normal, in.normal, front));
     // Tokuyoshi & Kaplanyan (2021), isotropic projected NDF filtering. Use
     // the interpolated normal here, before any derivatives used for bump.
@@ -367,6 +385,11 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             n = normalize(scale * n - grad);
         }
     }
+    return Finish(surface, n, variance, base, roughness);
+}
+
+fn cutout(in: VertexOut, paint: Finish) -> Finish {
+    var result = paint;
     // Resolve individual blades within a spray where the footprint permits.
     // A subpixel cluster retains the projected area of the whole card.
     let ux = dpdx(in.sprig_uv);
@@ -380,9 +403,9 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             if dither(in.clip.yx + 8.1) < (1.0 - cover) * resolved { discard; }
             let detail = texel.gba / max(texel.r, 0.08) - 0.5;
             let weight = resolved * cover;
-            base *= max(vec3<f32>(0.15), 1.0 + weight * (1.02 * detail.x + 0.26 * detail.y
+            result.base *= max(vec3<f32>(0.15), 1.0 + weight * (1.02 * detail.x + 0.26 * detail.y
                 + vec3<f32>(0.48, 0.08, -0.24) * detail.z));
-            roughness -= weight * (0.08 + 0.12 * detail.x);
+            result.roughness -= weight * (0.08 + 0.12 * detail.x);
         }
     }
     // Complementary samples for two copies of a tree crossing over in screen size.
@@ -397,7 +420,15 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     if alpha < 1.0 && alpha <= dither(in.clip.xy) {
         discard;
     }
-    base *= in.color;
+    return result;
+}
+
+fn shade(in: VertexOut, paint: Finish) -> Shaded {
+    let surface = paint.surface;
+    let n = paint.normal;
+    let variance = paint.variance;
+    var roughness = paint.roughness;
+    var base = paint.base * in.color;
     // Ground and stones at the water's edge are wet, and everything open to the rain:
     // darker and smoother, as in `wurld_render`.
     if material.emission.w <= 0.0 && material.params.z <= 0.0 {
