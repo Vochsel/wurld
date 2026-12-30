@@ -119,6 +119,58 @@ fn moving_actors_keep_the_static_scene_and_invalidate_only_on_change() {
 }
 
 #[test]
+fn thin_stripes_follow_both_the_pose_and_its_placement() {
+    let Some(mut renderer) = common::renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let view = Camera {
+        position: Vec3::Z * 10.0,
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    renderer.set_scene(&scene(&[])).unwrap();
+    // Two pixels of motion per frame exchange the lit and dark stripes.
+    // Camera-only reprojection blends them into a uniform patch.
+    let pixel = 20.0 * wurld_core::math::tan(view.fov.to_radians() * 0.5) / HEIGHT as f32;
+    let mut shirt = Geometry::new();
+    let mut colors = Vec::new();
+    for i in 0..40 {
+        let x = (i as f32 - 20.0) * 2.0 * pixel;
+        let first = shirt.num_points() as u32;
+        shirt.add_points(
+            [(x, -1.0), (x + 2.0 * pixel, -1.0), (x + 2.0 * pixel, 1.0), (x, 1.0)].map(|(x, y)| Vec3::new(x, y, 0.0)),
+        );
+        shirt.add_polygon(&[first, first + 1, first + 2, first + 3]);
+        colors.extend([if i % 2 == 0 { Vec3::X } else { Vec3::Y }; 4]);
+    }
+    shirt.compute_normals();
+    shirt.points_mut().set(wurld_core::names::CD, colors).unwrap();
+    let pose = |offset: f32| {
+        let mut mesh = shirt.clone();
+        let slide = Mat4::from_translation(Vec3::X * (offset * pixel));
+        mesh.transform(&slide);
+        Arc::new(Geometry::packed(Arc::new(mesh), slide))
+    };
+    let contrast = |image: &[u8]| {
+        let row = (HEIGHT / 2 * WIDTH + WIDTH / 2) as usize;
+        let chroma = |x: usize| image[4 * (row + x)] as f32 - image[4 * (row + x) + 1] as f32;
+        (0..4).map(|i| chroma(i * 4) - chroma(i * 4 + 2)).sum::<f32>() / 4.0
+    };
+    renderer.set_actors(Some(&pose(0.0))).unwrap();
+    renderer.render(&view, 0.0).unwrap();
+    let start = contrast(&pollster::block_on(renderer.read_rgba8()).unwrap());
+    assert!(start > 90.0, "missing stripes at rest: {start}");
+    for frame in 1..=8 {
+        // Only submitted frames are valid motion history.
+        renderer.set_actors(Some(&pose(frame as f32 - 0.5))).unwrap();
+        renderer.set_actors(Some(&pose(frame as f32))).unwrap();
+        renderer.render(&view, frame as f32 / 30.0).unwrap();
+    }
+    let end = contrast(&pollster::block_on(renderer.read_rgba8()).unwrap());
+    assert!(end > 0.65 * start, "stripe contrast fell from {start} to {end}");
+}
+
+#[test]
 fn static_shadows_reuse_the_atlas_until_a_caster_changes() {
     let Some(mut renderer) = common::renderer(WIDTH, HEIGHT) else {
         return;

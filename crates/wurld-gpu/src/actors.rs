@@ -49,11 +49,18 @@ fn points(geo: &Geometry) -> impl Iterator<Item = Vertex> + '_ {
 
 impl PackedMesh {
     fn can_keep(&self, mesh: &Arc<Geometry>) -> bool {
-        Arc::ptr_eq(&self.source, mesh)
-            || (direct(&self.source)
-                && direct(mesh)
-                && self.source.prims().strings(names::MATERIAL) == mesh.prims().strings(names::MATERIAL)
-                && same_topology(&self.source, mesh))
+        if Arc::ptr_eq(&self.source, mesh) {
+            return true;
+        }
+        // A prop can be cooked again on the first frame it moves (e.g.
+        // ball contact). Only its placement may have changed. Keep the
+        // triangulated corners and the rest of the cast's motion history.
+        if !direct(mesh) {
+            return self.source == *mesh;
+        }
+        direct(&self.source)
+            && self.source.prims().strings(names::MATERIAL) == mesh.prims().strings(names::MATERIAL)
+            && same_topology(&self.source, mesh)
     }
 }
 
@@ -131,6 +138,11 @@ impl Batch {
         if reuse {
             for (packed, mesh) in self.meshes.iter_mut().zip(flat.meshes) {
                 if Arc::ptr_eq(&packed.source, &mesh) {
+                    continue;
+                }
+                if !direct(&mesh) {
+                    // can_keep has verified an exact match.
+                    packed.source = mesh;
                     continue;
                 }
                 let range = packed.vertices.clone();
@@ -221,12 +233,49 @@ impl Stream {
     }
 }
 
+/// A copy of the last pose submitted to the renderer. There can be
+/// several edits, or none at all, between two consecutive pictures.
+struct PreviousPose {
+    vertices: Stream,
+    instances: Stream,
+    parts: Vec<Range<usize>>,
+}
+
+impl PreviousPose {
+    fn save(
+        stream: &mut Stream,
+        from: &Stream,
+        bytes: usize,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if bytes == 0 {
+            return;
+        }
+        if stream.buffer.size() < bytes as u64 {
+            *stream = Stream::new(device, wgpu::BufferUsages::VERTEX, (bytes as u64).next_power_of_two());
+        }
+        encoder.copy_buffer_to_buffer(&from.buffer, 0, &stream.buffer, 0, bytes as u64);
+    }
+}
+
+pub(crate) enum ActorPass<'a> {
+    Shadow,
+    Mirror,
+    Main {
+        plain: &'a wgpu::RenderPipeline,
+        moving: Option<&'a wgpu::RenderPipeline>,
+    },
+}
+
 /// Drawn with the same lighting and shadows as any other opaque object.
 pub(crate) struct Actors {
     // Cached graph results keep their Arc identity. A weak reference avoids
     // retaining a previous pose or confusing a recycled address with this one.
     source: Weak<Geometry>,
     batch: Batch,
+    previous: Option<PreviousPose>,
+    changed: bool,
     vertices: Stream,
     indices: Stream,
     instances: Stream,
@@ -243,9 +292,11 @@ impl Actors {
         Self {
             source: Weak::new(),
             batch: Batch::default(),
-            vertices: Stream::new(device, wgpu::BufferUsages::VERTEX, 4096),
+            previous: None,
+            changed: false,
+            vertices: Stream::new(device, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC, 4096),
             indices: Stream::new(device, wgpu::BufferUsages::INDEX, 4096),
-            instances: Stream::new(device, wgpu::BufferUsages::VERTEX, 4096),
+            instances: Stream::new(device, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC, 4096),
             materials,
             material_data: Vec::new(),
             material_names: Vec::new(),
@@ -292,6 +343,10 @@ impl Actors {
         }
         let (rebuilt, dirty, moved) = self.batch.fill(root, &slots);
         if rebuilt {
+            // No correspondence across a change in mesh topology.
+            if let Some(previous) = &mut self.previous {
+                previous.parts.clear();
+            }
             self.vertices
                 .upload(device, queue, bytemuck::cast_slice(&self.batch.vertices));
             self.indices
@@ -309,12 +364,64 @@ impl Actors {
                 .upload(device, queue, bytemuck::cast_slice(&self.batch.instances));
         }
         self.source = Arc::downgrade(root);
+        self.changed = true;
         Ok(true)
+    }
+
+    // Copy GPU to GPU once per changed pose. The static world, shadow
+    // passes and mirror never read these buffers.
+    pub fn remember(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, temporal: bool) {
+        if !temporal {
+            self.previous = None;
+            return;
+        }
+        if !self.changed && self.previous.is_some() {
+            return;
+        }
+        let previous = self.previous.get_or_insert_with(|| PreviousPose {
+            vertices: Stream::new(device, wgpu::BufferUsages::VERTEX, self.vertices.buffer.size()),
+            instances: Stream::new(device, wgpu::BufferUsages::VERTEX, self.instances.buffer.size()),
+            parts: Vec::new(),
+        });
+        previous.parts.clear();
+        previous
+            .parts
+            .extend(self.batch.placements.iter().map(|item| item.parts.clone()));
+        PreviousPose::save(
+            &mut previous.vertices,
+            &self.vertices,
+            self.batch.vertices.len() * size_of::<Vertex>(),
+            device,
+            encoder,
+        );
+        PreviousPose::save(
+            &mut previous.instances,
+            &self.instances,
+            self.batch.instances.len() * size_of::<InstanceRaw>(),
+            device,
+            encoder,
+        );
+        self.changed = false;
     }
 
     /// Returns visible placements, draw calls and triangles. Off-screen actors can
     /// still cast shadows and appear in the creek, so cull per pass.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, matrix: Mat4, shadow: bool) -> (usize, usize, usize) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, matrix: Mat4, kind: ActorPass<'_>) -> (usize, usize, usize) {
+        let mut last = None;
+        if let ActorPass::Main { plain, moving } = kind {
+            // A different order of placements can pair unrelated meshes.
+            // In that case draw with camera motion for one frame.
+            if self.changed
+                && let Some((pipe, previous)) = moving.zip(self.previous.as_ref())
+                && previous.parts.iter().eq(self.batch.placements.iter().map(|p| &p.parts))
+            {
+                pass.set_pipeline(pipe);
+                pass.set_vertex_buffer(2, previous.vertices.buffer.slice(..));
+                last = Some(&previous.instances.buffer);
+            } else {
+                pass.set_pipeline(plain);
+            }
+        }
         let planes = frustum_planes(&matrix);
         let stride = size_of::<InstanceRaw>() as u64;
         let (mut visible, mut calls, mut triangles) = (0, 0, 0);
@@ -330,12 +437,15 @@ impl Actors {
             let parts = &self.batch.parts[item.parts.clone()];
             // The shadow pass has no material changes. Adjacent submeshes
             // occupy a single contiguous range in the shared index buffer.
-            if shadow {
+            if matches!(kind, ActorPass::Shadow) {
                 let range = parts[0].indices.start..parts.last().unwrap().indices.end;
                 triangles += range.len() / 3;
                 pass.draw_indexed(range, 0, 0..1);
                 calls += 1;
                 continue;
+            }
+            if let Some(buffer) = last {
+                pass.set_vertex_buffer(3, buffer.slice(first..first + stride));
             }
             for part in parts {
                 pass.set_bind_group(1, &self.group, &[part.offset]);
@@ -351,6 +461,23 @@ impl Actors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recreating_an_unchanged_prop_retains_the_cast_history() {
+        let prop = |x: f32, width: f32| {
+            // No authored normals. This takes the triangulated path.
+            let mut geo = Geometry::from_points(vec![Vec3::ZERO, Vec3::Y, Vec3::X * width]);
+            geo.add_polygon(&[0, 1, 2]);
+            Arc::new(Geometry::packed(Arc::new(geo), Mat4::from_translation(Vec3::X * x)))
+        };
+        let mut batch = Batch::default();
+        let slots = HashMap::new();
+        assert_eq!(batch.fill(&prop(0.0, 1.0), &slots), (true, 0..3, true));
+        let moved = prop(0.1, 1.0);
+        assert_eq!(batch.fill(&moved, &slots), (false, 0..0, true));
+        assert!(Arc::ptr_eq(&batch.meshes[0].source, &moved.flatten().meshes[0]));
+        assert_eq!(batch.fill(&prop(0.1, 2.0), &slots), (true, 0..3, false));
+    }
 
     #[test]
     fn a_prop_merged_again_keeps_indices_but_face_edits_do_not() {

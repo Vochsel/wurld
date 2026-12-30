@@ -1,5 +1,6 @@
 //! Device set-up, pipelines and the frame.
 
+use crate::actors::ActorPass;
 use crate::cull::{Culling, Lens, Selection, Stock, frustum_planes, in_view, select_clipped};
 use crate::field::{CanopyField, CloudField, WaterLevels};
 use crate::fx::{self, Targets, Timer};
@@ -248,6 +249,7 @@ struct Pipelines {
     // Single and double sided, in that order. Multisampling keeps the
     // original coverage at primitive edges, with a single pair of pipelines.
     mesh: [wgpu::RenderPipeline; 2],
+    moving: Option<wgpu::RenderPipeline>,
     solid: Option<[wgpu::RenderPipeline; 2]>,
     reflected: Option<wgpu::RenderPipeline>,
     glass: wgpu::RenderPipeline,
@@ -1596,6 +1598,28 @@ impl Inner {
             })
         };
         let mesh = pair("mesh", "mesh double sided", "fs_main");
+        // The moving stream carries the last rendered positions and transforms.
+        // No extra vertex bindings for the much larger static scene.
+        let moving = fine.then(|| {
+            build(Spec {
+                entries: ("vs_actor", Some("fs_actor")),
+                buffers: &[
+                    mesh_buffers[0].clone(),
+                    mesh_buffers[1].clone(),
+                    wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![9 => Float32x3],
+                    },
+                    wgpu::VertexBufferLayout {
+                        array_stride: size_of::<InstanceRaw>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![10 => Float32x4, 11 => Float32x4, 12 => Float32x4],
+                    },
+                ],
+                ..mesh_spec("moving meshes", None)
+            })
+        });
         let solid = (samples == 1).then(|| pair("solid", "solid double sided", "fs_solid"));
         let reflected = fine.then(|| {
             build(Spec {
@@ -1917,6 +1941,7 @@ impl Inner {
 
         Pipelines {
             mesh,
+            moving,
             solid,
             reflected,
             glass,
@@ -2880,7 +2905,7 @@ impl Inner {
                 );
                 pass.set_bind_group(0, &self.shadow_bind_group, &[i as u32 * self.shadow_stride]);
                 if let Some(actors) = &self.actors {
-                    stats.draw_calls += actors.draw(&mut pass, cascades.matrices[i], true).1;
+                    stats.draw_calls += actors.draw(&mut pass, cascades.matrices[i], ActorPass::Shadow).1;
                 }
                 let view = &self.views[1 + i];
                 let Some(instances) = &view.buffer else {
@@ -2996,7 +3021,7 @@ impl Inner {
             }
             if let Some(actors) = &self.actors {
                 let reflected = Mat4::from_cols_array_2d(&uniform.reflected_view_proj);
-                stats.draw_calls += actors.draw(&mut pass, reflected, false).1;
+                stats.draw_calls += actors.draw(&mut pass, reflected, ActorPass::Mirror).1;
             }
             self.reflection_frame = Some(still);
         }
@@ -3115,8 +3140,11 @@ impl Inner {
             }
             stats.triangles = view.chosen.triangles;
             if let Some(actors) = &self.actors {
-                pass.set_pipeline(&self.pipelines.mesh[1]);
-                let (visible, calls, triangles) = actors.draw(&mut pass, view_proj, false);
+                let kind = ActorPass::Main {
+                    plain: &self.pipelines.mesh[1],
+                    moving: self.pipelines.moving.as_ref().filter(|_| self.frame_number > 0),
+                };
+                let (visible, calls, triangles) = actors.draw(&mut pass, view_proj, kind);
                 stats.visible_instances += visible;
                 stats.draw_calls += calls;
                 stats.triangles += triangles;
@@ -3365,6 +3393,9 @@ impl Inner {
         if timing && let Some(timer) = self.timer.as_mut() {
             timer.used = timed;
             timer.end(&mut encoder);
+        }
+        if let Some(actors) = &mut self.actors {
+            actors.remember(&self.device, &mut encoder, self.fine);
         }
         self.queue.submit([encoder.finish()]);
         if timing && let Some(timer) = self.timer.as_mut() {

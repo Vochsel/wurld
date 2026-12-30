@@ -71,6 +71,19 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return mesh_vertex(in, false);
 }
 
+// A captured pose deforms within a placement that may itself be
+// walking or turning. Project the corresponding point of the last draw.
+@vertex
+fn vs_actor(in: VertexIn, @location(9) last: vec3<f32>, @location(10) r0: vec4<f32>,
+            @location(11) r1: vec4<f32>, @location(12) r2: vec4<f32>) -> VertexOut {
+    var out = mesh_vertex(in, false);
+    let p = vec4<f32>(last, 1.0);
+    let was = vec4<f32>(dot(r0, p), dot(r1, p), dot(r2, p), 1.0);
+    let clip = (frame.prev_view_proj * was).xyw;
+    out.before = select(out.now, clip, clip.z > 1e-5);
+    return out;
+}
+
 @vertex
 fn vs_reflected(in: VertexIn) -> VertexOut {
     return mesh_vertex(in, true);
@@ -681,6 +694,15 @@ fn fs_solid(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
     return lit_motion(in, shade(in, cutout(in, finish_at(in, front))));
+}
+
+@fragment
+fn fs_actor(in: VertexOut, @builtin(front_facing) front: bool) -> Lit {
+    var result = lit_motion(in, shade(in, cutout(in, finish_at(in, front))));
+    // Packed depth is squared to decode it. Its sign marks an actor
+    // without disturbing the direct-light channel used for contact.
+    result.motion.z = -result.motion.z;
+    return result;
 }
 
 @fragment

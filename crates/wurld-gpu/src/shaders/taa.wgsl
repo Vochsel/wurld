@@ -1,5 +1,6 @@
 // History keeps linear radiance in RGB and the square root of this frame's reversed
-// depth in alpha. The latter has the same precision as the WebGL2 motion target.
+// depth in alpha. Negative depth marks a moving actor, so the next frame
+// can reject its trail even when the camera and the background are still.
 
 @group(1) @binding(0) var current: texture_2d<f32>;
 @group(1) @binding(1) var history: texture_2d<f32>;
@@ -69,9 +70,12 @@ fn fs_taa(in: ScreenOut) -> @location(0) vec4<f32> {
     let camera_shift = (ndc - frame.jitter.xy - was.xy / was.w) * vec2<f32>(0.5, -0.5);
     let velocity = textureLoad(motion, at, 0);
     let shift = select(camera_shift, velocity.xy, velocity.w >= 0.5);
+    let relative = (shift - camera_shift) * extent;
+    let actor = velocity.z < 0.0;
+    let tagged_depth = select(depth, -depth, actor && dot(relative, relative) > 1.0);
     let back = in.uv - shift;
     if !(all(back >= vec2<f32>(0.0)) && all(back <= vec2<f32>(1.0))) {
-        return vec4<f32>(now, depth);
+        return vec4<f32>(now, tagged_depth);
     }
     let speed = length(shift * extent);
     var old: vec4<f32>;
@@ -83,7 +87,8 @@ fn fs_taa(in: ScreenOut) -> @location(0) vec4<f32> {
     // A different depth here means newly visible geometry or a mixed footprint
     // across an edge. Leave room for slopes, wind and half-float quantisation.
     let expected = sqrt(max(was.z / was.w, 0.0));
-    let error = abs(old.a - expected) / max(max(old.a, expected), 1e-5);
+    let prior = abs(old.a);
+    let error = abs(prior - expected) / max(max(prior, expected), 1e-5);
     let mismatch = smoothstep(0.035, 0.22, error);
     let moving = speed / (speed + 3.0);
     let centre = weigh(now);
@@ -115,8 +120,14 @@ fn fs_taa(in: ScreenOut) -> @location(0) vec4<f32> {
     let before = mean + delta / max(1.0, max(units.x, max(units.y, units.z)));
     // Gentle rejection while subpixel coverage flickers in place, fast rejection
     // when the camera uncovers a new surface behind a moving silhouette.
-    let reject = mismatch * mix(0.18, 0.96, smoothstep(0.15, 2.0, speed));
+    // A club can uncover another actor surface at almost the same
+    // depth. Keep quiet regions of fabric stable as the pose slows.
+    var reject = mismatch * mix(0.18, 0.96, smoothstep(0.15, 2.0, speed));
+    if old.a < 0.0 {
+        let different = smoothstep(0.025, 0.105, length(delta));
+        reject = max(reject, 0.96 * select(1.0, different, actor));
+    }
     let share = mix(0.08 + 0.16 * moving, 1.0, reject);
     let sample_now = mix(centre, fresh, 0.72 * reject);
-    return vec4<f32>(unweigh(mix(before, sample_now, share)), depth);
+    return vec4<f32>(unweigh(mix(before, sample_now, share)), tagged_depth);
 }
