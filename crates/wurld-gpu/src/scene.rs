@@ -575,7 +575,7 @@ impl GpuScene {
 
     /// Existing views own a copy of all plants within their travel margin.
     /// Only the outer, invisible cells change as this window advances.
-    pub fn update_grass(&mut self, eye: Vec3, margin: f32, film: bool) {
+    pub fn update_grass(&mut self, eye: Vec3, margin: f32, film: Option<crate::cull::FilmRail>) {
         self.grass.update(&mut self.draws, eye, margin, film);
     }
 
@@ -2338,7 +2338,7 @@ mod plant_tests {
         let mut grass = crate::grass::Grass::default();
         grass.configure(&draws, mesh, 100_000);
         let here = Vec3::new(2.0, 1.5, 2.0);
-        grass.update(&mut draws, here, 1.0, false);
+        grass.update(&mut draws, here, 1.0, None);
         let local = draws[1].instances.clone();
         assert_eq!(local.len(), 1 + 16 * 16);
         for tuft in &local[1..] {
@@ -2348,28 +2348,35 @@ mod plant_tests {
             assert!((tuft.rows[0][1] + 0.25 * tuft.rows[1][1]).abs() < 1e-6);
             assert!((6.0..=12.0).contains(&tuft.detail[1]));
         }
-        // A film can start without leaving the current cell. Extend both
-        // authored and streamed fades without moving roots or accumulating
-        // roundoff on return to interactive rendering.
+        // The slope is far outside either end of this shot. The middle
+        // passes over it. All its roots must be present throughout, even
+        // when the first subframe requested is at the end of the take.
         let places = draws[1].places.clone();
-        grass.update(&mut draws, here, 1.0, true);
+        let path = [Vec3::new(-35.0, 1.5, 2.0), here, Vec3::new(48.0, 1.5, 2.0)].map(|position| wurld_core::Camera {
+            position,
+            ..Default::default()
+        });
+        let rail = crate::cull::FilmRail::new(&path);
+        grass.update(&mut draws, path[2].position, 1.0, rail);
         assert_eq!(draws[1].instances, local);
         assert_eq!(draws[1].grass_end, 20.0);
+        grass.update(&mut draws, path[0].position, 1.0, rail);
+        assert_eq!(draws[1].instances, local);
         for (old, new) in places.iter().zip(&draws[1].places) {
             assert_eq!(&old[..3], &new[..3]);
             assert_eq!(new[3], old[3] * (4.0 / 3.0));
         }
-        grass.update(&mut draws, here, 1.0, false);
+        grass.update(&mut draws, here, 1.0, None);
         assert_eq!(draws[1].places, places);
         assert_eq!(draws[1].grass_end, 15.0);
         // Cross the cache boundary and expand the travel margin. Every
         // overlapping root retains its original transform, tint and rank.
-        grass.update(&mut draws, Vec3::new(4.1, 1.5, 2.0), 4.0, false);
+        grass.update(&mut draws, Vec3::new(4.1, 1.5, 2.0), 4.0, None);
         assert_eq!(draws[1].instances, local);
-        grass.update(&mut draws, Vec3::splat(90.0), 15.0, false);
+        grass.update(&mut draws, Vec3::splat(90.0), 15.0, None);
         assert_eq!(draws[1].instances, [original]);
         assert!(draws[1].chunks.is_empty() && draws[1].roots.is_empty());
-        grass.update(&mut draws, here, 1.0, false);
+        grass.update(&mut draws, here, 1.0, None);
         assert_eq!(draws[1].instances, local);
         assert_eq!(draws[1].places.len(), local.len());
         let mut selection = Selection::default();
@@ -2393,6 +2400,27 @@ mod plant_tests {
         select(&stock, &view, &mut selection);
         assert_eq!(selection.triangles, 256);
         assert!(selection.instances.iter().all(|at| at.detail[0] < 0.0));
+        grass.update(&mut draws, path[2].position, 1.0, rail);
+        let stock = [Stock {
+            draw: &draws[1],
+            levels: &[],
+            patches: &[],
+        }];
+        for lens in [Lens::Perspective, Lens::Parallel(64.0)] {
+            let mut first = None;
+            for camera in &path {
+                let at = Culling {
+                    lens,
+                    eye: camera.position,
+                    film: rail,
+                    ..view
+                };
+                select(&stock, &at, &mut selection);
+                assert_eq!(selection.triangles, 256);
+                let first = first.get_or_insert_with(|| selection.instances.clone());
+                assert_eq!(*first, selection.instances);
+            }
+        }
     }
 
     #[test]

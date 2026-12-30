@@ -147,11 +147,26 @@ impl View {
             return f32::INFINITY;
         };
         let same = *of == version
+            && was.film == culling.film
             && planes.len() == self.planes.len()
             && (was.pixels / culling.pixels - 1.0).abs() < 0.15
             && (was.budget, was.limit, was.finest) == (culling.budget, culling.limit, culling.finest);
         if !same {
             return f32::INFINITY;
+        }
+        // All details, including blades, now use the swept eye for a take.
+        // A fixed light view can reuse its caster list while wind and actors
+        // still redraw the moving depths. Any change of map expires the list.
+        if culling.film.is_some() && matches!(culling.lens, Lens::Parallel(_)) {
+            let fixed = Culling {
+                eye: was.eye,
+                ..*culling
+            };
+            return if *was == fixed && planes == self.planes {
+                0.0
+            } else {
+                f32::INFINITY
+            };
         }
         // Compare the actual side planes. Looking only at the camera's
         // forward vector misses a roll, a wider lens or a changing aspect.
@@ -2751,8 +2766,7 @@ impl Inner {
                 ]
             },
         };
-        self.scene
-            .update_grass(camera.position, culling.margin[0], film.is_some());
+        self.scene.update_grass(camera.position, culling.margin[0], film);
         let version = self.scene.instance_version;
         // One view a frame is renewed before it has to be.
         let mut spare = true;
@@ -3809,6 +3823,44 @@ mod renderer_tests {
             ..cam.clone()
         }));
         assert!(cut(Camera { target: Vec3::X, ..cam }));
+    }
+
+    #[test]
+    fn a_film_light_list_survives_only_camera_travel() {
+        let light = Culling {
+            film: FilmRail::new(&[Camera::default()]),
+            lens: Lens::Parallel(24.0),
+            ..camera_view()
+        };
+        let view = View {
+            key: Some((light, 5)),
+            planes: frustum_planes(&light.matrix),
+            ..View::default()
+        };
+        let moved = Culling {
+            eye: 90.0 * Vec3::X,
+            ..light
+        };
+        assert_eq!(view.age(&moved, &view.planes, 5), 0.0);
+        assert!(view.age(&moved, &view.planes, 6).is_infinite());
+        assert!(
+            view.age(&Culling { film: None, ..moved }, &view.planes, 5)
+                .is_infinite()
+        );
+        assert!(
+            view.age(
+                &Culling {
+                    matrix: Mat4::IDENTITY,
+                    ..moved
+                },
+                &view.planes,
+                5
+            )
+            .is_infinite()
+        );
+        let mut planes = view.planes.clone();
+        planes[0].w += 0.01;
+        assert!(view.age(&moved, &planes, 5).is_infinite());
     }
 
     #[test]

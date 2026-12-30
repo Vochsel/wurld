@@ -2,8 +2,21 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'node:zlib'
-import { makeExposure } from '../scripts/teven-exposure.mjs'
+import { makeExposure, unpack } from '../scripts/teven-exposure.mjs'
 import { drive, filmPath, animateGolfBalls, fps, frameSamples, preRoll, putt, roll, sample, shortCut, shots, shutter, totalFrames } from '../scripts/teven-edit.mjs'
+
+// Distinguish R from B, keep alpha and skip row padding on a 32px multiple.
+for (const width of [32, 64]) {
+  const image = { width, height: 2, data: new Uint8ClampedArray(width * 8) }
+  const src = new Uint8Array(512).fill(71)
+  src.set([41, 23, 7, 255], 0)
+  src.set([14, 35, 82, 222], 256 + width * 4 - 4)
+  unpack(src, 256, image, 'bgra8unorm')
+  assert.deepEqual([...image.data.slice(0, 4)], [7, 23, 41, 255])
+  assert.deepEqual([...image.data.slice(-4)], [82, 35, 14, 222])
+  unpack(src, 256, image, 'rgba8unorm')
+  assert.deepEqual([...image.data.slice(-4)], [14, 35, 82, 222])
+}
 
 // Half a frame of white contributes half of the emitted light. Reversing
 // sample order, changing the exposure count or fading cannot leak history.

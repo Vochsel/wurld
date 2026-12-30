@@ -1,9 +1,11 @@
-//! Stream ground-cover clumps around the eye. Store only primitive numbers
+//! Stream ground-cover clumps around the eye, or fix them along the
+//! camera path of an offline take. Store only primitive numbers
 //! for the course at large. A cached cell is independent of the camera and
 //! its neighbours, including where a triangle crosses a cell boundary.
 
+use crate::cull::FilmRail;
 use crate::scene::{Chunk, InstanceRaw, MeshDraw, blade_height};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use wurld_core::hash::{hash_coords, mix32, unit_f32};
 use wurld_core::math::{cos, sin};
@@ -15,8 +17,7 @@ const SLOTS: usize = SIDE * SIDE;
 const INNER: f32 = 15.0;
 const REACH: f32 = 27.0;
 pub(crate) const FRINGE: f32 = 54.0;
-// Preserve full density on a 1M-placement film viewport. Increasing
-// all fade distances together leaves each cell tier's survivors unchanged.
+// Increasing the fade distances together preserves each cell tier's roots.
 const FILM: f32 = 4.0 / 3.0;
 const MAX_MARGIN: f32 = 15.0;
 const THIN_DENSITY: f32 = 0.36;
@@ -28,8 +29,10 @@ pub(crate) struct Grass {
     library: Library,
     window: Option<([i32; 3], i32)>,
     reach: f32,
-    per_cell: [usize; 2],
-    film: bool,
+    per_cell: usize,
+    film: Option<FilmRail>,
+    spare: usize,
+    tall: usize,
 }
 
 #[derive(Default)]
@@ -402,6 +405,45 @@ impl Library {
     }
 }
 
+// Cover each chord with overlapping squares, then clip them to its exact
+// horizontal footprint. The nearest sample is at most half a radius away.
+// Sorting fixes emission order where the two legs overlap or double back.
+// The returned value bounds the squared distance of every root from below.
+fn film_cells(rail: FilmRail, reach: f32, spare: usize) -> Vec<(Key, f32)> {
+    let [a, b, c] = rail.0.map(|p| Vec2::new(p.x, p.z));
+    let mut cells = BTreeMap::new();
+    let rings = (1.5 * reach / CELL).ceil() as i32;
+    let half_diagonal = std::f32::consts::FRAC_1_SQRT_2 * CELL;
+    for (start, end) in [(a, b), (b, c)] {
+        let delta = end - start;
+        let steps = (delta.length() / reach).ceil().max(1.0) as usize;
+        // Even one slot per cell would exceed the placement budget.
+        if steps > spare {
+            return Vec::new();
+        }
+        let inv = delta.length_squared().max(1e-12).recip();
+        for i in 0..=steps {
+            let centre = ((start + delta * (i as f32 / steps as f32)) / CELL).floor().as_ivec2();
+            for z in centre.y.saturating_sub(rings)..=centre.y.saturating_add(rings) {
+                for x in centre.x.saturating_sub(rings)..=centre.x.saturating_add(rings) {
+                    let p = (Vec2::new(x as f32, z as f32) + Vec2::splat(0.5)) * CELL;
+                    let relative = p - start;
+                    let t = (relative.dot(delta) * inv).clamp(0.0, 1.0);
+                    let distance = ((relative - t * delta).length() - half_diagonal).max(0.0);
+                    if distance <= reach {
+                        let d = cells.entry((z, x)).or_insert(f32::INFINITY);
+                        *d = d.min(distance * distance);
+                        if cells.len() > spare {
+                            return Vec::new();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cells.into_iter().map(|((z, x), d)| ((x, z), d)).collect()
+}
+
 impl Grass {
     /// Keep a terrain's index as long as the renderer keeps the same
     /// geometry. Releasing a landscape frees its cells before the next upload.
@@ -466,21 +508,19 @@ impl Grass {
         };
         // Charge the full window for tall stems and just the inner
         // window for their understorey. Never vary density with motion.
-        let tall = ground
+        self.spare = spare;
+        self.tall = ground
             .iter()
             .filter(|g| {
                 g.points().has("rough_density") || (g.points().has("rough_fill") && !self.library.fringe.is_empty())
             })
             .count();
-        self.per_cell = [1.0, FILM].map(|scale| {
-            let reach = self.reach * scale;
-            let rings = ((reach + MAX_MARGIN) / CELL).ceil() as usize;
-            let pad = rings as f32 * CELL - reach + 0.5 * 3.0_f32.sqrt() * CELL;
-            let inner = (((INNER * scale + pad) / CELL + 0.5).floor() as usize).min(rings);
-            let layers = ground.len() * (2 * inner + 1).pow(2) + tall * (2 * rings + 1).pow(2);
-            (spare / layers).min(SLOTS)
-        });
-        if self.per_cell == [0, 0] {
+        let rings = ((self.reach + MAX_MARGIN) / CELL).ceil() as usize;
+        let pad = rings as f32 * CELL - self.reach + 0.5 * 3.0_f32.sqrt() * CELL;
+        let inner = (((INNER + pad) / CELL + 0.5).floor() as usize).min(rings);
+        let layers = ground.len() * (2 * inner + 1).pow(2) + self.tall * (2 * rings + 1).pow(2);
+        self.per_cell = (spare / layers).min(SLOTS);
+        if spare == 0 {
             return;
         }
         for geo in ground {
@@ -495,9 +535,11 @@ impl Grass {
         }
     }
 
-    pub fn update(&mut self, draws: &mut [MeshDraw], eye: Vec3, margin: f32, film: bool) {
-        let scale = if film { FILM } else { 1.0 };
-        let per_cell = self.per_cell[usize::from(film)];
+    pub fn update(&mut self, draws: &mut [MeshDraw], eye: Vec3, margin: f32, film: Option<FilmRail>) {
+        let scale = if film.is_some() { FILM } else { 1.0 };
+        if film.is_some() && self.film == film {
+            return;
+        }
         if self.film != film {
             self.film = film;
             self.window = None;
@@ -529,8 +571,27 @@ impl Grass {
             return;
         }
         let snap = (centre + Vec3::splat(0.5)) * CELL;
-        // The eye can be half the cell diagonal from its snapped centre.
-        let pad = rings as f32 * CELL - reach + 0.5 * 3.0_f32.sqrt() * CELL;
+        // The whole take gets one density. Reserve an extra layer only
+        // for the inner corridor where the shorter plants can survive.
+        let (cells, pad, per_cell) = if let Some(rail) = film {
+            let cells = film_cells(rail, reach, self.spare);
+            let inner_reach = INNER * scale;
+            let inner = cells.iter().filter(|(_, d)| *d <= inner_reach * inner_reach).count();
+            let layers = self.fields.len() * inner + self.tall * cells.len();
+            (cells, 0.0, (self.spare / layers.max(1)).min(SLOTS))
+        } else {
+            // The eye can be half the cell diagonal from its snapped centre.
+            let pad = rings as f32 * CELL - reach + 0.5 * 3.0_f32.sqrt() * CELL;
+            let mut cells = Vec::with_capacity((2 * rings + 1).pow(2) as usize);
+            for z in -rings..=rings {
+                for x in -rings..=rings {
+                    let cell = (window.0[0].saturating_add(x), window.0[2].saturating_add(z));
+                    let offset = (Vec2::new(x as f32, z as f32).abs() - Vec2::splat(0.5)).max(Vec2::ZERO) * CELL;
+                    cells.push((cell, offset.length_squared()));
+                }
+            }
+            (cells, pad, self.per_cell)
+        };
         let templates = &self.library.prototypes;
         for p in templates {
             let draw = &mut draws[p.draw];
@@ -550,75 +611,85 @@ impl Grass {
         let mut spans = vec![(0, Aabb::EMPTY, 0.0f32); templates.len()];
         for field in &mut self.fields {
             let mut next = HashMap::with_capacity(field.cells.len());
-            for z in -rings..=rings {
-                for x in -rings..=rings {
-                    let cell = (window.0[0].saturating_add(x), window.0[2].saturating_add(z));
-                    let bounds = field
-                        .bins
-                        .get(&cell)
-                        .map_or(field.large.bounds, |b| b.bounds.union(&field.large.bounds));
-                    if bounds.is_empty() {
-                        continue;
-                    }
-                    // A single polygon can span many cells. Intersect the
-                    // terrain's vertical range with this cell's footprint.
-                    let offset = (Vec2::new(x as f32, z as f32).abs() - Vec2::splat(0.5)).max(Vec2::ZERO) * CELL;
-                    let dy = snap.y - snap.y.clamp(bounds.min.y, bounds.max.y);
-                    let distance2 = offset.length_squared() + dy * dy;
-                    if distance2 > (reach + pad) * (reach + pad) {
-                        continue;
-                    }
-                    let distant = distance2 > (INNER * scale + pad) * (INNER * scale + pad);
-                    let cached = field
-                        .cells
-                        .remove(&cell)
-                        .filter(|c| c.distant == distant)
-                        .unwrap_or_else(|| Cell {
-                            distant,
-                            plants: field.plant(cell, &self.library, per_cell, distant),
-                        });
-                    if cached.plants.is_empty() {
+            for &(cell, horizontal) in &cells {
+                let bounds = field
+                    .bins
+                    .get(&cell)
+                    .map_or(field.large.bounds, |b| b.bounds.union(&field.large.bounds));
+                if bounds.is_empty() {
+                    continue;
+                }
+                // A single polygon can span many cells. Intersect the
+                // terrain's vertical range with this cell's footprint.
+                let dy = if let Some(rail) = film {
+                    let [a, b, c] = rail.0.map(|v| v.y);
+                    (a.min(b).min(c) - bounds.max.y)
+                        .max(bounds.min.y - a.max(b).max(c))
+                        .max(0.0)
+                } else {
+                    snap.y - snap.y.clamp(bounds.min.y, bounds.max.y)
+                };
+                let distance2 = horizontal + dy * dy;
+                if distance2 > (reach + pad) * (reach + pad) {
+                    continue;
+                }
+                let distant = distance2 > (INNER * scale + pad) * (INNER * scale + pad);
+                let cached = field
+                    .cells
+                    .remove(&cell)
+                    .filter(|c| c.distant == distant)
+                    .unwrap_or_else(|| Cell {
+                        distant,
+                        plants: field.plant(cell, &self.library, per_cell, distant),
+                    });
+                if cached.plants.is_empty() {
+                    if film.is_none() {
                         next.insert(cell, cached);
+                    }
+                    continue;
+                }
+                for (span, p) in spans.iter_mut().zip(templates) {
+                    *span = (draws[p.draw].instances.len(), Aabb::EMPTY, 0.0);
+                }
+                for plant in &cached.plants {
+                    let raw = &plant.raw;
+                    let at = Vec3::new(raw.rows[0][3], raw.rows[1][3], raw.rows[2][3]);
+                    let end = raw.detail[1] * scale;
+                    if film.map_or_else(
+                        || at.distance_squared(snap) > (end + pad) * (end + pad),
+                        |rail| rail.distance(at) > end,
+                    ) {
                         continue;
                     }
-                    for (span, p) in spans.iter_mut().zip(templates) {
-                        *span = (draws[p.draw].instances.len(), Aabb::EMPTY, 0.0);
+                    let proto = &templates[plant.prototype];
+                    let draw = &mut draws[proto.draw];
+                    draw.instances.push(*raw);
+                    draw.places.push(at.extend(end).to_array());
+                    let (_, bounds, scale) = &mut spans[plant.prototype];
+                    bounds.add(at);
+                    *scale = scale.max(plant.scale);
+                }
+                for (&(first, bounds, scale), p) in spans.iter().zip(templates) {
+                    let draw = &mut draws[p.draw];
+                    let count = draw.instances.len() - first;
+                    if count == 0 {
+                        continue;
                     }
-                    for plant in &cached.plants {
-                        let raw = &plant.raw;
-                        let at = Vec3::new(raw.rows[0][3], raw.rows[1][3], raw.rows[2][3]);
-                        let end = raw.detail[1] * scale;
-                        if at.distance_squared(snap) > (end + pad) * (end + pad) {
-                            continue;
-                        }
-                        let proto = &templates[plant.prototype];
-                        let draw = &mut draws[proto.draw];
-                        draw.instances.push(*raw);
-                        draw.places.push(at.extend(end).to_array());
-                        let (_, bounds, scale) = &mut spans[plant.prototype];
-                        bounds.add(at);
-                        *scale = scale.max(plant.scale);
-                    }
-                    for (&(first, bounds, scale), p) in spans.iter().zip(templates) {
-                        let draw = &mut draws[p.draw];
-                        let count = draw.instances.len() - first;
-                        if count == 0 {
-                            continue;
-                        }
-                        let radius = p.radius * scale;
-                        let reach = radius + p.height * scale;
-                        draw.roots.push(draw.chunks.len() as u32);
-                        draw.chunks.push(Chunk {
-                            first: first as u32,
-                            count: count as u32,
-                            sphere: bounds.centre().extend(0.5 * bounds.size().length() + reach),
-                            instance_radius: radius,
-                            instance_reach: reach,
-                            thin: 0.0,
-                            ranks: [0.0, 1.0],
-                            children: 0..0,
-                        });
-                    }
+                    let radius = p.radius * scale;
+                    let reach = radius + p.height * scale;
+                    draw.roots.push(draw.chunks.len() as u32);
+                    draw.chunks.push(Chunk {
+                        first: first as u32,
+                        count: count as u32,
+                        sphere: bounds.centre().extend(0.5 * bounds.size().length() + reach),
+                        instance_radius: radius,
+                        instance_reach: reach,
+                        thin: 0.0,
+                        ranks: [0.0, 1.0],
+                        children: 0..0,
+                    });
+                }
+                if film.is_none() {
                     next.insert(cell, cached);
                 }
             }
@@ -661,6 +732,45 @@ mod tests {
         geo.points_mut().set(layer, vec![density; 4]).unwrap();
         geo.points_mut().set("turf_height", vec![height; 4]).unwrap();
         Field::new(Arc::new(geo))
+    }
+
+    #[test]
+    fn film_tiles_follow_both_chords_on_either_side_of_zero() {
+        let shots = [
+            Vec3::new(-81.5, 2.0, 2.0),
+            Vec3::new(-7.0, 10.0, 66.5),
+            Vec3::new(113.5, -3.0, -70.0),
+        ]
+        .map(|position| wurld_core::Camera {
+            position,
+            ..Default::default()
+        });
+        let rail = FilmRail::new(&shots).unwrap();
+        let reach = INNER * FILM;
+        let tiles = film_cells(rail, reach, 1_000_000);
+        assert!(tiles.windows(2).all(|t| {
+            let ((x, z), _) = t[0];
+            let ((u, v), _) = t[1];
+            (z, x) < (v, u)
+        }));
+        let tiles = tiles.into_iter().collect::<BTreeMap<_, _>>();
+        for pair in shots.windows(2) {
+            for i in 0..=72 {
+                let eye = pair[0].position.lerp(pair[1].position, i as f32 / 72.0);
+                for x in -7..=7 {
+                    for z in -7..=7 {
+                        let root = eye + Vec3::new(x as f32, 0.0, z as f32) * (reach / 7.0);
+                        let distance = rail.distance(root);
+                        if distance < reach {
+                            assert!(tiles[&key(root)] <= distance * distance + 1e-3);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(film_cells(rail, reach, 4).is_empty());
+        let fixed = FilmRail::new(&shots[..1]).unwrap();
+        assert!(film_cells(fixed, reach, 1000).contains(&(key(shots[0].position), 0.0)));
     }
 
     #[test]

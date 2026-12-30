@@ -101,7 +101,10 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
     var eye = frame.camera.xyz;
     if reflected { eye -= 2.0 * above_mirror(eye) * mirror_normal(); }
-    if frame.shadow.z > 0.5 && in.detail.x >= 0.0 && in.detail.y != 0.0 {
+    // Hold the blade geometry throughout a take. The specular response
+    // and subpixel coverage below still need the current viewing angle.
+    let actual_eye = eye;
+    if frame.shadow.z > 0.5 && in.detail.y != 0.0 {
         eye = film_eye(origin);
     }
     let pixels = select(frame.wind_time.w, frame.mirror.z, reflected);
@@ -171,8 +174,8 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
         // before shading, keeping both the blade shadow and the blade tip.
         let axis = vec3<f32>(in.m0.y, in.m1.y, in.m2.y);
         let up = axis / max(0.001, length(axis));
-        let metres = max(0.01, distance(eye, origin));
-        let towards = (eye - origin) / metres;
+        let metres = max(0.01, distance(actual_eye, origin));
+        let towards = (actual_eye - origin) / metres;
         let edge = 1.0 - smoothstep(0.05, 0.52, abs(dot(up, towards)));
         let cropped = 1.0 - smoothstep(0.046, 0.078, abs(in.anchor.w));
         let half_width = select(frame.proj.y, frame.mirror.z, reflected) * 0.00135 / metres;
@@ -450,7 +453,7 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32, 
             // fades out the ground alone carries the integrated leaf colour.
             // Keep the thatch dark through the longer film fade in grass.rs.
             let reach = (13.0 + 8.0 * rough) * select(1.0, 4.0 / 3.0, frame.shadow.z > 0.5);
-            let near = 1.0 - smooth01(1.5, reach, distance(p, frame.camera.xyz));
+            let near = 1.0 - smooth01(1.5, reach, distance(p, film_eye(p)));
             let shade = rough * (0.18 * dry - 0.118) + 0.08 * broad - near * (0.185 + 0.115 * rough);
             let gold = rough * (0.27 * dry + 0.07 * slope - 0.043) + 0.13 * spray - 0.095 * near + 0.115 * chaff;
             let pile = 0.61 + 0.56 * rough;

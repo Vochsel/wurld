@@ -12,6 +12,64 @@ for (let i = 0; i < srgb.length; i++) {
   srgb[i] = 255 * (v <= .0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - .055)
 }
 
+// The canvas backing texture expires when the browser presents it. Enqueue
+// the copy synchronously after the draw. Mapping the staging buffer waits for
+// that exact submission even on a long, heavily oversampled exposure.
+export function makeReadback(surface, width, height) {
+  const config = surface?.getConfiguration?.()
+  if (!config || !['bgra8unorm', 'rgba8unorm'].includes(config.format)) throw Error('Expected an 8-bit WebGPU canvas')
+  const { device, format } = config
+  let failure
+  device.addEventListener('uncapturederror', event => { failure = event.error.message })
+  device.lost.then(info => { failure = 'WebGPU device lost: ' + info.reason + ' ' + info.message })
+  surface.configure({ ...config, usage: config.usage | GPUTextureUsage.COPY_SRC })
+  const bytesPerRow = Math.ceil(4 * width / 256) * 256
+  const buffer = device.createBuffer({
+    size: height * bytesPerRow, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  })
+  const image = new ImageData(width, height)
+  const check = () => { if (failure) throw Error(failure) }
+  return {
+    async wait() {
+      await device.queue.onSubmittedWorkDone()
+      check()
+    },
+    async read() {
+      const encoder = device.createCommandEncoder()
+      encoder.copyTextureToBuffer({ texture: surface.getCurrentTexture() }, { buffer, bytesPerRow }, [width, height])
+      device.queue.submit([encoder.finish()])
+      try {
+        await buffer.mapAsync(GPUMapMode.READ)
+      } catch (err) {
+        throw Error(failure || 'WebGPU readback failed: ' + err.message)
+      }
+      try {
+        check()
+        unpack(new Uint8Array(buffer.getMappedRange()), bytesPerRow, image, format)
+        return image
+      } finally {
+        buffer.unmap()
+      }
+    },
+  }
+}
+
+// The encoder expects tightly packed RGBA. Rows in a WebGPU texture copy
+// align to 256 bytes. The presentation format varies across adapters.
+export function unpack(src, stride, image, format) {
+  const { width, height, data } = image
+  const row = width * 4
+  if (stride === row) data.set(src)
+  else for (let y = 0; y < height; y++) data.set(src.subarray(y * stride, y * stride + row), y * row)
+  if (format === 'bgra8unorm') {
+    for (let i = 0; i < data.length; i += 4) {
+      const b = data[i]
+      data[i] = data[i + 2]
+      data[i + 2] = b
+    }
+  }
+}
+
 // Keep one sum per channel and reuse the last readback for the result.
 // The fade is an editorial opacity, applied after resolving the shutter.
 export function makeExposure(pixelCount) {

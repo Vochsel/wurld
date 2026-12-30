@@ -43,8 +43,8 @@ pub(crate) enum Lens {
 }
 
 /// The swept eye of a take. The two chords include the apex of a flight.
-/// Only distance-dependent mesh choices use these points. Clipping always
-/// uses the actual camera, as does the continuous turf blend.
+/// Detail, down to individual blades and their shadows, uses the closest
+/// approach. Clipping and the shading footprint still use the actual camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FilmRail(pub [Vec4; 3]);
 
@@ -61,7 +61,7 @@ impl FilmRail {
         rail.map_or([[0.0; 4]; 3], |r| r.0.map(|v| v.to_array()))
     }
 
-    fn distance(self, p: Vec3) -> f32 {
+    pub fn distance(self, p: Vec3) -> f32 {
         let segment = |a: Vec4, b: Vec4| {
             let relative = p - a.truncate();
             let delta = b.truncate() - a.truncate();
@@ -591,11 +591,7 @@ pub(crate) fn select_clipped(
         'chunks: while let Some(c) = stack.pop() {
             let chunk = &stock.draw.chunks[c as usize];
             let (centre, radius) = (chunk.sphere.truncate(), chunk.sphere.w);
-            let from = if stock.draw.grass_end > 0.0 {
-                culling.eye.distance(centre)
-            } else {
-                culling.distance(centre)
-            };
+            let from = culling.distance(centre);
             // The distance test in the vertex shader is from each root. Allow
             // for the offset from that root and all travel in a cached view.
             let grass = stock.draw.grass_end > 0.0;
@@ -864,12 +860,7 @@ pub(crate) fn select_clipped(
                 // Each by its own distance, as the shader will see it.
                 for (instance, &[x, y, z, measure]) in numbered {
                     let point = Vec3::new(x, y, z);
-                    let distance = if stock.draw.grass_end > 0.0 {
-                        point.distance(culling.eye)
-                    } else {
-                        culling.distance(point)
-                    }
-                    .max(1e-3);
+                    let distance = culling.distance(point).max(1e-3);
                     let pixels = if printed {
                         // The chunk's largest radius can change when a
                         // Morton cell splits. A shoot's own radius cannot.

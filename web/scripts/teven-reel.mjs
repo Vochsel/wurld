@@ -78,20 +78,10 @@ const origin = 'http://127.0.0.1:' + server.address().port
 
 async function prepare({ assets, data, graph, width, height, path, timing }) {
   const { default: init, Session, createViewport, createFilmViewport } = await import('/pkg/wurld.js')
-  const { makeExposure } = await import('/exposure.js')
+  const { makeExposure, makeReadback } = await import('/exposure.js')
   await init()
   const session = new Session()
   if (!navigator.gpu) throw Error('This capture needs a hardware WebGPU adapter')
-  // Keep readback failure visible even if the browser presents black after
-  // a device reset. Let one exposure finish before starting the next.
-  const request = GPUAdapter.prototype.requestDevice
-  let gpu, failed
-  GPUAdapter.prototype.requestDevice = async function (...args) {
-    gpu = await request.apply(this, args)
-    gpu.addEventListener('uncapturederror', event => { failed = event.error.message })
-    gpu.lost.then(info => { failed = 'WebGPU device lost: ' + info.reason + ' ' + info.message })
-    return gpu
-  }
   for (const file of assets) session.addAsset(await (await fetch(file)).text())
   for (const file of data) session.addData(file.slice(9), new Uint8Array(await (await fetch(file)).arrayBuffer()))
   // Mirror the viewer's moving layer and GPU wind. Cook the survey just once.
@@ -107,21 +97,14 @@ async function prepare({ assets, data, graph, width, height, path, timing }) {
   canvas.height = height
   const vp = path ? await createFilmViewport(canvas, width, height, JSON.stringify(path))
     : await createViewport(canvas, width, height, false)
-  GPUAdapter.prototype.requestDevice = request
-  if (vp.backend() !== 'webgpu' || !gpu) throw Error('WebGPU required')
-  const finish = async () => {
-    await gpu.queue.onSubmittedWorkDone()
-    if (failed) throw Error(failed)
-  }
+  if (vp.backend() !== 'webgpu') throw Error('WebGPU required')
+  const capture = makeReadback(canvas.getContext('webgpu'), width, height)
   vp.setQuality('high')
   vp.setAutoExposure(true)
   vp.setPhotoGrade(true)
   vp.setWindFromPlace(session, 0)
   vp.setShadows(true)
-  const capture = document.createElement('canvas')
-  capture.width = width
-  capture.height = height
-  const ctx = capture.getContext('2d', { alpha: false, willReadFrequently: true })
+  let panel
   function checkImage(data, time) {
     // Stagger the samples across rows. The opening and closing fades can
     // be very dark, so inspect a warm exposure before applying either.
@@ -139,16 +122,17 @@ async function prepare({ assets, data, graph, width, height, path, timing }) {
     }
     for (const pose of warm) {
       draw(pose)
-      await finish()
+      await capture.wait()
     }
     for (const [i, pose] of poses.entries()) {
       draw(pose)
-      // The WebGPU texture expires at presentation. Copy before yielding.
-      ctx.drawImage(canvas, 0, 0)
-      await finish()
-      const data = ctx.getImageData(0, 0, width, height).data
+      const image = await capture.read()
+      const { data } = image
       checkImage(data, pose.time)
-      if (!board) {
+      if (board) {
+        panel ??= Object.assign(document.createElement('canvas'), { width, height })
+        panel.getContext('2d', { alpha: false }).putImageData(image, 0, 0)
+      } else {
         integrate ??= makeExposure(width * height)
         pixels = integrate(data, i, poses.length, level)
       }
@@ -158,7 +142,7 @@ async function prepare({ assets, data, graph, width, height, path, timing }) {
       if (s.quality !== (path ? 'max' : 'high')) throw Error('Unexpected capture quality ' + s.quality)
       console.log(s.quality, s.triangles, 'triangles', s.visible_instances, 'instances', s.msaa, 'MSAA', JSON.stringify(s.passes))
     }
-    if (board) return capture.toDataURL('image/jpeg', .96).split(',')[1]
+    if (board) return panel.toDataURL('image/jpeg', .96).split(',')[1]
     if (!pixels) throw Error('Empty shutter')
     if (timing) return
     const response = await fetch('/frame', { method: 'POST', body: new Blob([pixels]) })
@@ -261,7 +245,7 @@ async function record() {
     } catch (error) {
       // A transient GPU reset invalidates every temporal buffer. Restart
       // this take once on a fresh device, never splice in a held frame.
-      if (!/WebGPU device lost|external Instance reference|Page crashed|Empty frame/.test(error.message)) throw error
+      if (!/WebGPU device lost|WebGPU readback failed|external Instance reference|Page crashed|Empty frame/.test(error.message)) throw error
       console.warn(shot.id, error.message, 'Restarting this take')
       await close()
       await capture(shot)

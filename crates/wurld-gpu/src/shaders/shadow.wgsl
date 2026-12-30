@@ -23,7 +23,7 @@ struct VertexIn {
 fn shadow_position(in: VertexIn) -> vec4<f32> {
     let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
     var eye = pass_data.camera.xyz;
-    if pass_data.film_rail[2].w > 0.5 && in.detail.x >= 0.0 && in.detail.y != 0.0 {
+    if pass_data.film_rail[2].w > 0.5 && in.detail.y != 0.0 {
         eye = rail_eye(origin, pass_data.film_rail);
     }
     let scale = detail_scale(in.detail, origin, eye, pass_data.more.w, in.anchor.w);
