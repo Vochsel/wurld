@@ -15,7 +15,7 @@
     "build": "npm run prepare-engine && tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node test/landscape.mjs && node test/teven-reel.mjs && node test/parity.mjs && node test/smoke.mjs && node test/viewer.mjs && node test/landing.mjs",
+    "test": "node test/landscape.mjs && node test/teven-reel.mjs --wasm && node test/parity.mjs && node test/smoke.mjs && node test/viewer.mjs && node test/landing.mjs",
     "parity": "node test/parity.mjs"
   },
   "devDependencies": {

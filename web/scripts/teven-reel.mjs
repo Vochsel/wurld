@@ -1,5 +1,5 @@
 // Frame-locked capture of the live Rust/WASM viewport. Run after npm run wasm.
-// node scripts/teven-reel.mjs board|film [shot ...]   (see docs/ARCHITECTURE.md)
+// node scripts/teven-reel.mjs board|film [shot ...] or bench   (see docs/ARCHITECTURE.md)
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statfsSync, writeFileSync } from 'node:fs'
@@ -7,45 +7,51 @@ import { createServer } from 'node:http'
 import { extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchBrowser } from '../test/chromium.mjs'
-import { finishPutt, fps, sample, shots, shutter, totalFrames } from './teven-edit.mjs'
+import { filmPath, animateGolfBalls, fps, frameSamples, preRoll, sample, shots, totalFrames } from './teven-edit.mjs'
 
 const [mode, ...selection] = process.argv.slice(2)
 const board = mode === 'board'
+const timing = mode === 'bench'
 const quality = process.env.QUALITY || 'max'
 if (!['max', 'high'].includes(quality)) throw Error('Expected QUALITY=max or high')
 const max = quality === 'max'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const width = Number(process.env.WIDTH || (board ? 512 : 2560))
 const height = width * 9 / 16
-const samples = Number(process.env.SAMPLES || (board ? 1 : 2))
+const samples = Number(process.env.SAMPLES || (board ? 1 : 3))
 // Keep interactive comparisons away from takes for the finished reel.
 const output = resolve(process.env.REEL_DIR || join(root, '.cache/teven-reel', max ? '' : 'high', mode || ''))
-if (!['board', 'film'].includes(mode) || !Number.isInteger(height / 2) || width < 128 ||
+if (!['board', 'film', 'bench'].includes(mode) || (timing && selection.length) || !Number.isInteger(height / 2) || width < 128 ||
     !Number.isInteger(samples) || samples < 1 || selection.some(id => !shots.some(s => s.id === id)))
-  throw Error('Usage: node teven-reel.mjs board|film [shot ...]. Width must be a positive multiple of 32.')
+  throw Error('Usage: node teven-reel.mjs board|film [shot ...] or bench. Width must be a positive multiple of 32.')
 mkdirSync(output, { recursive: true })
 const files = new Map()
-function list(dir, include) {
+function list(dir, include, base = root) {
   const paths = []
   for (const e of readdirSync(join(root, dir), { recursive: true, withFileTypes: true })) {
     if (!e.isFile() || !include(e.name)) continue
     const file = join(e.parentPath, e.name)
-    const path = '/' + relative(root, file).replaceAll('\\', '/')
+    const path = '/' + relative(base, file).replaceAll('\\', '/')
     paths.push(path)
     files.set(path, file)
   }
   return paths.sort()
 }
+if (timing) {
+  if (!existsSync(join(root, 'web/public/explore/index.html'))) throw Error('Run npm run explore before bench')
+  list('web/public/explore', () => true, join(root, 'web/public'))
+}
 const assets = list('library/assets', n => n.endsWith('.json'))
 const data = list('library/places/teven', n => n !== 'place.json' && !/\.(md|js)$/.test(n))
 const graph = JSON.parse(readFileSync(join(root, 'library/places/teven/place.json')))
-finishPutt(graph.nodes)
+animateGolfBalls(graph.nodes)
 const flight = graph.nodes.ball_drive.params
 for (const name of ['wurld.js', 'wurld_bg.wasm']) {
   const file = join(root, 'web/src/engine/pkg', name)
   if (!existsSync(file)) throw Error('Build the Rust viewport with npm run wasm first')
   files.set('/pkg/' + name, file)
 }
+files.set('/exposure.js', join(root, 'web/scripts/teven-exposure.mjs'))
 let pipe, pending
 const server = createServer(async (req, res) => {
   if (req.url === '/') return res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><link rel="icon" href="data:,"><canvas></canvas>')
@@ -59,16 +65,20 @@ const server = createServer(async (req, res) => {
       return res.writeHead(500).end(String(error))
     }
   }
-  const file = files.get(req.url)
+  const file = files.get(req.url.split('?')[0])
   if (!file || req.method !== 'GET') return res.writeHead(404).end()
-  const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' }
+  const mime = {
+    '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json',
+    '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg',
+  }
   res.writeHead(200, { 'content-type': mime[extname(file)] || 'application/octet-stream' }).end(readFileSync(file))
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const origin = 'http://127.0.0.1:' + server.address().port
 
-async function prepare({ assets, data, graph, width, height, path }) {
+async function prepare({ assets, data, graph, width, height, path, timing }) {
   const { default: init, Session, createViewport, createFilmViewport } = await import('/pkg/wurld.js')
+  const { makeExposure } = await import('/exposure.js')
   await init()
   const session = new Session()
   if (!navigator.gpu) throw Error('This capture needs a hardware WebGPU adapter')
@@ -120,36 +130,37 @@ async function prepare({ assets, data, graph, width, height, path }) {
     }
     throw Error('Empty frame at ' + time)
   }
+  let integrate
   window.expose = async ({ poses, warm, board, level }) => {
-    ctx.globalAlpha = 1
-    for (const [i, pose] of poses.entries()) {
+    let pixels
+    function draw(pose) {
       vp.setActors(session, actors, pose.actor * 24, 24, 0)
-      const lens = JSON.stringify(pose.camera)
-      for (let n = 0; n < warm && !i; n++) {
-        vp.render(session, lens, pose.time)
-        ctx.drawImage(canvas, 0, 0)
-        await finish()
-      }
-      vp.render(session, lens, pose.time)
-      // The WebGPU texture expires at presentation. Copy before yielding.
-      ctx.globalAlpha = 1 / (i + 1)
-      ctx.drawImage(canvas, 0, 0)
+      vp.render(session, JSON.stringify(pose.camera), pose.time)
+    }
+    for (const pose of warm) {
+      draw(pose)
       await finish()
     }
-    if (warm) {
-      checkImage(ctx.getImageData(0, 0, width, height).data, poses[0].time)
+    for (const [i, pose] of poses.entries()) {
+      draw(pose)
+      // The WebGPU texture expires at presentation. Copy before yielding.
+      ctx.drawImage(canvas, 0, 0)
+      await finish()
+      const data = ctx.getImageData(0, 0, width, height).data
+      checkImage(data, pose.time)
+      if (!board) {
+        integrate ??= makeExposure(width * height)
+        pixels = integrate(data, i, poses.length, level)
+      }
+    }
+    if (warm.length) {
       const s = JSON.parse(vp.stats())
       if (s.quality !== (path ? 'max' : 'high')) throw Error('Unexpected capture quality ' + s.quality)
       console.log(s.quality, s.triangles, 'triangles', s.visible_instances, 'instances', s.msaa, 'MSAA', JSON.stringify(s.passes))
     }
     if (board) return capture.toDataURL('image/jpeg', .96).split(',')[1]
-    if (level < 1) {
-      ctx.globalAlpha = 1 - level
-      ctx.fillStyle = 'black'
-      ctx.fillRect(0, 0, width, height)
-    }
-    const pixels = ctx.getImageData(0, 0, width, height).data
-    if (level > 0) checkImage(pixels, poses[0].time)
+    if (!pixels) throw Error('Empty shutter')
+    if (timing) return
     const response = await fetch('/frame', { method: 'POST', body: new Blob([pixels]) })
     if (!response.ok) throw Error('Frame encoding failed ' + response.status)
   }
@@ -174,7 +185,7 @@ async function open(shot) {
     if (m.type() !== 'warning') console.log(m.type(), m.text().slice(0, 950))
   })
   await page.goto(origin)
-  const path = max && Array.from({ length: 65 }, (_, i) => sample(shot, shot.frames * i / 64, flight).camera)
+  const path = max && filmPath(shot, flight)
   const backend = await page.evaluate(prepare, { assets, data, graph, width, height, path })
   console.log(backend, width, height, 'minimum samples', samples)
 }
@@ -201,14 +212,15 @@ async function capture(shot) {
     }
     const frames = board ? [0, Math.floor(shot.frames / 2), shot.frames - 1]
       : Array.from({ length: shot.frames }, (_, i) => i)
+    let exposures = 0
     for (const [i, frame] of frames.entries()) {
-      const exposure = board ? { count: 1, width: 0 } : shutter(shot, frame, samples)
-      const poses = Array.from({ length: exposure.count }, (_, k) =>
-        sample(shot, frame + ((k + .5) / exposure.count - .5) * exposure.width, flight))
+      const poses = board ? [sample(shot, frame, flight)] : frameSamples(shot, frame, flight, samples)
+      exposures += poses.length
       const time = shot.offset + frame
       const level = Math.max(0, Math.min(1, time / 13, (totalFrames - time - 1) / 27))
       pending = !board
-      const jpg = await page.evaluate(req => window.expose(req), { poses, board, warm: board ? 2 : i ? 0 : 6, level })
+      const warm = board ? [poses[0], poses[0]] : i ? [] : preRoll(shot, flight)
+      const jpg = await page.evaluate(req => window.expose(req), { poses, board, warm, level })
       if (problem) throw problem
       if (pending) throw Error('Missing frame')
       if (board) writeFileSync(file + '-' + i + '.jpg', Buffer.from(jpg, 'base64'))
@@ -224,7 +236,9 @@ async function capture(shot) {
       if (code !== 0) throw Error('Encoder failed')
       renameSync(file + '.part.mp4', file + '.mp4')
     }
-    console.log('done', shot.id, Math.round(performance.now() - start) + 'ms')
+    const elapsed = performance.now() - start
+    console.log('done', shot.id, Math.round(elapsed) + 'ms', exposures, 'exposures over',
+      frames.length, 'frames,', Math.round(elapsed / frames.length) + 'ms/frame')
   } finally {
     pending = false
     if (pipe) {
@@ -239,8 +253,8 @@ async function close() {
   page = browser = undefined
 }
 
-console.log(totalFrames, 'frames', totalFrames / fps, 's')
-try {
+async function record() {
+  console.log(totalFrames, 'frames', totalFrames / fps, 's')
   for (const shot of wanted) {
     try {
       await capture(shot)
@@ -254,6 +268,13 @@ try {
     }
     if (max || !board) await close()
   }
+}
+
+try {
+  if (timing) {
+    const { benchmark } = await import('./teven-speed.mjs')
+    await benchmark({ assets, data, graph, width, height, samples, origin, output, quality, prepare })
+  } else await record()
 } finally {
   await close()
   server.close()

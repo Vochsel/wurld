@@ -9,22 +9,52 @@ export const putt = 140 / 120
 export const roll = 2.1
 
 // In the interactive place the ninth ball stays at the lip for inspection.
-// In the short it carries on over the edge. Project this putt by itself so
+// In the film it carries on over the edge. Project this putt by itself so
 // that the two waiting balls are unaffected by the fall below the turf.
-export function finishPutt(nodes) {
+export function animateGolfBalls(nodes) {
   const rim = roll - Math.sqrt(2 * .118 / 9.81)
   const phase = 'clamp(($T - 140 / 120) / ' + rim + ', 0, 1)'
   const fall = 'clamp($T - 140 / 120 - ' + rim + ', 0, 0.16)'
-  const offset = nodes.ball_roll.params.translate.split(' * ')[0]
-  // Retain a little speed at the lip. Let gravity take the ball down 118 mm.
-  nodes.ball_roll.params.translate = offset + ' * (' + phase + ' * (1.73 - 0.73 * ' + phase + '))'
+  const [x, z] = nodes.ball_at.params.points.split(' ').map(Number)
+  const [px, pz] = nodes.pins.params.points.split(',').at(-1).trim().split(' ').map(Number)
+  const distance = Math.hypot(px - x, pz - z)
+  const direction = '=vec3(' + (px - x) / distance + ', 0, ' + (pz - z) / distance + ')'
+  const radius = nodes.ball.params.radius
+  const opening = nodes.cup_mouth.params.radius
+  const travel = distance - opening
+  // Roll around the lip until the centre is one ball radius below its
+  // starting height. A millimetre of clearance keeps the ball off both
+  // the liner and the stick. Match horizontal speed at the transition.
+  const inset = radius + .0011
+  const turn = 'min(1, ' + fall + ' / ' + Math.sqrt(2 * radius / 9.81) + ')'
+  const across = turn + ' * sqrt(2 - pow(' + turn + ', 2))'
+  const bend = 1 - inset * Math.sqrt(9.81 / radius) * rim / travel
+  const along = phase + ' * (1 + ' + bend + ' * (1 - ' + phase + '))'
+  const run = '(' + travel + ' * ' + along + ' + ' + inset + ' * ' + across + ')'
+  nodes.ball_roll.params.translate = direction + ' * ' + run
   nodes.reel_lie = { ...nodes.ball_green, inputs: { ...nodes.ball_green.inputs, points: 'ball_roll' } }
   nodes.ball_green.inputs.points = 'ball_wait'
   nodes.reel_drop = {
     type: 'transform', inputs: { in: 'reel_lie' },
     params: { translate: '=vec3(0, -min(0.118, 4.905 * pow(' + fall + ', 2)), 0)' },
   }
-  nodes.ball_feet.inputs.in.push('reel_drop')
+  // Keep the two resting balls still. Turn the putt by its arc length,
+  // and the drive about the cross-course axis with decaying backspin.
+  const spin = (pitch, yaw) => ({
+    type: 'transform', inputs: { in: 'ball_paint' },
+    params: { rotate: '=vec3(' + pitch + ', ' + yaw + ', 0)' },
+  })
+  const heading = Math.atan2(px - x, z - pz) * 180 / Math.PI
+  const airborne = 'clamp($T - 188 / 120, 0, 7.2)'
+  nodes.reel_roll = spin('-' + (180 / Math.PI / radius) + ' * ' + run, -heading)
+  nodes.reel_flight = spin('13800 * ' + airborne + ' * (1 - 0.021 * ' + airborne + ')', -nodes.ball_drive.params.bearing)
+  const points = ['ball_green', 'reel_drop', 'ball_tee']
+  nodes.ball_feet.inputs.in = points.map((point, variant) => {
+    const key = point + '_variant'
+    nodes[key] = { type: 'wrangle', inputs: { in: point }, params: { code: 'i@variant = ' + variant + ';' } }
+    return key
+  })
+  nodes.balls.inputs.geometry = ['ball_paint', 'reel_roll', 'reel_flight']
 }
 const blend = (a, b, u) => a + (b - a) * u
 const mix = (a, b, u) => a.map((v, i) => blend(v, b[i], u))
@@ -72,34 +102,65 @@ export const shots = [
   track('creek', 3.4, 56, [73.52,5.71,148.3], [71.07,5.55,145.83], [66.2,5.84,140], [65,5.61,138.9], { bow: [.17,-.04,-.15], fstop: 8, focus: 7.6 }),
   track('bridge', 3.3, 45, [80.6,7.12,148.66], [73.62,9.31,151.45], [63.5,7.92,140.15], [59,8.4,141.5], { bow: [-.17,-.27,.41] }),
   track('four', 2.5, 37, [135,11.65,43], [115.4,15.6,17.8], [3,3.1,-124], [-5,1.2,-117]),
-  track('wildflowers', 2.8, 47, [-31.21,8.71,-121.65], [-32.42,8.765,-120.76], [-47,8.54,-151], [-46,8.34,-151], { bow: [0,-.047,0] }),
+  track('wildflowers', 2.8, 47, [-31.21,8.71,-121.65], [-32.42,8.765,-120.76], [-47,8.54,-151], [-46,8.34,-151], { bow: [0,-.047,0], fstop: 4.5, focus: 1.7 }),
   track('five', 2.7, 40, [-24.1,10.8,-121.7], [-44.1,14.1,-144], [-113,10,-216], [-115,6,-223], { bow: [-1,-.64,1] }),
   track('six', 2.6, 41, [-89,24.5,-241], [-49,20.32,-219], [75,4.71,-131], [89,6,-133], { bow: [.71,.6,-1.6] }),
   track('seven', 2.7, 43, [52,8.65,-119.4], [69.1,9.75,-99.9], [228,7.73,81], [220,6.8,89], { bow: [-1,0,1] }),
   track('eight', 2.6, 41, [234.4,9.96,109.5], [202,8.48,106.2], [145,6.22,101], [132,6.7,103], { bow: [0,.2,-.42] }),
   track('bags', 2.7, 39, [84.8,7.22,154.8], [81.4,7.75,151.6], [50,8.36,151.1], [52,8.24,145.2], { bow: [-.1,-.15,0] }),
-  track('nine', 3.3, 38, [93.5,11.62,96], [46,15.94,83], [-60,26.66,58], [-51,21.43,59], { bow: [-.5,-1.35,2.2] }),
+  // Start beyond the overhead span and rise into the green. Coming from
+  // the tee puts the lens almost on the lowest wire just before the cut.
+  track('nine', 3.3, 38, [46,12.3,94], [-9,18.5,72], [-55,21.1,57], [-45,19,55.3], { bow: [-.25,-1,.6] }),
   track('putt', 1.7, 31, [-32.7,17.25,56.09], [-33.85,16.93,56.55], [-40.1,17.15,55.02], [-40.16,17.04,54.52], { fstop: 8, focus: 7, start: .16 }),
   track('pin', 2.4, 28, [-37.66,16.49,52.86], [-38.56,16.61,52.14], [-39.57,16.34,54.03], [-39.59,16.35,53.42], { fstop: 4.5, focus: 1.89, start: 1.86 }),
   track('terrace', 2.9, 52, [-71.16,23.74,59.83], [-72.36,23.64,61.27], [-75.28,23.4,63.8], [-71.97,23.39,65.95], { bow: [.11,0,.27] }),
   track('home', 4.3, 37, [-39.4,17,135], [-80.6,37.6,147], [52,6.36,139], [57,9.4,142], { bow: [-1,-1.25,-1.7] }),
 ]
+// Resolve chapter names by shot so that recutting a move also retimes it.
+const titles = {
+  hills: 'Above the hills', valley: 'Teven Valley',
+  drive: 'Hole 1 · The drive', one: 'Hole 1 · In flight', two: 'Hole 2', third: 'Hole 3',
+  creek: 'Maguires Creek', bridge: 'The stone bridge', four: 'Hole 4', wildflowers: 'Wildflowers',
+  five: 'Hole 5', six: 'Hole 6', seven: 'Hole 7', eight: 'Hole 8', bags: 'By the crossing',
+  nine: 'Hole 9 · The approach', putt: 'Hole 9 · The putt', pin: 'Hole 9 · The cup',
+  terrace: 'The clubhouse', home: 'Back over the course',
+}
 let offset = 0
 for (const shot of shots) {
+  shot.title = titles[shot.id]
   shot.offset = offset
   offset += shot.frames
 }
 export const totalFrames = offset
 
-// Use a sports shutter for the club and add exposures around contact.
-// A 180-degree shutter with only two exposures shows several club heads.
+// Shutter angle and samples at the start and finish of each move. Set
+// from foreground travel at 1440p. Most shots need only a few pixels
+// between samples. The stream, grass and fast passes need denser sampling.
+const shutters = {
+  hills: [180, 3], valley: [180, 3],
+  one: [90, 14, 5], two: [90, 7, 4], third: [90, 5],
+  creek: [120, 5, 8], bridge: [120, 7, 3], four: [120, 4],
+  wildflowers: [90, 5, 9], five: [90, 5], six: [120, 4],
+  seven: [90, 11, 5], eight: [120, 4], bags: [120, 5],
+  nine: [120, 5], putt: [120, 5], pin: [120, 6],
+  terrace: [120, 5], home: [120, 5],
+}
+
 export function shutter(shot, frame, minimum) {
   if (shot.id === 'drive') {
+    // Follow the head through contact without printing separate clubs.
     const distance = Math.abs((drive - shot.start) * fps - frame)
-    const count = distance < 3 ? 11 : distance < 7 ? 7 : 3
+    const count = distance < 3 ? 19 : distance < 7 ? 11 : 6
     return { count: Math.max(minimum, count), width: .125 }
   }
-  return { count: Math.max(minimum, shot.id === 'one' ? 3 : 2), width: .5 }
+  const [angle, start, end = start] = shutters[shot.id]
+  let u = frame / (shot.frames - 1)
+  // The golfer stays close to the lens until we pass his shoulder.
+  if (shot.id === 'seven') u = Math.min(1, Math.max(0, (frame - 24) / 10))
+  // Most of the parallax on the chase comes just after leaving the tee.
+  if (shot.id === 'one') u = 1 - Math.pow(1 - u, 3)
+  const count = Math.round(blend(start, end, u))
+  return { count: Math.max(minimum, count), width: angle / 360 }
 }
 
 export function sample(shot, frame, flight) {
@@ -107,6 +168,35 @@ export function sample(shot, frame, flight) {
   const sceneTime = (shot.offset + frame) / fps
   const camera = { name: shot.id, up: [0, 1, 0], near: .1, far: 20000, ...shot.lens(frame / shot.frames, flight) }
   return { camera, time: 3 + sceneTime, actor: shot.start === undefined ? sceneTime + 6 : shot.start + t }
+}
+
+export function frameSamples(shot, frame, flight, minimum) {
+  const { count, width } = shutter(shot, frame, minimum)
+  return Array.from({ length: count }, (_, k) =>
+    sample(shot, frame + ((k + .5) / count - .5) * width, flight))
+}
+
+// Seed the temporal filter with the actual pan, wind and moving cast.
+// Repeating a still before the cut gives frame zero a different sharpness
+// from the moving frames that follow it. Two frames at three samples each
+// give every shot the same six warm-up draws as before.
+const lead = 2
+export function preRoll(shot, flight, first = 0) {
+  const { width } = shutter(shot, first, 3)
+  return Array.from({ length: lead * 3 }, (_, i) =>
+    sample(shot, first + Math.floor(i / 3) - lead + (i % 3 - 1) * width / 3, flight))
+}
+
+export function filmRoute(shot, flight) {
+  // Fit the fixed sun and detail selections over the whole exposure,
+  // including the camera positions before the first encoded frame.
+  const from = -lead - .25
+  return Array.from({ length: 65 }, (_, i) =>
+    sample(shot, from + (shot.frames - from) * i / 64, flight))
+}
+
+export function filmPath(shot, flight) {
+  return filmRoute(shot, flight).map(pose => pose.camera)
 }
 
 // The social cut opens on the swing. [take, first frame, count] keeps

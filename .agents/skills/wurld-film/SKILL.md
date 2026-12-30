@@ -20,7 +20,8 @@ node scripts/teven-master.mjs
 node scripts/teven-master.mjs --short
 ```
 
-- Max fixes sun projections and plant detail across each take. Inspect moving shots, especially the tree over the bridge in `valley`, shadows passing beneath the ball in `one` and grass in `wildflowers`. Use `QUALITY=high` on the capture command for an interactive-quality comparison.
+- Max fixes sun projections and plant detail across each take. Inspect moving shots, especially the tree over the bridge in `valley`, shadows passing beneath the ball in `one` and grass in `wildflowers`. Step through frames 16–24 of `seven` to check for double edges as the camera passes the golfer. The six pre-roll draws seed the temporal filter before the cut. Frame exposure averages 3–19 samples in linear display light. `SAMPLES` can raise the minimum. Use `QUALITY=high` on the capture command for an interactive-quality comparison.
+- For matched timings against Three.js, run `npm run explore` then `node scripts/teven-reel.mjs bench`. Both scenes use the same shutter, resolution and pixel readback. Check the per-shot medians in `.cache/teven-reel/bench/frame-times.json` at the repo root. They exclude browser startup and encoding.
 - The default film cache is `.cache/teven-reel/film/` at the repo root. It is keyed by shot name. Choose a fresh `REEL_DIR` for a new configuration and use that directory for assembly too. After an interruption, append the unfinished shot names, for example `node scripts/teven-reel.mjs film drive one`. A `.part.mp4` is incomplete. Keep the GPU free of other test runs while recording.
 - Use `THROUGH=one node scripts/teven-master.mjs` for an opening preview. Verify both the stroke and sound at 8.30 seconds in the master and 1.20 seconds in the short. Inspect the putt, cup drop and fade as well. The two deliverables go to local `shots/` and existing exports are preserved. Pass another output name to keep a new revision.
 

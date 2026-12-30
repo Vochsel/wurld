@@ -1,6 +1,7 @@
 // CPU checks for the real-time landscape. No WebGL context needed.
 import assert from 'node:assert/strict'
-import { Vector3 } from 'three'
+import { BufferGeometry, Float32BufferAttribute, Matrix4, Vector3 } from 'three'
+import { dressHedge } from '../scripts/teven-hedge.mjs'
 import { closeRoots } from '../scripts/teven-roots.mjs'
 import { hillLight, shadowProfile, sunOptions } from '../src/explore/lighting.js'
 import { standCapacity } from '../src/explore/forest.js'
@@ -68,4 +69,36 @@ assert.ok(underside.count >= 6)
 assert.ok(Math.abs(underside.getY(0) + 0.67) < 1e-6)
 assert.ok(underside.getY(2) < -1.05)
 
-console.log('Landscape light, shadow extents, forest capacity and roots passed')
+// Clipped row, dry row, shade cloth and a green face below the grade.
+// Use identical two-square-metre triangles and a fixed sequence of samples.
+{
+  const g = new BufferGeometry()
+  const positions = [], colours = []
+  for (const [x, pigment] of [[0, [.06, .14, .03]], [3, [.12, .09, .03]],
+    [6, [.034, .03, .028]], [9, [.06, .14, .03]]]) {
+    positions.push(x, 1, 0, x, 1, 2, x + 2, 1, 0)
+    colours.push(...pigment, ...pigment, ...pigment)
+  }
+  g.setAttribute('position', new Float32BufferAttribute(positions, 3))
+  g.setAttribute('color', new Float32BufferAttribute(colours, 3))
+  g.computeVertexNormals()
+  const tips = dressHedge({ geometry: g }, x => x > 8 ? 1 : 0, () => .5, () => .5)
+  assert.equal(tips.count, 46 + 20)
+  assert.ok(g.attributes.color.getY(0) < colours[1])
+  const pose = new Matrix4()
+  for (let i = 0; i < tips.count; i++) {
+    tips.getMatrixAt(i, pose)
+    const { x, y, z } = new Vector3().setFromMatrixPosition(pose)
+    assert.equal(y, 1)
+    assert.ok(x >= 0 && x < 6 && (x % 3) + z < 2 && z > 0)
+    assert.ok(pose.determinant() > 0)
+  }
+  // Each blade emerges from inside the closed row and faces out.
+  const { normal, position } = tips.geometry.attributes
+  for (let i = 0; i < normal.count; i++) assert.ok(normal.getY(i) > 0)
+  for (let i = 0; i < position.count; i += 5) {
+    assert.ok(position.getY(i) < 0 && position.getY(i + 4) > 0)
+  }
+}
+
+console.log('Landscape light, shadow extents, forest capacity, roots and hedges passed')

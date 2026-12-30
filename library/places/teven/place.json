@@ -45,7 +45,9 @@
       "type": "scene_output",
       "inputs": {"geometry": ["course", "country", "horizon", "trees_blown", "roots", "flags", "sand", "putting", "teeing", "tarmac", "tarmac_far", "cartpath", "lips", "apron", "trolleys", "cover_turf", "cover_rough", "cover_tee", "cover_blooms", "cover_litter", "bridges", "banks", "rocks", "bank_plants", "shingle", "structures", "clubhouse", "gate", "wires", "glazing", "cars"], "actors": "players", "water": ["creek_water", "burn_water", "pond_water"]}
     },
-    "ball": {"type": "sphere", "params": {"radius": 0.0214}},
+    "ball": {"type": "sphere", "params": {"radius": 0.0214, "kind": "ico", "subdivisions": 5}},
+    "ball_pits": {"type": "wrangle", "inputs": {"in": "ball"}, "params": {"code": "u = normalize(@P); a = acos(clamp(u.y, -1, 1)); band = round(a * 17 / PI); lat = band * PI / 17; r = sin(lat); n = max(1, round(32 * r)); cell = atan2(u.z, u.x) * n / TAU + 0.5 * band; x = (cell - round(cell)) * TAU * r / n; y = a - lat; hollow = 1 - smoothstep(0, 0.0076, x * x + y * y); @P *= 1 - 0.0091 * hollow; @Cd = vec3(1, 1, 1) * (1 - 0.085 * hollow);"}, "note": "Stagger the dimples in rings of almost constant spacing. Cut each one about 0.19 mm into the shell."},
+    "ball_normals": {"type": "normals", "inputs": {"in": "ball_pits"}, "params": {"crease": 180}},
     "ball_drive": {
       "type": "projectile",
       "inputs": {"ground": "ground"},
@@ -75,7 +77,7 @@
     },
     "ball_green": {"type": "hf_project", "inputs": {"points": "ball_putts", "terrain": "ground"}, "params": {"offset": 0.0514, "sample": "linear"}},
     "ball_feet": {"type": "merge", "inputs": {"in": ["ball_tee", "ball_green"]}},
-    "ball_paint": {"type": "surface", "inputs": {"in": "ball"}, "params": {"name": "teven/ball", "base_color": [0.9, 0.9, 0.88], "roughness": 0.35}},
+    "ball_paint": {"type": "surface", "inputs": {"in": "ball_normals"}, "params": {"name": "teven/ball", "base_color": [0.9, 0.9, 0.88], "roughness": 0.35}},
     "balls": {"type": "copy_to_points", "inputs": {"geometry": "ball_paint", "points": "ball_feet"}},
     "bridges": {"type": "survey_structure", "params": {"path": "places/teven/survey/structures.bin", "layer": "bridges"}},
     "bunkers": {
@@ -138,10 +140,49 @@
       },
       "note": "The ground within a few paces of the views that stand on it, to be covered in blades."
     },
-    "cover_blooms": {
-      "type": "ground_cover",
+    "bloom_beds": {
+      "type": "scatter",
       "inputs": {"surface": "cover_masks"},
-      "params": {"kind": "wildflowers", "mask": "m_blooms", "lod": 1, "limit": 9300, "materials": "teven/blooms", "seed": 73, "height": 0.214, "density": 0.8, "patchiness": 0.58, "patch_size": 1.1, "tint": [0.88, 0.87, 0.71]}
+      "params": {"density": 0.91, "seed": 73}
+    },
+    "bloom_sample": {
+      "type": "attribute_transfer",
+      "inputs": {"in": "bloom_beds", "from": "cover_masks"},
+      "params": {"name": "m_blooms", "radius": 1.1}
+    },
+    "bloom_grade": {
+      "type": "hf_project",
+      "inputs": {"points": "bloom_sample", "terrain": "ground"},
+      "params": {"sample": "linear", "offset": -0.008, "layers": "fairway road path tee green collar bunker pond mud bed"}
+    },
+    "bloom_colour": {
+      "type": "wrangle",
+      "inputs": {"in": "bloom_grade"},
+      "params": {"code": "blocked = @fairway + @road + @path + @tee + @green + @collar + @bunker + @pond + @mud + @bed; f@m_blooms *= 1 - smoothstep(0.05, 0.32, blocked); i@variant = floor(rand(@id, 4) * 8); @pscale = 0.71 + 0.55 * rand(@id, 1); @Cd = lerp(vec3(0.64, 0.67, 0.65), vec3(1.04, 0.96, 0.86), rand(@id, 8));"}
+    },
+    "bloom_points": {
+      "type": "scatter_thin",
+      "inputs": {"points": "bloom_colour"},
+      "params": {"attribute": "m_blooms", "keep": 0.91, "seed": 732}
+    },
+    "bloom_white": {"type": "asset:plant/daisy", "params": {"height": 0.221, "lod": 0, "seed": 18}},
+    "bloom_gold": {
+      "type": "flower",
+      "params": {"stems": 5, "height": 0.208, "spread": 0.134, "kind": "daisy", "petals": 9, "flower_size": 0.036, "petal_color": [0.84, 0.558, 0.071], "centre_color": [0.43, 0.182, 0.017], "leaf_color": [0.053, 0.118, 0.031], "seed": 73, "lod": 0, "materials": "teven/gold"}
+    },
+    "bloom_lilac": {
+      "type": "flower",
+      "params": {"stems": 6, "height": 0.237, "spread": 0.112, "kind": "daisy", "petals": 13, "flower_size": 0.03, "petal_color": [0.515, 0.34, 0.631], "centre_color": [0.69, 0.394, 0.103], "leaf_color": [0.052, 0.134, 0.038], "seed": 99, "lod": 0, "materials": "teven/lilac"}
+    },
+    "bloom_coral": {
+      "type": "flower",
+      "params": {"stems": 3, "height": 0.245, "spread": 0.121, "kind": "cup", "petals": 6, "flower_size": 0.042, "petal_color": [0.611, 0.111, 0.056], "centre_color": [0.065, 0.043, 0.024], "leaf_color": [0.033, 0.087, 0.026], "seed": 46, "lod": 0, "materials": "teven/coral"}
+    },
+    "cover_blooms": {
+      "type": "copy_to_points",
+      "inputs": {"geometry": ["bloom_white", "bloom_gold", "bloom_white", "bloom_lilac", "bloom_white", "bloom_coral", "bloom_white", "bloom_gold"], "points": "bloom_points"},
+      "params": {"random_yaw": true, "seed": 73},
+      "note": "The same margin mask feeds a mix of leafy stems with curved petals and seed heads. Keep them instanced through the low camera move."
     },
     "cover_litter": {
       "type": "ground_cover",
@@ -185,10 +226,21 @@
       }
     },
     "flag": {"type": "asset:golf/flag", "params": {"color": [0.91, 0.895, 0.822], "seed": 4}},
+    "cup_mouth": {
+      "type": "disc",
+      "params": {"radius": 0.0525, "sides": 48, "centre": [0, -0.0003, 0]},
+      "note": "The continuous draped green crosses the inside of the liner. Shade the opening just beneath its lip."
+    },
+    "cup_shade": {
+      "type": "surface",
+      "inputs": {"in": "cup_mouth"},
+      "params": {"name": "teven/cup", "base_color": [0.005, 0.004, 0.003], "roughness": 1, "ior": 1.02}
+    },
+    "flag_in_cup": {"type": "merge", "inputs": {"in": ["flag", "cup_shade"]}},
     "flag_breeze": {
       "type": "transform",
-      "inputs": {"in": "flag"},
-      "params": {"rotate": [0, -37, 0], "scale": [1.17, 1, 1]},
+      "inputs": {"in": "flag_in_cup"},
+      "params": {"rotate": [0, -37, 0]},
       "note": "A common south-easterly drift across the greens in the morning breeze."
     },
     "flags": {"type": "copy_to_points", "inputs": {"geometry": "flag_breeze", "points": "pin_points"}},

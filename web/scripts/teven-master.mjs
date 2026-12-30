@@ -38,13 +38,19 @@ function run(cmd, args) {
   return job.stdout
 }
 function check(path, frames, master = false) {
-  const { streams } = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', path]))
+  const { streams, chapters } = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-show_chapters', '-of', 'json', path]))
   const vid = streams.find(s => s.codec_type === 'video')
   if (vid?.codec_name !== 'h264' || +vid.nb_frames !== frames || vid.avg_frame_rate !== fps + '/1' ||
       vid.pix_fmt !== 'yuv420p' || vid.color_space !== 'bt709' || Math.abs(vid.duration * fps - frames) > .01)
     throw Error('Unexpected frame format or duration: ' + path)
   if (master && (vid.color_primaries !== 'bt709' || vid.color_transfer !== 'bt709' || vid.color_range !== 'tv'))
     throw Error('Expected limited-range BT.709 output: ' + path)
+  if (master) {
+    const markers = short ? [] : takes
+    if (chapters.length !== markers.length || markers.some((s, i) =>
+      chapters[i].tags?.title !== s.title || Math.abs(chapters[i].start_time * fps - s.offset) > .04 ||
+      Math.abs(chapters[i].end_time * fps - s.offset - s.frames) > .04)) throw Error('Check chapter markers')
+  }
   return { size: vid.width + 'x' + vid.height, sound: streams.find(s => s.codec_type === 'audio') }
 }
 
@@ -92,11 +98,21 @@ const intervals = short ? shortCut() : undefined
 if (short) frames = intervals.reduce((n, r) => n + r.end - r.start, 0)
 const track = short ? 'short.flac' : 'mix.flac'
 mix(join(dir, track), intervals)
+// QuickTime chapter markers follow frame offsets. The social edit has
+// different cuts and carries just a picture and the stereo track.
+const markers = []
+if (!short) {
+  const entries = takes.map(s => [
+    '[CHAPTER]', 'TIMEBASE=1/' + fps, 'START=' + s.offset, 'END=' + (s.offset + s.frames), 'title=' + s.title,
+  ].join('\n'))
+  writeFileSync(join(dir, 'chapters.ffmeta'), ';FFMETADATA1\n' + entries.join('\n') + '\n')
+  markers.push('-f', 'ffmetadata', '-i', 'chapters.ffmeta', '-map_chapters', '2')
+}
 const video = short ? shareVideo(intervals) : ['-c:v', 'copy']
 const duration = frames / fps
 const audio = last ? 'afade=t=out:st=' + (duration - .6) + ':d=0.6' : 'anull'
 run('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-threads', '2', '-filter_threads', '2', '-f', 'concat', '-safe', '1', '-i', 'takes.ffconcat',
-  '-i', track, '-t', String(duration), '-map', '0:v:0', '-map', '1:a:0', ...video, '-af', audio,
+  '-i', track, ...markers, '-t', String(duration), '-map', '0:v:0', '-map', '1:a:0', ...video, '-af', audio,
   // A raw RGBA input can leave the H.264 headers with only the matrix
   // tagged. Write the same SDR signal description to the stream and MP4.
   '-bsf:v', 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0',

@@ -1,7 +1,9 @@
 import * as THREE from 'three'
 import { generateStone } from './teven-stone.mjs'
+import { dressHedge } from './teven-hedge.mjs'
 import { generateTrolleys } from './teven-trolleys.mjs'
 import { unpackSurvey, reader } from '../../legacy/src/engine/geo.js'
+import { dice, vnoise } from '../../legacy/src/engine/shared.js'
 import { gradeTerrain } from '../../legacy/src/engine/ground.js'
 import { sward } from '../../legacy/src/engine/sward.js'
 import { forestList, populate } from '../../legacy/src/engine/plants/forest.js'
@@ -30,6 +32,8 @@ export async function compile(doc, bytes) {
   for (const t of plan.trees) trees.add(t.k, t.x, t.z, t.h, t.w || 1, (t.x * .137 + t.z * .071 + 99) % 1)
   const W = { id:'teven', scene: new THREE.Scene(), floor: surface.height, settings, ground, geo, plan, trees, tick: [], air: {pano: null, uniforms: {}} }
   await recipe.dress(W, console.log)
+  const hedge = W.structures.getObjectByName('hedge')
+  W.structures.add(dressHedge(hedge, ground.height, dice(51314), vnoise))
   const layers = {
     ...generateStone(W), structures: W.structures, clubhouse: W.clubhouse, gate: W.gate,
     wires: W.wires, glazing: W.glazing, cars: W.cars, trolleys: generateTrolleys(W),
