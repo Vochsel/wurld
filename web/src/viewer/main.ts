@@ -763,6 +763,11 @@ async function start() {
 
   // ---------------------------------------------------------------- quality
 
+  const frames = { count: 0, at: 0, fps: 60, slow: 0, fast: 0 }
+  const resetTiming = () => {
+    frames.at = frames.slow = frames.fast = 0
+  }
+  document.addEventListener('visibilitychange', resetTiming)
   function showQuality() {
     for (const b of ui.querySelectorAll<HTMLElement>('[data-quality]')) b.setAttribute('aria-pressed', String(b.dataset.quality === quality))
   }
@@ -773,6 +778,7 @@ async function start() {
         quality = b.dataset.quality as Quality
         change('quality', quality)
         engine.setLook({ quality })
+        resetTiming()
         showQuality()
         if (fixedRatio == null) ratio = quality === 'smooth' ? Math.min(0.85, ceiling()) : ceiling()
         resize()
@@ -785,26 +791,39 @@ async function start() {
   )
   showQuality()
   engine.setLook({ quality, meter: true, photo: true, rain: state.weather === 'rain' ? 0.8 : 0 })
-  let frames = { count: 0, at: performance.now(), fps: 60, slow: 0, fast: 0 }
   let drawn = 0
   engine.onStats = (stats) => {
     drawn = stats.frames
     const now = performance.now()
+    // A first cook, a hidden tab or a change of quality can take several
+    // seconds. Start timing when the next picture actually arrives.
+    if (!frames.at) {
+      frames.count = drawn
+      frames.at = now
+      return
+    }
     if (now - frames.at < 1000) return
     frames.fps = ((stats.frames - frames.count) * 1000) / (now - frames.at)
     frames.count = stats.frames
     frames.at = now
     if (fixedRatio != null || quality === 'high' || still || document.hidden) return
-    // Slow for two seconds: a step down. Fast for four: a step back up.
-    frames.slow = frames.fps < 24 ? frames.slow + 1 : 0
-    frames.fast = frames.fps > 50 ? frames.fast + 1 : 0
+    // Reducing pixels helps less when most of the work is in the geometry
+    // or shadow maps. Keep Auto near 480 pixels on the short axis unless
+    // playback is seriously slow, and bring detail back on 30 Hz displays.
     const at = STEPS.findIndex((s) => s >= ratio - 1e-3)
-    if (frames.slow >= 2 && at > 0) {
-      ratio = STEPS[at - 1]
+    const top = ceiling()
+    const lower = Math.max(STEPS[Math.max(0, at - 1)], engine.info.renderScale ? top / 4 : 0)
+    const belowTarget = (scale: number) => quality === 'auto' && scale < 1 && scale * Math.min(innerWidth, innerHeight) < 480
+    const slow = belowTarget(lower) ? 16 : 24
+    const fast = belowTarget(ratio) ? 26 : quality === 'auto' && ratio < 1 ? 38 : 50
+    frames.slow = frames.fps < slow ? frames.slow + 1 : 0
+    frames.fast = frames.fps > fast ? frames.fast + 1 : 0
+    if (frames.slow >= 2 && lower < ratio - 1e-3) {
+      ratio = lower
       frames.slow = 0
       resize()
-    } else if (frames.fast >= 4 && ratio < ceiling() - 1e-3) {
-      ratio = Math.min(ceiling(), STEPS[Math.min(STEPS.length - 1, at + 1)])
+    } else if (frames.fast >= 4 && ratio < top - 1e-3) {
+      ratio = Math.min(top, STEPS.find((s) => s > ratio + 1e-3) ?? top)
       frames.fast = 0
       resize()
     }
@@ -886,6 +905,7 @@ async function start() {
     }
   })
   window.addEventListener('resize', () => {
+    resetTiming()
     resize()
     if (busy()) return
     if (tour && !tour.taken) seek(tour.time)

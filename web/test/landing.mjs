@@ -144,12 +144,14 @@ try {
       await page.keyboard.press('ArrowRight')
       await page.keyboard.press('ArrowRight')
       check(difference(turned, await settle(page)) > 0.2, 'the arrow keys orbit it')
-      // The wheel is left to the page.
+      // Wheel events are asynchronous. Check the actual distance scrolled
+      // from the canvas, including on a slow software compositor.
       await page.mouse.move(900, 300)
+      const from = await page.evaluate(() => scrollY)
       await page.mouse.wheel(0, 500)
-      await page.waitForTimeout(400)
-      check((await page.evaluate(() => scrollY)) > 300, 'the wheel over the picture scrolls the page')
-      await page.evaluate(() => scrollTo(0, 0))
+      const scrolled = await page.waitForFunction((y) => scrollY - y > 300, from, { timeout: 5000 }).then(() => true, () => false)
+      check(scrolled, 'the wheel over the picture scrolls the page')
+      await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
 
       // Path trace this view.
       if (await page.locator('#trace').isVisible()) {

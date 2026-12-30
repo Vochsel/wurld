@@ -189,12 +189,11 @@ function controls(touch: () => void) {
 
 // ---- start -----------------------------------------------------------------
 
-function pixels() {
-  // Enough for the picture to be sharp, never more than about two million pixels.
+function pixels(maxPixels = 2_000_000) {
   const ratio = Math.min(window.devicePixelRatio || 1, 2)
   let width = stage.clientWidth * ratio
   let height = stage.clientHeight * ratio
-  const scale = Math.min(1, Math.sqrt(2_000_000 / (width * height)))
+  const scale = Math.min(1, Math.sqrt(maxPixels / (width * height)))
   width = Math.max(2, Math.round(width * scale))
   height = Math.max(2, Math.round(height * scale))
   return { width, height }
@@ -232,6 +231,19 @@ async function main() {
   await engine.addAssets(assets)
   const opened = await engine.open(graph)
   if (!opened.ok) throw new Error(opened.error?.text ?? 'the place did not open')
+  // Software rasterisers can keep the browser compositor waiting for many
+  // seconds per frame. Keep the full lighting and the same seed at a lower
+  // geometric detail. Unknown adapters get the normal hardware settings.
+  const software = /swiftshader|llvmpipe|softpipe|software rasterizer|microsoft basic render/i.test(engine.info.adapter)
+  const resize = () => {
+    const next = pixels(software ? 220_000 : undefined)
+    engine.resize(next.width, next.height)
+  }
+  if (software) {
+    resize()
+    await engine.setParam('english_oak', 'lod', 3)
+    await engine.setParam('ground_cover', 'limit', 11_500)
+  }
   const meta = JSON.parse(graph).nodes?.out?.params ?? {}
   setHome({ position: meta.camera_position ?? [10.5, 1.5, 35], target: meta.camera_target ?? target, fov: meta.fov ?? 42 })
 
@@ -261,7 +273,9 @@ async function main() {
   const touch = () => (dirty = true)
   const turn = () => (moved = true)
 
+  let waitingForFrame = false
   engine.onStats = (stats) => {
+    waitingForFrame = false
     hooks.stats = stats
     if (hooks.live) return
     hooks.live = true
@@ -274,7 +288,8 @@ async function main() {
   function report() {
     if (growing || tracing || !hooks.stats) return
     const millions = (hooks.stats.triangles / 1e6).toFixed(1)
-    say(`Live on ${backend}: ${millions} million triangles a frame. This tree took ${((hooks.cookMs ?? 0) / 1000).toFixed(1)} s to grow here. Drag the picture to walk round it.`)
+    const preview = software ? 'Software preview' : 'Live'
+    say(`${preview} on ${backend} · ${millions} million triangles a frame. This tree took ${((hooks.cookMs ?? 0) / 1000).toFixed(1)} s to grow here. Drag the picture to walk round it.`)
   }
 
   /** One cook, after a number changed. The wind that moves the tree between cooks is the renderer's own. */
@@ -303,8 +318,9 @@ async function main() {
           () => (busy = false),
           (error) => fail(error),
         )
-      } else if (moved || !still.matches) {
+      } else if (!waitingForFrame && (moved || !still.matches)) {
         moved = false
+        waitingForFrame = software
         engine.setCamera(camera(performance.now()), time())
         hooks.frames++
       }
@@ -356,8 +372,7 @@ async function main() {
   }).observe(stage)
   document.addEventListener('visibilitychange', sync)
   new ResizeObserver(() => {
-    const next = pixels()
-    engine.resize(next.width, next.height)
+    resize()
     turn()
   }).observe(stage)
   controls(turn)
