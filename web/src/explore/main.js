@@ -3,6 +3,9 @@ import '../../../legacy/src/main.js'
 const params = new URLSearchParams(location.search)
 const world = params.get('world') || 'teven'
 const veil = document.getElementById('veil')
+// In still mode the first ready frame is a capture. Never blend the
+// loading message into it, even when a screenshot is taken immediately.
+if (params.has('still')) veil.style.transition = 'none'
 if (['teven', 'fernwater', 'warrenview'].includes(world)) {
   const view = params.get('view')
   const image = world === 'teven' && ['canopy', 'terrace'].includes(view) ? view : world
