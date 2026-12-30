@@ -427,7 +427,8 @@ pub(crate) struct WaterLevels {
     pub size: Vec2,
     /// Heights in the map are relative to this, to keep half floats exact enough.
     pub base: f32,
-    /// `LEVELS` by `LEVELS` heights as half floats, four to a texel; far below where there is no water near.
+    /// Relative height, surface coverage and two components of slope.
+    /// Only the height channel extends onto the banks.
     pub texels: Vec<u16>,
 }
 
@@ -491,6 +492,16 @@ impl WaterLevels {
             }
         }
         let surfaces = crate::reflection::Surfaces::from_grid(&levels, &slopes, n, min, size, base, NO_WATER);
+        // Keep the footprint before extending the height to the banks.
+        // A wet bank can darken stone but cannot mirror the sun onto it.
+        let mut texels = vec![0u16; n * n * 4];
+        for (i, texel) in texels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if levels[i] > NO_WATER {
+                texel[1] = f16_bits(1.0);
+                texel[2] = f16_bits(slopes[i].x);
+                texel[3] = f16_bits(slopes[i].y);
+            }
+        }
         // Spread the level outwards a few metres, so the bank beside the water knows it.
         let reach = ((4.0 / (size.x.max(size.y) / n as f32)).ceil() as usize).clamp(2, 24);
         for _ in 0..reach {
@@ -518,7 +529,6 @@ impl WaterLevels {
                 }
             }
         }
-        let mut texels = vec![0u16; n * n * 4];
         for (texel, level) in texels.as_chunks_mut::<4>().0.iter_mut().zip(&levels) {
             texel[0] = f16_bits(*level);
         }
@@ -529,6 +539,47 @@ impl WaterLevels {
             surfaces,
             texels,
         })
+    }
+}
+
+#[cfg(test)]
+mod water_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn the_reflecting_footprint_ends_where_the_damp_bank_begins() {
+        let mut g = wurld_core::Geometry::from_points(vec![
+            Vec3::new(-2.0, -0.25, -2.0),
+            Vec3::new(-2.0, -0.25, 2.0),
+            Vec3::new(2.0, 0.25, 2.0),
+            Vec3::new(2.0, 0.25, -2.0),
+        ]);
+        g.add_polygon(&[0, 1, 2, 3]);
+        let map = WaterLevels::new(&[WaterSurface {
+            name: "run".into(),
+            surface: Arc::new(g),
+            color: Vec3::ONE,
+            clarity: 1.0,
+            wave_height: 0.0,
+            wave_length: 1.0,
+            flow: Vec2::ZERO,
+        }])
+        .unwrap();
+        let sample = |x: f32| {
+            let n = LEVELS as usize;
+            let i = ((x - map.min.x) * n as f32 / map.size.x) as usize;
+            map.texels.as_chunks::<4>().0[n / 2 * n + i]
+        };
+        let bed = sample(0.0);
+        let bank = sample(2.25);
+        let land = sample(5.0);
+        assert_eq!(bed[1], f16_bits(1.0));
+        assert_eq!(bed[2], f16_bits(0.125));
+        assert_eq!(bed[3] & 0x7fff, 0);
+        assert_eq!(bank[1..], [0, 0, 0]);
+        assert_ne!(bank[0], f16_bits(NO_WATER));
+        assert_eq!(land, [f16_bits(NO_WATER), 0, 0, 0]);
     }
 }
 

@@ -849,11 +849,44 @@ fn cutout(in: VertexOut, paint: Finish) -> Finish {
     return result;
 }
 
+// Return daylight from a nearby stretch of water to overhanging stone.
+// The two components of the slope follow the channel. Find the point on
+// its tangent plane that could reflect the sun towards this block, then
+// check the actual water footprint, height and shadow at that location.
+fn water_return(world: vec3<f32>, surface: vec3<f32>, scattered: f32) -> vec3<f32> {
+    if !porous_stone() || frame.water_base.y < 0.5 || surface.y >= -0.14 {
+        return vec3<f32>(0.0);
+    }
+    let uv = (world.xz - frame.water_map.xy) * frame.water_map.zw;
+    let pool = textureSampleLevel(water_level, screen_sampler, uv, 0.0);
+    let h = world.y - (pool.r + frame.water_base.x);
+    let facing = smoothstep(0.14, 0.87, -surface.y) * pool.g;
+    let access = facing * smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(1.2, 3.6, h));
+    if access == 0.0 { return vec3<f32>(0.0); }
+
+    let up = normalize(vec3<f32>(-pool.b, 1.0, -pool.a));
+    let sun = frame.sun_dir.xyz;
+    let mu = clamp(dot(sun, up), 0.0, 1.0);
+    let down = reflect(sun, up);
+    let at = world + down * (h * up.y / max(0.12, mu));
+    let uv_ray = (at.xz - frame.water_map.xy) * frame.water_map.zw;
+    let bounce = textureSampleLevel(water_level, screen_sampler, uv_ray, 0.0);
+    let delta = abs(at.y - (bounce.r + frame.water_base.x));
+    let wet = bounce.g * (1.0 - smoothstep(0.22, 0.65, delta));
+    let open = canopy_sun(at, sun_shadow_one(at), canopy_light(at).y);
+    let visible = max(0.0, dot(surface, down)) * open * wet * cloud_shadow(at);
+    let fresnel = 0.021 + 0.979 * pow(1.0 - mu, 5.0);
+    let reflected = frame.sun_color.rgb * (fresnel * visible * smoothstep(0.12, 0.32, mu));
+    // Sky and light from the banks arrive over a much wider angle.
+    let broad = (frame.sh[0].rgb + 0.17 * scattered * frame.sun_color.rgb) * vec3<f32>(1.41, 1.56, 1.70);
+    return access * (broad + reflected);
+}
+
 // An overhanging block sees a smaller, darker return than the open
 // sky dome assumes. Use the geometric normal so pits in a sunny top
 // face do not acquire the same deep shade as the underside of an arch.
 fn cavity_sky(surface: vec3<f32>) -> f32 {
-    return select(1.0, 0.29 + 0.71 * smooth01(-0.96, 0.3, surface.y), porous_stone());
+    return select(1.0, 0.62 + 0.38 * smooth01(-0.96, 0.3, surface.y), porous_stone());
 }
 
 fn shade(in: VertexOut, paint: Finish) -> Shaded {
@@ -1009,7 +1042,8 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
     let sky = surface_sky(n, spread, scatter.y);
     let probe = room_light(in.world, surface);
     let access = canopy.x * probe.a * cavity_sky(surface);
-    var ambient = sky.front * access + probe.rgb;
+    let returned = water_return(in.world, surface, scatter.y) * (probe.a * canopy.x);
+    var ambient = sky.front * access + probe.rgb + returned;
     var daylight = vec3<f32>(0.0);
     if indoor {
         daylight = sun * (max(l.y, 0.0) * sky_through);
@@ -1087,7 +1121,8 @@ fn fs_reflected(in: VertexOut, @builtin(front_facing) front: bool) -> @location(
         base *= 1.0 - 0.5 * bank_wetness(in.world);
     }
     let probe = room_light(in.world, n);
-    let lit = base * (sunlight + (ambient * probe.a * cavity_sky(n) + probe.rgb) * open.x)
+    let returned = water_return(in.world, paint.surface, scatter.y) * (probe.a * forest.x);
+    let lit = base * (sunlight + (ambient * probe.a * cavity_sky(n) + probe.rgb + returned) * open.x)
         + material.emission.rgb;
     return vec4<f32>(apply_fog(lit, in.world), 1.0);
 }
