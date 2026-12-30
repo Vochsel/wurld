@@ -1,6 +1,7 @@
 //! The GPU copy of a [`Scene`]: meshes keyed by the identity of their
 //! geometry, instances grouped by mesh, materials, water, particles and ribbons.
 
+use crate::grain::{Print, Sprigs};
 use crate::lod::{Mesh, Spray};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
@@ -25,7 +26,7 @@ pub(crate) struct Vertex {
 /// An instance: the first three rows of its transform, and a tint. The fourth tint
 /// component is a pose number in the scene and a signed tree fade distance on the GPU.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable, PartialEq)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
 pub(crate) struct InstanceRaw {
     pub rows: [[f32; 4]; 3],
     pub tint: [f32; 4],
@@ -413,6 +414,7 @@ pub(crate) struct UploadStats {
 
 pub(crate) struct GpuScene {
     meshes: HashMap<usize, GpuMesh>,
+    grass: crate::grass::Grass,
     generation: u64,
     pub draws: Vec<MeshDraw>,
     pub bounds: Aabb,
@@ -431,6 +433,7 @@ pub(crate) struct GpuScene {
     pub lights: Vec<Light>,
     /// Root and height of each canopy caster, before camera culling or changes of detail.
     pub crowns: Vec<[f32; 4]>,
+    pub sprigs: Sprigs,
     /// Changes whenever the instances do, so views know to cull again.
     pub instance_version: u64,
     pub stats: UploadStats,
@@ -456,7 +459,7 @@ pub(crate) fn material_bind_group(
 }
 
 impl GpuScene {
-    pub fn new(device: &wgpu::Device, material_layout: &wgpu::BindGroupLayout) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, material_layout: &wgpu::BindGroupLayout) -> Self {
         let stride = device
             .limits()
             .min_uniform_buffer_offset_alignment
@@ -470,6 +473,7 @@ impl GpuScene {
         let material_bind_group = material_bind_group(device, material_layout, &material_buffer);
         Self {
             meshes: HashMap::new(),
+            grass: crate::grass::Grass::default(),
             slots: HashMap::new(),
             generation: 0,
             draws: Vec::new(),
@@ -484,6 +488,7 @@ impl GpuScene {
             environment: Environment::default(),
             lights: Vec::new(),
             crowns: Vec::new(),
+            sprigs: Sprigs::new(device, queue),
             instance_version: 0,
             stats: UploadStats::default(),
         }
@@ -508,7 +513,7 @@ impl GpuScene {
                 *mesh = GpuMesh {
                     later: true,
                     last_used,
-                    ..upload_mesh(device, &mesh.geometry.clone(), &crate::lod::WOOD, &[])
+                    ..upload_mesh(device, &mesh.geometry.clone(), &crate::lod::WOOD, &[], None)
                 };
                 self.draws[d as usize].parts = draw_parts(&self.slots, mesh);
                 any = true;
@@ -534,6 +539,12 @@ impl GpuScene {
 
     pub fn mesh(&self, key: usize) -> &GpuMesh {
         &self.meshes[&key]
+    }
+
+    /// Existing views own a copy of all plants within their travel margin.
+    /// Only the outer, invisible cells change as this window advances.
+    pub fn update_grass(&mut self, eye: Vec3, margin: f32) {
+        self.grass.update(&mut self.draws, eye, margin);
     }
 
     pub fn set(
@@ -588,6 +599,21 @@ impl GpuScene {
 
         // Meshes: upload the ones not seen before, keyed by their address.
         let flat = crate::flat::flatten(&scene.root, instance_budget);
+        // Layer numbers are part of the vertex data of both the shoot
+        // and its parent tree. A shared Arc can move slots on a scene edit.
+        let revised = self.sprigs.update(queue, &flat.meshes);
+        if !revised.is_empty() {
+            self.meshes.retain(|k, m| {
+                !revised.contains(k)
+                    && (!m.whole
+                        || !m
+                            .geometry
+                            .instances
+                            .prototypes()
+                            .iter()
+                            .any(|p| revised.contains(&(Arc::as_ptr(p) as usize))))
+            });
+        }
         // Flatten visits a plant's parts consecutively. Keep one root whether
         // it was placed whole or split into a trunk and thousands of leaves.
         let mut crowns = Vec::with_capacity(self.crowns.len());
@@ -609,6 +635,7 @@ impl GpuScene {
             .chain(flat.plants.iter().map(|p| plant_key(&p.poses[0].geometry)))
             .collect();
         let before = self.meshes.len();
+        self.grass.retain(|key| wanted.contains(&key));
         self.meshes.retain(|key, _| wanted.contains(key));
         if self.meshes.len() < before {
             // Dropped buffers are freed when the device next looks.
@@ -655,15 +682,16 @@ impl GpuScene {
                 self.meshes.remove(&key);
             }
             let roots = if shade { self.crowns.as_slice() } else { &[] };
+            let print = self.sprigs.get(key);
             let mesh = self.meshes.entry(key).or_insert_with(|| {
                 if later {
                     return wood_for_later(geometry);
                 }
                 stats.meshes_uploaded += 1;
-                upload_mesh(device, geometry, sizes, roots)
+                upload_mesh(device, geometry, sizes, roots, print)
             });
             if mesh.buffers.is_none() && !later && mesh.later {
-                *mesh = upload_mesh(device, geometry, sizes, roots);
+                *mesh = upload_mesh(device, geometry, sizes, roots, print);
             }
             mesh.last_used = generation;
             keys.push(key);
@@ -674,7 +702,7 @@ impl GpuScene {
             let generation = self.generation;
             let mesh = self.meshes.entry(key).or_insert_with(|| {
                 stats.meshes_uploaded += 1;
-                upload_plant(device, geometry)
+                upload_plant(device, geometry, &self.sprigs)
             });
             mesh.last_used = generation;
             keys.push(key);
@@ -721,7 +749,7 @@ impl GpuScene {
             });
             ribbon_buffers.push((vertex, index, indices.len() as u32));
         });
-        let mut changed = false;
+        let mut changed = !revised.is_empty();
         let limit = (device.limits().max_buffer_size / size_of::<InstanceRaw>() as u64).min(4_000_000) as usize;
         let mut start = 0;
         while start < order.len() {
@@ -838,6 +866,14 @@ impl GpuScene {
         if changed || !old.is_empty() {
             self.instance_version += 1;
         }
+        self.grass.configure(
+            &draws,
+            |key| {
+                let mesh = &self.meshes[&key];
+                (&mesh.geometry, mesh.radius)
+            },
+            instance_budget.saturating_sub(stats.instances),
+        );
         self.draws = draws;
 
         for s in &sprites {
@@ -942,7 +978,7 @@ fn reversed(n: u32) -> f32 {
 
 /// Only whole clumps qualify. Baking a lawn into one mesh or merging it
 /// with anything else changes its point count and disables the clump fade.
-fn blade_height(geo: &Geometry) -> f32 {
+pub(crate) fn blade_height(geo: &Geometry) -> f32 {
     let count = geo.attribs(AttribClass::Detail).get::<i32>("grass_blade_points");
     if count.is_some_and(|v| v[0] as usize == geo.num_points()) {
         geo.positions().iter().map(|p| p.y).fold(0.0, f32::max)
@@ -1262,7 +1298,7 @@ fn wood_for_later(geometry: &Arc<Geometry>) -> GpuMesh {
 }
 
 /// The simpler copies of a plant that is placed whole: see [`crate::lod::plant`].
-fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
+fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>, atlas: &Sprigs) -> GpuMesh {
     let wood = vertices_and_indices(&geometry.tri_mesh(), None);
     let sprays: Vec<_> = geometry
         .instances
@@ -1294,11 +1330,16 @@ fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
             // foliage into an opaque, greatly enlarged splinter of bark.
             let all = numbered(&spray.2);
             let printed = spray.2.iter().any(|part| leaf_print(prototype, &part.material));
-            let parts = all
+            let parts: Vec<_> = all
                 .into_iter()
                 .zip(&spray.2)
                 .filter_map(|(range, part)| (!printed || leaf_print(prototype, &part.material)).then_some(range))
                 .collect();
+            if let Some(print) = atlas.get(Arc::as_ptr(prototype) as usize)
+                && let [(_, part)] = parts.as_slice()
+            {
+                return Spray::printed(print, *part, spray.1.len() / 3);
+            }
             Spray::new(&Mesh {
                 parts,
                 vertices: &spray.0,
@@ -1464,7 +1505,13 @@ fn shade_roots(vertices: &mut [Vertex], bounds: Aabb, roots: &[[f32; 4]]) {
 }
 
 /// `sizes` are the sizes on screen to make simpler copies for, in pixels.
-fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32], roots: &[[f32; 4]]) -> GpuMesh {
+fn upload_mesh(
+    device: &wgpu::Device,
+    geometry: &Arc<Geometry>,
+    sizes: &[f32],
+    roots: &[[f32; 4]],
+    print: Option<Print>,
+) -> GpuMesh {
     let mesh = geometry.tri_mesh();
     let mut patches = Vec::new();
     let fixed = sizes.is_empty()
@@ -1493,7 +1540,14 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32], r
         .iter()
         .map(|p| (p.indices.clone(), leaf_print(geometry, &p.material)))
         .collect();
-    let levels = crate::lod::levels(&mut vertices, &mut indices, &ranges, radius, sizes);
+    let levels = if let Some(print) = print
+        && !sizes.is_empty()
+        && ranges.iter().filter(|(_, leaf)| *leaf).count() == 1
+    {
+        vec![print.level(&mut vertices, &mut indices, &ranges)]
+    } else {
+        crate::lod::levels(&mut vertices, &mut indices, &ranges, radius, sizes)
+    };
     let buffers = mesh_buffers(device, &vertices, &indices);
     let mut curve_vertices = 0;
     let sprites = points_and_curves(geometry, 1.0, |curve| curve_vertices += curve.len() as u64);
@@ -1969,6 +2023,84 @@ mod plant_tests {
     use super::*;
     use crate::cull::{Culling, Lens, Selection, Stock, select};
     use crate::lod::Level;
+
+    #[test]
+    fn streamed_grass_preserves_static_plants_and_returns_to_the_same_slope() {
+        let mut slope = Geometry::from_points(vec![
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 4.0),
+            Vec3::new(4.0, 1.0, 4.0),
+            Vec3::new(4.0, 1.0, 0.0),
+        ]);
+        slope.add_polygon(&[0, 1, 2, 3]);
+        slope.points_mut().set("turf_density", vec![1.0f32; 4]).unwrap();
+        let mut tuft = Geometry::from_points(vec![-0.1 * Vec3::X, 0.1 * Vec3::X, 0.04 * Vec3::Y]);
+        tuft.add_polygon(&[0, 1, 2]);
+        tuft.attribs_mut(AttribClass::Detail)
+            .set("grass_blade_points", vec![3i32])
+            .unwrap();
+        let meshes = [Arc::new(slope), Arc::new(tuft)];
+        let mesh = |key: usize| (&meshes[key], 0.11);
+        let original = InstanceRaw {
+            rows: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            ..InstanceRaw::zeroed()
+        };
+        let mut draws = [0, 1].map(|key| MeshDraw {
+            mesh: key,
+            parts: vec![],
+            triangles: 1,
+            grass_end: if key == 0 { 0.0 } else { 15.0 },
+            instances: vec![original],
+            places: vec![[0.0; 4]],
+            chunks: vec![],
+            roots: vec![],
+            plant: None,
+            hash: 0,
+        });
+        let mut grass = crate::grass::Grass::default();
+        grass.configure(&draws, mesh, 100_000);
+        let here = Vec3::new(2.0, 1.5, 2.0);
+        grass.update(&mut draws, here, 1.0);
+        let local = draws[1].instances.clone();
+        assert_eq!(local.len(), 1 + 16 * 16);
+        for tuft in &local[1..] {
+            let [x, y, z, height] = tuft.anchor;
+            assert!((0.0..4.0).contains(&x) && (0.0..4.0).contains(&z));
+            assert!((y - x * 0.25).abs() < 1e-6 && height > 0.0);
+            assert!((tuft.rows[0][1] + 0.25 * tuft.rows[1][1]).abs() < 1e-6);
+            assert!((6.0..=12.0).contains(&tuft.detail[1]));
+        }
+        // Cross the cache boundary and expand the travel margin. Every
+        // overlapping root retains its original transform, tint and rank.
+        grass.update(&mut draws, Vec3::new(4.1, 1.5, 2.0), 4.0);
+        assert_eq!(draws[1].instances, local);
+        grass.update(&mut draws, Vec3::splat(90.0), 15.0);
+        assert_eq!(draws[1].instances, [original]);
+        assert!(draws[1].chunks.is_empty() && draws[1].roots.is_empty());
+        grass.update(&mut draws, here, 1.0);
+        assert_eq!(draws[1].instances, local);
+        assert_eq!(draws[1].places.len(), local.len());
+        let mut selection = Selection::default();
+        let stock = [Stock {
+            draw: &draws[1],
+            levels: &[],
+            patches: &[],
+        }];
+        let view = Culling {
+            matrix: Mat4::ZERO,
+            lens: Lens::Perspective,
+            eye: here,
+            pixels: 600.0,
+            budget: 0,
+            limit: 0,
+            finest: 1.0,
+            coarsest: 0.1,
+            margin: [1.0, 0.1],
+        };
+        select(&stock, &view, &mut selection);
+        assert_eq!(selection.triangles, 256);
+        assert!(selection.instances.iter().all(|at| at.detail[0] < 0.0));
+    }
 
     #[test]
     fn only_flexing_leaf_materials_get_shoot_prints() {

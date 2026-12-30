@@ -6,7 +6,7 @@ struct ShadowPass {
 }
 
 @group(0) @binding(0) var<uniform> pass_data: ShadowPass;
-@group(0) @binding(1) var sprig_map: texture_2d<f32>;
+@group(0) @binding(1) var sprig_map: texture_2d_array<f32>;
 @group(0) @binding(2) var sprig_sampler: sampler;
 
 struct VertexIn {
@@ -23,7 +23,10 @@ fn shadow_position(in: VertexIn) -> vec4<f32> {
     let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
     let scale = detail_scale(in.detail, origin, pass_data.camera.xyz, pass_data.more.w, in.anchor.w);
     let p = vec4<f32>(in.position * scale, 1.0);
-    let rest = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
+    var rest = vec3<f32>(dot(in.m0, p), dot(in.m1, p), dot(in.m2, p));
+    if in.detail.x < 0.0 {
+        rest += sward_blade(in.position, in.normal, in.m0, in.m1, in.m2, in.detail.x, in.anchor.w).bend * p.y;
+    }
     let bands = wind_bands(in.anchor, pass_data.wind, pass_data.more.x, pass_data.camera.xyz, pass_data.camera.w);
     let world = rest + wind_offset(rest, in.anchor, pass_data.wind, pass_data.more.x, pass_data.more.y, bands);
     if in.anchor.w < 0.0 && distance(pass_data.camera.xyz, in.anchor.xyz) > -in.anchor.w * pass_data.more.z {
@@ -39,7 +42,7 @@ fn vs_main(in: VertexIn) -> @builtin(position) vec4<f32> {
 
 struct SprigShadow {
     @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
+    @location(0) uv: vec3<f32>,
     @location(1) phase: f32,
 }
 
@@ -54,11 +57,11 @@ fn vs_sprig(in: VertexIn) -> SprigShadow {
 // the camera jitters, and the PCF footprint integrates small gaps.
 @fragment
 fn fs_sprig(in: SprigShadow) {
-    let ux = dpdx(in.uv);
-    let uy = dpdy(in.uv);
-    let resolved = sprig_resolution(ux, uy);
+    let ux = dpdx(in.uv.xy);
+    let uy = dpdy(in.uv.xy);
+    let resolved = select(sprig_resolution(ux, uy), 1.0, in.uv.z > 0.5);
     if in.uv.x >= 0.0 && resolved > 0.0 {
-        let texel = textureSampleGrad(sprig_map, sprig_sampler, in.uv, ux * 0.62, uy * 0.62);
+        let texel = textureSampleLevel(sprig_map, sprig_sampler, in.uv.xy, i32(round(in.uv.z)) & 15, sprig_mip(ux, uy));
         let threshold = (1.0 - sprig_cover(in.uv, texel.r)) * resolved;
         let noise = 52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715)));
         if fract(noise + in.phase) < threshold { discard; }

@@ -3886,6 +3886,16 @@ export interface SurfaceParams {
 export function surface(params?: SurfaceParams): Node
 export function surface(in_: Wire | null, params?: SurfaceParams): Node
 
+/** Parameters and inputs of `surveyChannels`. */
+export interface SurveyChannelsParams {
+  /** Library path to a WCH1 drainage network. Default "places/teven/survey/channels.bin". */
+  path?: Str
+  /** Select the main river. Turn off for the tributaries. Default true. */
+  main?: Bool
+}
+/** Centre lines of a graded site's watercourses at the water level, with width in metres. Wire to water_river with zero depth and smoothing. Makes: geometry. Category: water. */
+export function surveyChannels(params?: SurveyChannelsParams): Node
+
 /** Parameters and inputs of `surveyFeatures`. */
 export interface SurveyFeaturesParams {
   /** The survey's folder in the library, holding `geo.json` and `geo.bin`: `places/teven/survey`. Default "". */
@@ -3902,6 +3912,32 @@ export interface SurveyFeaturesParams {
 /** Mapped features of a legacy survey as curves: roads, creeks and paths as polylines, outlines such as greens and bunkers as polygons, and poles or pins as points. Tags become string attributes named `tag_<key>`, and `feature` holds the map id. Makes: geometry. Category: curve. */
 export function surveyFeatures(params?: SurveyFeaturesParams): Node
 
+/** Parameters and inputs of `surveyGrade`. */
+export interface SurveyGradeParams {
+  /** Library path to a WGD1 terrain. Default "places/teven/survey/terrain.bin". */
+  path?: Str
+}
+/** The graded surface of a surveyed site, with turf, mowing directions, paving, bunker, bed and wet-bank masks and canopy height in metres on the same grid. Makes: height_field. Category: terrain. */
+export function surveyGrade(params?: SurveyGradeParams): Node
+
+/** Parameters and inputs of `surveyPlanting`. */
+export interface SurveyPlantingParams {
+  /** Library path to a WSP1 planting. Default "places/teven/survey/stands.bin". */
+  path?: Str
+}
+/** Tree and shrub placements including size, width, bearing, tint and variant. Use with copy_to_points and the matching tree forms. Makes: geometry. Category: scatter. */
+export function surveyPlanting(params?: SurveyPlantingParams): Node
+
+/** Parameters and inputs of `surveyStructure`. */
+export interface SurveyStructureParams {
+  /** Library path to a WSM1 structure archive. Default "places/teven/survey/structures.bin". */
+  path?: Str
+  /** Name of the layer to load. Default "bridges". */
+  layer?: Str
+}
+/** Loads a named layer of built or planted geometry from a surveyed place, preserving repeated parts as instances. Makes: geometry. Category: terrain. */
+export function surveyStructure(params?: SurveyStructureParams): Node
+
 /** Parameters and inputs of `surveyTerrain`. */
 export interface SurveyTerrainParams {
   /** The survey's folder in the library, holding `geo.json` and `geo.bin`: `places/teven/survey`. Default "". */
@@ -3915,6 +3951,18 @@ export interface SurveyTerrainParams {
 }
 /** The measured ground of a legacy survey as a heightfield: the fine `near` grid in the middle, eased into the coarse `far` grid beyond it. Also brings the layers `canopy` (tree height in metres) and `cover` (land cover class) where the survey has them. Makes: height_field. Category: terrain. */
 export function surveyTerrain(params?: SurveyTerrainParams): Node
+
+/** Parameters and inputs of `surveyTreeTemplate`. */
+export interface SurveyTreeTemplateParams {
+  /** Library path to a WTR1 tree archive. Default "places/teven/survey/trees.bin". */
+  path?: Str
+  /** Template name in the survey, such as gum, camphor or rain. Default "camphor". */
+  kind?: Str
+  /** Growth form of this species. Default 1. Range 1 to 2. */
+  form?: Num
+}
+/** Reads a tree form from a survey archive, with its original limbs, instanced leaf sprays and flex weights. Copy it to surveyed points at the tree's measured scale and bearing. Makes: geometry. Category: plant. */
+export function surveyTreeTemplate(params?: SurveyTreeTemplateParams): Node
 
 /** Parameters and inputs of `surveyTrees`. */
 export interface SurveyTreesParams {

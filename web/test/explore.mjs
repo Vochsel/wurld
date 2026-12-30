@@ -1,5 +1,5 @@
 // Run after npm run explore, with Playwright and a WebGL2 browser.
-// node test/explore.mjs [--url https://…/] [--stills <directory>] [--only <name>]
+// node test/explore.mjs [--url https://…/] [--stills <directory>] [--only <name>] [--survey]
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -7,9 +7,10 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { preview } from 'vite'
+import { compareSurvey } from './teven-survey.mjs'
 
-const { values: { url, stills, only } } = parseArgs({
-  options: { url: { type: 'string' }, stills: { type: 'string' }, only: { type: 'string' } },
+const { values: { url, stills, only, survey } } = parseArgs({
+  options: { survey: { type: 'boolean' }, url: { type: 'string' }, stills: { type: 'string' }, only: { type: 'string' } },
 })
 const { chromium } = await import('playwright').catch(() => createRequire(import.meta.url)('playwright'))
 const views = {
@@ -55,6 +56,7 @@ try {
       window.W.post?.forget?.()
       await window.settleFrame(frames)
     }, stills ? 48 : 5)
+    if (survey && name === 'teven') await compareSurvey(page)
     const image = await page.screenshot({ type: 'jpeg', quality: 91 })
     // Check the composited canvas. A failed sampler binding can leave a black
     // frame despite a successful load and a non-empty scene.

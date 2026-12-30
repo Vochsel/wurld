@@ -697,6 +697,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// A tree can place thousands of shoots, and a landscape thousands of
+/// that same tree. Count each mesh once without expanding its placements.
+fn triangle_counts(census: &wurld_core::Census) -> (u64, u64) {
+    let (mut stored, mut drawn) = (0_u64, 0_u64);
+    for (mesh, copies) in &census.meshes {
+        let count = (0..mesh.num_prims())
+            .filter(|&p| mesh.prim_kind(p) == wurld_core::PrimKind::Polygon)
+            .map(|p| mesh.prim_vertices(p).len().saturating_sub(2) as u64)
+            .sum::<u64>();
+        stored = stored.saturating_add(count);
+        drawn = drawn.saturating_add(count.saturating_mul(*copies));
+    }
+    (stored, drawn)
+}
+
 fn print_cook(file: &Path, graph: &Graph, cooked: &Cooked) {
     let stats = &cooked.stats;
     let title = if graph.meta.name.is_empty() {
@@ -736,20 +751,12 @@ fn print_cook(file: &Path, graph: &Graph, cooked: &Cooked) {
         }
         _ => return,
     };
-    let flat = root.flatten();
-    let triangles = |mesh: &wurld_core::Geometry| {
-        (0..mesh.num_prims())
-            .map(|p| mesh.prim_vertices(p).len().saturating_sub(2))
-            .sum::<usize>()
-    };
-    let per_mesh: Vec<usize> = flat.meshes.iter().map(|m| triangles(m)).collect();
-    let drawn: usize = flat.instances.iter().map(|i| per_mesh[i.mesh as usize]).sum();
+    let census = root.census();
+    let (stored, drawn) = triangle_counts(&census);
     println!(
-        "  {} distinct meshes ({} triangles stored), {} placements ({} triangles drawn)",
-        flat.meshes.len(),
-        per_mesh.iter().sum::<usize>(),
-        flat.instances.len(),
-        drawn
+        "  {} distinct meshes ({stored} triangles stored), {} placements ({drawn} triangles drawn)",
+        census.meshes.len(),
+        census.placements()
     );
     let bounds = root.bounds();
     if !bounds.is_empty() {
@@ -842,7 +849,31 @@ const PLACE_TEMPLATE: &str = r#"{
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use wurld_core::{Geometry, Mat4, Vec3};
     use wurld_graph::{Evaluator, ParamSpec};
+
+    #[test]
+    fn cook_counts_nested_placements_without_expanding_the_forest() {
+        let mut leaf = Geometry::from_points(vec![Vec3::ZERO, Vec3::X, Vec3::Y]);
+        leaf.add_polygon(&[0, 1, 2]);
+        let mut tree = Geometry::from_points(vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y]);
+        tree.add_polygon(&[0, 1, 2, 3]);
+        tree.add_polyline(&[0, 1, 2]);
+        let id = tree.instances.add_prototype(Arc::new(leaf));
+        tree.instances.extend(std::iter::repeat_n((id, Mat4::IDENTITY), 3));
+        let mut forest = Arc::new(tree);
+        for _ in 0..4 {
+            let mut group = Geometry::new();
+            let id = group.instances.add_prototype(forest);
+            group.instances.extend(std::iter::repeat_n((id, Mat4::IDENTITY), 256));
+            forest = Arc::new(group);
+        }
+        let census = forest.census();
+        let trees = 1_u64 << 32;
+        assert_eq!(census.meshes.len(), 2);
+        assert_eq!(census.placements(), 4 * trees);
+        assert_eq!(triangle_counts(&census), (3, 5 * trees));
+    }
 
     #[test]
     fn templates_cook() {

@@ -79,6 +79,7 @@ struct FrameUniform {
     reflected_view_proj: [[f32; 4]; 4],
     fog_sun: [f32; 4],
     canopy: [f32; 4],
+    forest_sun: [[f32; 4]; 3],
     grade: [f32; 4],
 }
 
@@ -353,6 +354,7 @@ pub(crate) struct Inner {
     reflection_frame: Option<Still>,
     /// World-to-canopy transform and the roots from which it was baked.
     canopy_map: [f32; 4],
+    forest_sun: [[f32; 4]; 3],
     canopy_key: u64,
 }
 
@@ -681,6 +683,14 @@ impl Inner {
             count: None,
         };
         let float = wgpu::TextureSampleType::Float { filterable: true };
+        let sprig_entry = |binding| wgpu::BindGroupLayoutEntry {
+            ty: wgpu::BindingType::Texture {
+                sample_type: float,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            ..texture_entry(binding, float, false)
+        };
         let layouts = SceneLayouts {
             frame: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("frame"),
@@ -697,7 +707,7 @@ impl Inner {
                     texture_entry(9, float, false),
                     texture_entry(10, float, false),
                     sampler_entry(11, wgpu::SamplerBindingType::Filtering),
-                    texture_entry(12, float, false),
+                    sprig_entry(12),
                 ],
             }),
             material: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -712,7 +722,7 @@ impl Inner {
                 label: Some("shadow pass"),
                 entries: &[
                     uniform_entry(0, true, size_of::<ShadowUniform>() as u64),
-                    texture_entry(1, float, false),
+                    sprig_entry(1),
                     sampler_entry(2, wgpu::SamplerBindingType::Filtering),
                 ],
             }),
@@ -776,6 +786,7 @@ impl Inner {
         };
         let (clamp, repeat) = (wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat);
         let black = Self::plain_texture(&device, &queue, "black", [0.0; 4]);
+        let scene = GpuScene::new(&device, &queue, &layouts.material);
         let frame_parts = FrameParts {
             shadow_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("shadow"),
@@ -792,7 +803,7 @@ impl Inner {
             water_level: Self::plain_texture(&device, &queue, "no water", [-1e4, 0.0, 0.0, 0.0]),
             canopy: Self::plain_texture(&device, &queue, "no canopy", [0.0; 4]),
             grain: crate::grain::bake(&device, &queue),
-            sprig: crate::grain::sprig(&device, &queue),
+            sprig: scene.sprigs.view(),
             grain_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("surface detail"),
                 address_mode_u: repeat,
@@ -880,7 +891,6 @@ impl Inner {
             &black,
             &aces,
         );
-        let scene = GpuScene::new(&device, &layouts.material);
         let sky = SkyDome::new(&scene.environment);
         Self::upload_sky(&queue, &sky_texture, &sky);
         let timer = Timer::new(&device, &queue);
@@ -952,6 +962,7 @@ impl Inner {
             surfaces: Default::default(),
             reflection_frame: None,
             canopy_map: [0.0; 4],
+            forest_sun: [[0.; 4]; 3],
             canopy_key: 0,
         })
     }
@@ -1343,7 +1354,7 @@ impl Inner {
         };
         let mesh = pair("mesh", "mesh double sided", "fs_main");
         let solid = (samples == 1).then(|| pair("solid", "solid double sided", "fs_solid"));
-        let reflected = (fine && !layouts.fx.packed).then(|| {
+        let reflected = fine.then(|| {
             build(Spec {
                 entries: ("vs_reflected", Some("fs_reflected")),
                 motion: None,
@@ -1851,17 +1862,20 @@ impl Inner {
             scene,
             (self.settings.instance_budget, self.settings.curve_budget),
         );
-        // Only the roots matter. Recooking other geometry, moving the camera or
-        // changing the light can reuse the same canopy texture.
+        // Wind and camera motion leave the stand light unchanged.
+        let sun = scene.environment.sun.direction();
         let canopy_key = if self.scene.crowns.is_empty() {
             0
         } else {
             let mut hash = wurld_core::StableHasher::new();
-            hash.bytes(bytemuck::cast_slice(&self.scene.crowns)).finish()
+            hash.bytes(bytemuck::cast_slice(&self.scene.crowns))
+                .bytes(bytemuck::bytes_of(&sun.to_array()))
+                .finish()
         };
         if canopy_key != self.canopy_key {
             self.canopy_key = canopy_key;
-            if let Some(field) = CanopyField::bake(&self.scene.crowns) {
+            if let Some(field) = CanopyField::bake(&self.scene.crowns, sun) {
+                self.forest_sun = field.sun;
                 self.canopy_map = field.map;
                 self.frame_parts.canopy = self.map_texture("canopy", field.side, &field.texels);
             } else {
@@ -2188,6 +2202,7 @@ impl Inner {
             reflected_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
             fog_sun: v4(fog.color * direct * 0.25, 0.0),
             canopy: self.canopy_map,
+            forest_sun: self.forest_sun,
             grade: self.grade,
         }
     }
@@ -2326,6 +2341,7 @@ impl Inner {
                 [(speed * 10.0).clamp(1.0, 15.0), (spin * 10.0).clamp(0.1, 0.4)]
             },
         };
+        self.scene.update_grass(camera.position, culling.margin[0]);
         let version = self.scene.instance_version;
         // One view a frame is renewed before it has to be.
         let mut spare = true;
@@ -2381,7 +2397,7 @@ impl Inner {
             let high = self.settings.quality == Quality::High;
             let mut matrix = m.matrix;
             // A finite far plane keeps distant terrain and forest out of the reflection.
-            let far = if high { 245.0 } else { 155.0 };
+            let far = if high { 480.0 } else { 280.0 };
             let z = (matrix.row(2) - matrix.row(3) * (near / far)) / (1.0 - (near / far).min(0.99));
             matrix.x_axis.z = z.x;
             matrix.y_axis.z = z.y;
@@ -2390,9 +2406,10 @@ impl Inner {
             let local = Culling {
                 eye: m.eye,
                 matrix,
-                pixels: culling.pixels * OVERSCAN / 3.0,
-                budget: budget.min(if high { 1_200_000 } else { 540_000 }),
-                limit: limit.min(if high { 2_000_000 } else { 1_000_000 }),
+                pixels: culling.pixels * OVERSCAN
+                    / self.targets.size.0.max(self.targets.size.1).div_ceil(1024).max(2) as f32,
+                budget: budget.min(if high { 1_800_000 } else { 780_000 }),
+                limit: limit.min(if high { 3_000_000 } else { 1_400_000 }),
                 finest: if high { 1.0 } else { 0.75 },
                 coarsest: 0.14,
                 ..culling
@@ -2593,7 +2610,7 @@ impl Inner {
         let fine = self.targets.fine.as_ref();
         if mirror.is_some()
             && self.reflection_frame != Some(still)
-            && let Some((colour, depth)) = fine.and_then(|f| f.reflection.as_ref())
+            && let Some((colour, depth)) = fine.map(|f| &f.reflection)
             && let Some(pipeline) = &self.pipelines.reflected
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

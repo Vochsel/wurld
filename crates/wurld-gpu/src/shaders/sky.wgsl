@@ -53,7 +53,8 @@ fn cloud_sheet(dir: vec3<f32>, pixel: f32, background: vec3<f32>) -> vec3<f32> {
     // Centre the soft contour on the middle of the baked 0.05 ramp.
     let threshold = 0.5 + 0.075 * (0.61 * log((1.0 - cover) / cover) - 0.35) + 0.025;
     let n = cloud_noise(at, seed, footprint);
-    let mask = smoothstep(threshold - 0.046, threshold + 0.046, n);
+    let fringe = 0.046 + broken * 0.012;
+    let mask = smoothstep(threshold - fringe, threshold + fringe, n);
     if mask <= 0.0 { return background; }
 
     let sun = frame.sun_dir.xyz;
@@ -64,7 +65,8 @@ fn cloud_sheet(dir: vec3<f32>, pixel: f32, background: vec3<f32>) -> vec3<f32> {
     let silver = 1.0 + 1.5 * pow(max(dot(dir, sun), 0.0), 6.0);
     let ground = sky_irradiance(vec3<f32>(0.0, -1.0, 0.0));
     let lit = frame.sun_color.rgb * (0.11 + 0.52 * direct) * silver + ground * (0.55 * broken) + frame.sh[0].rgb;
-    let opacity = mask * min(1.0, 1.5 * frame.clouds.w) * (1.0 - smoothstep(fade.x, fade.y, range));
+    let thin = mask * mix(1.0, 0.48 + 0.52 * mask, broken);
+    let opacity = thin * min(1.0, 1.5 * frame.clouds.w) * (1.0 - smoothstep(fade.x, fade.y, range));
     return mix(background, lit, opacity * (1.0 - smoothstep(frame.clouds.y, frame.clouds.z, frame.camera.y)));
 }
 
@@ -83,6 +85,11 @@ fn fs_main(in: SkyOut) -> SkyLit {
     let dir = ray * inv_length;
     var color = sky_radiance(dir);
     let sun = frame.sun_dir.xyz;
+    // The full sky table also supplies the scene's diffuse lighting.
+    // Keep a little more blue in the visible air around the low sun,
+    // outside the disc and its central aureole. Leave solid decks alone.
+    let side = smoothstep(0.52, 0.96, dot(dir, sun)) * (1.0 - smoothstep(0.98, 1.0, dot(dir, sun)));
+    color *= 1.0 + low_daylight() * smoothstep(0.025, 0.18, dir.y) * side * vec3<f32>(-0.13, -0.04, 0.09);
 
     // The sun's disc, as bright as the tone map can show.
     if dir.y > -0.01 {
@@ -111,6 +118,6 @@ fn fs_main(in: SkyOut) -> SkyLit {
     }
 
     // Fog between the camera and the far distance.
-    color = mix(color, frame.fog_color.rgb, fog_amount(frame.camera.xyz + dir * 30000.0));
+    color = mix(color, mist_light(30000.0), fog_amount(frame.camera.xyz + dir * 30000.0));
     return SkyLit(vec4<f32>(color, 1.0), vec4<f32>(0.0));
 }

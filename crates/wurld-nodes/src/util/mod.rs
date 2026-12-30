@@ -1,5 +1,6 @@
 //! General tools. The built-in `null`, `input` and `foreach` are in `wurld-graph`.
 
+pub(crate) mod archive;
 pub mod kit;
 
 use std::sync::Arc;

@@ -11,6 +11,7 @@
 //!
 //! The levels of a mesh are appended to its own vertex and index buffers.
 
+use crate::grain::Print;
 use crate::scene::Vertex;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -20,6 +21,9 @@ use wurld_core::{Aabb, Mat4, Vec3};
 
 /// The sizes on screen, in pixels across, that a mesh gets simpler copies for.
 pub(crate) const MESH: [f32; 6] = [256.0, 128.0, 64.0, 32.0, 16.0, 8.0];
+/// Start blending a unit shoot to its own filtered print while the
+/// 128-pixel texture still has enough samples for its finest edges.
+pub(crate) const PRINT_PIXELS: f32 = 96.0;
 /// Those of a whole plant. Larger than the first it is drawn leaf by leaf.
 const PLANT: [f32; 6] = [384.0, 192.0, 96.0, 48.0, 24.0, 12.0];
 /// Those of the wood of a plant that is drawn leaf by leaf.
@@ -104,8 +108,74 @@ struct Card {
 enum CardKind {
     Blade,
     Spray,
+    /// The original shoot print and how many shoots this copy represents.
+    Shoot(Print, f32),
     Limb,
     Other,
+}
+
+impl Print {
+    /// Restore the unit frame used by grain::project. The surface area
+    /// for thinning and occlusion is the printed area, not the whole sheet.
+    fn card(self, part: usize) -> Card {
+        Card {
+            part,
+            centre: self.centre.extend(0.0),
+            along: Vec3::Y,
+            normal: Vec3::Z,
+            length: self.size.y,
+            area: self.cover * self.size.x * self.size.y,
+            color: self.tint,
+            waist: 0.0,
+            gradient: Vec3::ZERO,
+            kind: CardKind::Shoot(self, 1.0),
+            openness: 1.0,
+        }
+    }
+
+    fn write(self, card: &Card, shoots: f32, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+        let base = vertices.len() as u32;
+        // Stacking increasingly many transparent sheets makes a distant
+        // clump as wide as the whole tree. Collapse groups of four into a
+        // denser sample (the union of two masks) with a smaller footprint.
+        // The intermediate growth accounts for the overlap of those masks.
+        let group = usize::from(shoots >= 3.0) + usize::from(shoots >= 12.0) + usize::from(shoots >= 48.0);
+        let scale = [1.0, 0.76, 0.58, 0.44][group];
+        let width = scale * card.area / (self.cover * card.length).max(1e-9);
+        let side = card.along.cross(card.normal);
+        // Layer zero uses the old diamond. Each additional group of four
+        // corner codes denotes a rectangular photograph of a real shoot.
+        let marker = 2.0 + 4.0 * self.layer as f32 + 64.0 * group as f32 + 0.25 * (1.0 - card.openness);
+        for (i, (u, v)) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
+            .into_iter()
+            .enumerate()
+        {
+            let p = card.centre + side * (width * u) + card.along * (scale * card.length * v);
+            let n = (card.normal + side * (0.61 * u) + card.along * (0.24 * v)).normalize_or(card.normal);
+            vertices.push(Vertex {
+                position: p.to_array(),
+                normal: (n * (marker + i as f32)).to_array(),
+                color: card.color.to_array(),
+            });
+        }
+        indices.extend([0, 1, 2, 2, 1, 3].map(|i| base + i));
+    }
+
+    /// Below the size of the print itself, draw the original shoot with
+    /// its entire stem, instead of replacing individual leaves by kites.
+    pub fn level(self, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, parts: &[(Range<u32>, bool)]) -> Level {
+        let first = indices.len() as u32;
+        self.write(&self.card(0), 1.0, vertices, indices);
+        let range = first..indices.len() as u32;
+        Level {
+            pixels: PRINT_PIXELS,
+            indices: range.clone(),
+            parts: parts
+                .iter()
+                .map(|(_, leaf)| if *leaf { range.clone() } else { 0..0 })
+                .collect(),
+        }
+    }
 }
 
 fn v(a: [f32; 3]) -> Vec3 {
@@ -361,12 +431,15 @@ fn thin(cards: &mut Vec<Card>, budget: usize, pixel: f32) {
             return true;
         }
         let more = (1.0 / chance) as f32;
-        if card.kind == CardKind::Spray {
+        if matches!(card.kind, CardKind::Spray | CardKind::Shoot(..)) {
             // Preserve the sampling weight through all levels. The footprint
             // is limited separately as each level is written. Repeatedly
             // capping here would leave only twigs on trees with heavy wood.
             card.area *= more;
             card.length *= more.sqrt();
+            if let CardKind::Shoot(_, ref mut shoots) = card.kind {
+                *shoots *= more;
+            }
         } else if card.kind == CardKind::Blade {
             // Stacked levels of widening AND lengthening turn mown grass into rushes.
             // Preserve the root and the tip, and hand coverage back to the ground once
@@ -508,6 +581,10 @@ impl State {
                 indices.extend(self.triangles[shape.triangles.clone()].iter().flatten());
             }
             for card in self.cards.iter().filter(|c| c.part == part) {
+                if let CardKind::Shoot(print, shoots) = card.kind {
+                    print.write(card, shoots, vertices, indices);
+                    continue;
+                }
                 let base = vertices.len() as u32;
                 // Leaves in a dense crown overlap many times. Preserving all that area
                 // in just a handful of cards creates huge kites and triangular shadows.
@@ -620,6 +697,16 @@ pub(crate) struct Spray {
 }
 
 impl Spray {
+    pub fn printed(print: Print, part: usize, triangles: usize) -> Self {
+        let card = print.card(part);
+        Self {
+            area: card.area,
+            cumulative: vec![card.area],
+            triangles,
+            cards: vec![card],
+        }
+    }
+
     pub fn new(mesh: &Mesh) -> Self {
         let mut cards = Vec::new();
         for (range, part) in &mesh.parts {
@@ -754,8 +841,21 @@ pub(crate) fn plant(
             // Transform both axes, so a non-uniformly scaled spray keeps its projected area.
             let side = transform.transform_vector3(card.normal.cross(card.along));
             let normal = along.cross(side);
-            let area = THICK * stride * (j - first) as f32 * scale * normal.length();
+            let projected = stride * (j - first) as f32 * scale * normal.length();
+            let area = THICK * projected;
             if area <= 1e-14 {
+                continue;
+            }
+            if matches!(card.kind, CardKind::Shoot(..)) {
+                state.cards.push(Card {
+                    centre: transform.transform_point3(card.centre),
+                    along,
+                    normal: normal.normalize(),
+                    length: scale * card.length,
+                    area: projected,
+                    color: card.color * tint,
+                    ..card
+                });
                 continue;
             }
             // At canopy scale an entire spray should not become a single giant needle. Keep
@@ -838,6 +938,74 @@ mod tests {
             normal: Vec3::Z.to_array(),
             color: [shade; 3],
         })
+    }
+
+    #[test]
+    fn printed_spray_preserves_root_axes_and_pigment_at_tree_scale() {
+        let print = Print {
+            layer: 15,
+            cover: 0.12,
+            tint: Vec3::new(0.3, 0.5, 0.1),
+            centre: wurld_core::Vec2::new(0.08, 0.46),
+            size: wurld_core::Vec2::new(0.67, 0.82),
+        };
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let level = print.level(&mut vertices, &mut indices, &[(0..3, false), (3..6, true)]);
+        assert_eq!(level.parts, [0..0, 0..6]);
+        let wood = Mesh {
+            vertices: &[],
+            indices: &[],
+            parts: vec![],
+        };
+        let transform = Mat4::from_cols(
+            Vec3::Z.extend(0.0),
+            (Vec3::Y * 2.0).extend(0.0),
+            (-Vec3::X).extend(0.0),
+            Vec3::ONE.extend(1.0),
+        );
+        let tint = Vec3::new(0.8, 0.5, 0.7);
+        let (whole, _, _) = plant(
+            &wood,
+            &[Spray::printed(print, 0, 2000)],
+            std::iter::once((0, transform, tint)),
+            1,
+            3.0,
+        );
+        assert_eq!(whole.len(), vertices.len());
+        for (i, (a, b)) in whole.iter().zip(&vertices).enumerate() {
+            assert!((v(a.position) - transform.transform_point3(v(b.position))).length() < 1e-6);
+            assert_eq!(v(a.color), tint * print.tint);
+            assert_eq!(v(a.normal).length().round() as usize, 62 + i);
+        }
+    }
+
+    #[test]
+    fn thinning_a_printed_crown_compacts_the_overlap_and_keeps_the_layer() {
+        let print = Print {
+            layer: 13,
+            cover: 0.17,
+            tint: Vec3::ONE,
+            centre: wurld_core::Vec2::Y * 0.5,
+            size: wurld_core::Vec2::ONE,
+        };
+        let mut cards = vec![print.card(0); 256];
+        for (step, count) in [64, 16, 4].into_iter().enumerate() {
+            thin(&mut cards, count, 0.1);
+            let card = cards[0];
+            let CardKind::Shoot(_, shoots) = card.kind else {
+                panic!("lost print")
+            };
+            let (mut verts, mut indices) = (Vec::new(), Vec::new());
+            print.write(&card, shoots, &mut verts, &mut indices);
+            let span = v(verts[1].position).distance(v(verts[0].position));
+            assert!(span < card.length * 0.8 && span > card.length * 0.4);
+            for vtx in &verts {
+                let key = (v(vtx.normal).length().round() as u32 - 2) / 4;
+                assert_eq!(key % 16, 13);
+                assert_eq!(key / 16, step as u32 + 1);
+            }
+        }
     }
 
     #[test]

@@ -89,7 +89,7 @@ Put the files in the place's folder and read them with nodes; paths are relative
 | Drone footage | camera routes that fly the real path: `wurld-camera`, `tools/camera/` | `creek-walk` |
 
 ```sh
-wurld nodes survey      # the three survey nodes and their parameters
+wurld nodes survey      # survey readers and their parameters
 wurld nodes map_        # the street-map nodes
 ```
 
@@ -103,6 +103,28 @@ Axes: x east, y up, z south, metres, origin at the site's centre. Compass bearin
 A place used by one film only can live in `library/productions/<id>/places/<place>/`.
 
 ### Survey sources and Teven
+
+Teven has one source for the terrain, planted trees, channels, stonework, building geometry and 22 named camera poses.
+Keep the archive in `legacy/` read-only. The [compiler](../../../web/scripts/sync-teven.mjs) runs its builders at seed 1
+with the same landscape passes as Explore. Change those passes or the shared recipe inputs when a landmark moves.
+Use the graph for the Rust-specific grass, moving golfers, weather, paths, sand and surface finishes.
+
+```sh
+cd web
+npm run sync:teven                    # regenerate the five binary layers and update poses in place.json
+npm run sync:teven -- --check         # fail if the graph or an archive is stale
+npm run build
+node test/explore.mjs --only teven --survey
+node test/viewer.mjs --teven
+```
+
+Commit the graph and survey files together. The browser check compares the live Three.js scene with the files Rust
+consumes. Keep the form order in `trees` aligned with the two variants of each species. Use `survey_grade` for the
+finished course, including its lawn and mowing vectors, and `survey_terrain` for the surrounding hills. A channel
+already carries its water level and full width. Leave `water_river.depth` and `smooth` at zero when reading it.
+Check the creek, ninth, ridge and first tee under the same sun. Compare the deck and the glazed pro shop at eye
+height, then move through a stand of trees to catch a change in silhouette or shade. Procedural materials, light
+transport and actor animation still differ between renderers. Exact camera and placement checks cover the static world.
 
 - Use the [source catalogue](../../../legacy/.agents/skills/wurld-worlds/references/sources.md#survey-a-location)
   for the Overpass query, Australian bare-earth elevations, Terrarium gap fills, WRI/Meta canopy and ESA WorldCover.

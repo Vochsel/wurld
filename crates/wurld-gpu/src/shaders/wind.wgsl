@@ -82,14 +82,19 @@ fn tree_fade(end: f32, anchor: vec4<f32>, eye: vec3<f32>) -> f32 {
 fn sprig_corner(height: f32, magnitude: f32) -> f32 {
     let k = round(magnitude);
     // The fractional part stores up to a quarter of a unit of shelter.
-    return select(0.0, k, height != 0.0 && k >= 2.0 && k <= 5.0 && magnitude >= k - 0.001 && magnitude <= k + 0.251);
+    return select(0.0, k, height != 0.0 && k >= 2.0 && k <= 257.0 && magnitude >= k - 0.001 && magnitude <= k + 0.251);
 }
 
-fn sprig_coords(corner: f32) -> vec2<f32> {
-    if corner == 0.0 { return vec2<f32>(-1.0); }
+fn sprig_coords(corner: f32) -> vec3<f32> {
+    if corner == 0.0 { return vec3<f32>(-1.0); }
+    let id = u32(corner) - 2u;
+    if id >= 4u {
+        // Independent array layers hold complete rectangular shoots.
+        return vec3<f32>(f32(id & 1u), f32((id >> 1u) & 1u), f32(id >> 2u));
+    }
     let uv = array<vec2<f32>, 4>(vec2<f32>(0.5, 0.0), vec2<f32>(1.0, 0.5),
         vec2<f32>(0.5, 1.0), vec2<f32>(0.0, 0.5));
-    return uv[u32(corner) - 2u];
+    return vec3<f32>(uv[id], 0.0);
 }
 
 fn sprig_resolution(ux: vec2<f32>, uy: vec2<f32>) -> f32 {
@@ -99,13 +104,96 @@ fn sprig_resolution(ux: vec2<f32>, uy: vec2<f32>) -> f32 {
     return 1.0 - smoothstep(0.09, 0.59, span);
 }
 
-fn sprig_cover(uv: vec2<f32>, alpha: f32) -> f32 {
+fn sprig_cover(uv: vec3<f32>, alpha: f32) -> f32 {
+    if uv.z > 0.5 {
+        // Filtered edges lose projected leaf area where several leaves
+        // overlap in depth. Keep the original holes and solid centres.
+        var cover = alpha * (1.0 + (0.16 + alpha) * (1.0 - alpha));
+        // Two independent layers have joint coverage 1 - (1-a)^2.
+        // The coarsest copies cover the same crown in a much smaller
+        // raster footprint. See Print::write in lod.rs.
+        if uv.z > 15.5 { cover *= 2.0 - cover; }
+        if uv.z > 31.5 { cover *= 2.0 - cover; }
+        if uv.z > 47.5 { cover *= 2.0 - cover; }
+        return min(1.0, cover);
+    }
     // Thin out towards the tips of the branch. Radial falloff inside
     // the diamond keeps straight geometry edges out of the silhouette.
-    let q = uv * 2.0 - 1.0;
+    let q = uv.xy * 2.0 - 1.0;
     let edge = smoothstep(0.17, 0.78, dot(q, q));
     let cover = smoothstep(0.11, 0.96, alpha);
     return cover * (1.0 - 0.92 * edge);
+}
+
+// One trilinear sample rather than anisotropic taps into every layer
+// of an overlapping canopy. Let the short axis keep the leaf detail
+// at grazing angles, without exceeding 4:1 anisotropy.
+fn sprig_mip(ux: vec2<f32>, uy: vec2<f32>) -> f32 {
+    let footprint = max(abs(ux.x * uy.y - ux.y * uy.x), 0.25 * max(dot(ux, ux), dot(uy, uy)));
+    return 0.5 * log2(max(1.0, footprint * (128.0 * 0.49) * (128.0 * 0.49)));
+}
+
+// Vigour and ripeness of one patch. Interpolate the two halves of the same
+// four hashes. The blades and the filtered ground beneath see the same
+// patch in metres, even across clump boundaries and changes of detail.
+fn sward_patch(at: vec2<f32>) -> vec2<f32> {
+    let p = vec2<f32>(0.87 * at.x + 0.35 * at.y, 0.63 * at.y - 0.39 * at.x);
+    let i = bitcast<vec2<u32>>(vec2<i32>(floor(p)));
+    let w = fract(p);
+    let f = w * w * (3.0 - 2.0 * w);
+    let x = 0x85EBCA6Bu;
+    let y = 0x42B2AE35u;
+    var h = vec4<u32>(i.x * x + i.y * y + 719u) + vec4<u32>(0u, x, y, x + y);
+    h = (h ^ (h >> vec4<u32>(16u))) * 0x7FEB352Du;
+    h = (h ^ (h >> vec4<u32>(15u))) * 0x846CA68Bu;
+    h ^= h >> vec4<u32>(16u);
+    let weights = vec4<f32>(1.0 - f.x, f.x, 1.0 - f.x, f.x) * vec4<f32>(1.0 - f.y, 1.0 - f.y, f.y, f.y);
+    return vec2<f32>(dot(weights, vec4<f32>(h & vec4<u32>(65535u))),
+                     dot(weights, vec4<f32>(h >> vec4<u32>(16u)))) / 65535.0;
+}
+
+// Only ground-cover blades carry a negative detail rank. Keep every root
+// where it was planted and vary the standing length and bend above it.
+// The shadow pass uses exactly the same displacement as the colour pass.
+struct SwardBlade {
+    // Change to the instance's up axis. Apply it to normals as well.
+    bend: vec3<f32>,
+    dry: f32,
+    lift: f32,
+    tip: f32,
+}
+
+fn sward_blade(p: vec3<f32>, normal: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>, rank: f32, height: f32) -> SwardBlade {
+    let at = vec2<f32>(m0.w + dot(m0.xz, p.xz), m2.w + dot(m2.xz, p.xz));
+    let up = vec3<f32>(m0.y, m1.y, m2.y);
+    let size = max(length(up), 0.001);
+    let slope = smoothstep(0.0015, 0.043, 1.0 - up.y / size);
+    let stand = sward_patch(at);
+    // Taller clumps carry seed heads. The shorter shoots beneath them
+    // bend with their neighbours, but keep the bearing of their own tuft.
+    let stalk = smoothstep(0.061, 0.108, height / size);
+    let rough = max(stalk, smoothstep(1.70, 2.16, size));
+    let tip = smoothstep(0.010, 0.034 + 0.048 * stalk, p.y) * smoothstep(0.05, 0.47, size);
+    // A bowed seed head does not twist separately at every spikelet.
+    let phase = dot(p.xz, vec2<f32>(3.31, -2.17)) * (1.0 - 0.68 * stalk);
+    let leaf = 1.0 - abs(2.0 * fract(phase + rank) - 1.0);
+    let turn = vec2<f32>(m0.x, m2.x);
+    let fan = turn * (leaf - 0.47) + vec2<f32>(-turn.y, turn.x) * (fract(rank * 7.3) - 0.5);
+    let spread = (stand - 0.5) * 1.25 + 1.06 * fan;
+    let tilt = tip * (spread * (0.79 + 0.39 * rough) + (0.48 * rough - 0.42) * up.xz / size);
+    // A mower follows the fall of the ground. Keep the short grass tight
+    // on an approach even where its bank is as steep as an uncut hill.
+    let vigour = (0.18 + 0.45 * rough) * slope + 0.88 * (stand.x - 0.5) + 0.49 * (leaf - 0.5);
+    let rise = max(-0.68, tip * (-0.035 + 0.445 * rough + vigour) - 0.18 * dot(tilt, tilt));
+    // A folded leaf's normals diverge at the edges. Draw the edges of
+    // longer uncut shoots together towards their tips by about 1 mm.
+    let edge = vec3<f32>(dot(m0.xz, normal.xz), dot(m1.xz, normal.xz), dot(m2.xz, normal.xz));
+    let taper = 0.069 * tip * rough * (1.0 - stalk);
+    let bend = rise * up + vec3<f32>(tilt.x, 0.0, tilt.y) * size - taper * edge;
+    let dry = tip * smoothstep(0.24, 0.97, leaf) * (0.09 + 0.33 * rough + (0.24 + 0.28 * rough) * stand.y);
+    let lift = 0.92 + 0.23 * (1.0 - rough) * (1.0 - tip)
+        + tip * (0.22 - 0.13 * rough + 0.47 * (stand.x - 0.5) + 0.31 * (leaf - 0.5));
+    return SwardBlade(bend, dry, lift, tip);
 }
 
 // Leaves, blades and pebbles thin out as they get small on screen, and the ones that stay grow
@@ -116,11 +204,11 @@ fn sprig_cover(uv: vec2<f32>, alpha: f32) -> f32 {
 fn detail_scale(detail: vec2<f32>, origin: vec3<f32>, eye: vec3<f32>, pixels: f32, plant_height: f32) -> vec3<f32> {
     if detail.x < 0.0 {
         // Only grass carries the end of its own transition in metres.
-        // Lower the blades first, then close the footprint so that leaning
-        // blades never survive as flat flakes. The same continuous range
-        // applies in motion, at rest and in the shadow atlas.
+        // Keep roots stationary until the visible tips lie close to the
+        // ground, then close the footprint so leaning blades never survive
+        // as flat flakes. The same range applies in the shadow atlas.
         let tuft = 1.0 - smoothstep(0.26, 1.0, distance(origin, eye) / detail.y);
-        let width = sqrt(tuft);
+        let width = smoothstep(0.0, 0.27, tuft);
         return vec3<f32>(width, tuft, width);
     }
     if detail.y == 0.0 || pixels <= 0.0 {

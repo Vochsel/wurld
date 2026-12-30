@@ -207,20 +207,27 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     r.y = abs(r.y);
     let sun = frame.sun_dir.xyz;
     let up = vec3<f32>(0.0, 1.0, 0.0);
-    let lit = sun_shadow(in.world, up, in.clip.xy) * cloud_shadow(in.world);
+    let forest = canopy_light(in.world);
+    let lit = (1.0 - forest.y) * sun_shadow(in.world, up, in.clip.xy) * cloud_shadow(in.world);
     // GGX alpha is roughness squared. Widen the highlight by the lost slope variance,
     // with a finite solar disc and micro-ripples replacing unresolved sparkles.
-    let alpha2 = 0.00009 + min(0.045, waves.variance * 0.58 + 0.0015 * frame.effects.z);
+    let variance = min(0.045, waves.variance * 0.58 + 0.0015 * frame.effects.z);
+    // Match the apparent solar disc used on land. Its diameter does not
+    // blur an otherwise still mirror, only the unresolved slopes do.
+    let alpha2 = 0.00008 + 0.5 * (1.0 - frame.sun_dir.w) + variance;
     let roughness = sqrt(sqrt(alpha2));
     // Opaque mirror and screen hits need no sky or cloud lookup.
     var hit = vec4<f32>(0.0);
-//FINE hit = reflect_scene(in, r, roughness);
+//FINE hit = reflect_scene(in, r, roughness, sqrt(variance), nv);
     var reflected = hit.rgb;
     if hit.a < 1.0 {
         reflected += (1.0 - hit.a) * sky_mirrored(in.world, r);
     }
     let highlight = frame.sun_color.rgb * lit * PI * ggx_specular(n, v, sun, roughness, vec3<f32>(0.0204));
-    let body = water.color.rgb * (frame.sun_color.rgb * max(sun.y, 0.0) * mix(0.18, 1.0, lit) + sky_irradiance(up)) * 0.6;
+    // Only scattered light from the water column sees the overhanging
+    // canopy. The reflection already includes the objects on that ray.
+    let open = forest.x;
+    let body = water.color.rgb * (frame.sun_color.rgb * max(sun.y, 0.0) * lit + sky_irradiance(up) * open) * 0.6;
 
     // The multisampled path blends over the opaque bed already in the target.
     // Only the scattered part carries opacity. Reflections must not be premultiplied twice.
@@ -231,5 +238,5 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
 //FINE alpha = 1.0;
     let color = mix(below, reflected, fresnel) + highlight;
     let fog = fog_amount(in.world);
-    return vec4<f32>(mix(color, frame.fog_color.rgb * alpha, fog) * shore, alpha * shore);
+    return vec4<f32>(mix(color, mist_light(range) * alpha, fog) * shore, alpha * shore);
 }

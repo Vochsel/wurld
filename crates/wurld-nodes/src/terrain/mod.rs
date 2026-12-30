@@ -9,6 +9,7 @@
 
 mod erode;
 mod mesh;
+mod recipe;
 pub(crate) mod shape;
 mod survey;
 
@@ -28,6 +29,7 @@ pub fn register(registry: &mut Registry) {
     erode::register(registry);
     shape::register(registry);
     mesh::register(registry);
+    recipe::register(registry);
     survey::register(registry);
 }
 

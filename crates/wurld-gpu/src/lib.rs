@@ -23,6 +23,7 @@ mod field;
 pub mod flat;
 mod fx;
 mod grain;
+mod grass;
 mod lod;
 pub mod pt;
 mod reflection;

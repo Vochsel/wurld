@@ -132,8 +132,8 @@ pub(crate) struct Fine {
     /// A copy of the opaque scene for water to look through and reflect.
     pub copy: wgpu::Texture,
     pub water_group: wgpu::BindGroup,
-    /// Low resolution, single bounce. WebGL2 uses screen-space rays alone.
-    pub reflection: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    /// One mirrored view. Its own depth attachment never needs sampling.
+    pub reflection: (wgpu::TextureView, wgpu::TextureView),
     /// The average so far and the one being made; they swap every frame.
     pub history: [wgpu::TextureView; 2],
     pub taa_groups: [wgpu::BindGroup; 2],
@@ -201,15 +201,15 @@ impl Targets {
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             );
             let copy_view = view(&copy);
-            let reflection = (!layouts.packed).then(|| {
-                let divisor = size.0.max(size.1).div_ceil(640).max(3);
+            let reflection = {
+                let divisor = size.0.max(size.1).div_ceil(1024).max(2);
                 let small = (size.0.div_ceil(divisor), size.1.div_ceil(divisor));
                 (
                     colour("reflection", small, hdr_format),
                     view(&texture(device, "reflection depth", small, DEPTH, 1, attachment)),
                 )
-            });
-            let reflected = reflection.as_ref().map_or(black, |(target, _)| target);
+            };
+            let reflected = &reflection.0;
             let history = [colour("history", size, hdr_format), colour("history", size, hdr_format)];
             let focus = colour("focus", size, hdr_format);
             let mut glow = Vec::new();

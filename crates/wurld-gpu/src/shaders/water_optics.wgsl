@@ -19,9 +19,10 @@ fn water_edge(uv: vec2<f32>) -> f32 {
     return min(d.x, d.y);
 }
 
-// March from just clear of the surface, take larger steps in the distance
-// and halve the first plausible crossing. The finite thickness test rejects
-// a ray that went behind a much nearer object, e.g. a reed on the bank.
+// Bracket a crossing before applying the thickness test. A long stride
+// can land well behind an overhang even when the ray hit its underside.
+// A true disocclusion (a foreground reed, for example) retains a large
+// depth gap after refinement. Skip that silhouette until the ray emerges.
 fn screen_reflection(in: WaterOut, r: vec3<f32>, roughness: f32) -> vec4<f32> {
     let high = frame.proj.z > 1.5;
     let size = frame.viewport.xy;
@@ -34,38 +35,40 @@ fn screen_reflection(in: WaterOut, r: vec3<f32>, roughness: f32) -> vec4<f32> {
     var stride = clamp(14.0 * pixel, 0.11, 0.9) * select(1.0, 0.65, high);
     var t = stride * (0.65 + 0.65 * dither(in.clip.xy));
     var lo = 0.0;
+    var behind = false;
     for (var i = 0; i < steps; i++) {
         let q = start + t * dir;
         let uv = q.xy / max(q.z, 1e-6);
         if q.z <= frame.proj.x || water_edge(uv) <= 0.0 { break; }
         let there = water_depth(vec2<i32>(uv * size));
         // Reversed infinite projection: compare before doing a reciprocal.
-        if there * q.z > frame.proj.x {
-            let gap = q.z - view_depth(there);
-            let thickness = min(0.09 * q.z, 1.6 * stride + 0.12);
-            if gap < thickness {
-                var hi = t;
-                var hit = uv;
-                var error = gap;
-                for (var k = 0; k < 4; k++) {
-                    let mid = 0.5 * (lo + hi);
-                    let probe = start + dir * mid;
-                    let at = probe.xy / probe.z;
-                    let z = water_depth(vec2<i32>(at * size));
-                    if z * probe.z > frame.proj.x {
-                        hi = mid;
-                        hit = at;
-                        error = probe.z - view_depth(z);
-                    } else {
-                        lo = mid;
-                    }
+        let crossed = there * q.z > frame.proj.x;
+        if crossed && !behind {
+            var hi = t;
+            var hit = uv;
+            var error = q.z - view_depth(there);
+            for (var k = 0; k < 5; k++) {
+                let mid = 0.5 * (lo + hi);
+                let probe = start + dir * mid;
+                let at = probe.xy / probe.z;
+                let z = water_depth(vec2<i32>(at * size));
+                if z * probe.z > frame.proj.x {
+                    hi = mid;
+                    hit = at;
+                    error = probe.z - view_depth(z);
+                } else {
+                    lo = mid;
                 }
+            }
+            let thickness = min(0.09 * q.z, 0.24 * stride + 0.12);
+            if error < thickness {
                 let edge = smooth01(0.0, 0.045, water_edge(hit));
                 let confidence = 1.0 - smooth01(thickness * 0.42, thickness, error);
                 let seen = textureSampleLevel(scene_copy, screen_sampler, hit, 0.0).rgb;
                 return vec4<f32>(seen, 1.0) * (edge * confidence);
             }
         }
+        behind = crossed;
         lo = t;
         t += stride;
         stride *= growth;
@@ -141,12 +144,31 @@ fn refract_bed(in: WaterOut, v: vec3<f32>, n: vec3<f32>, depth: f32, body: vec3<
     return mix(body, bed, transmit);
 }
 
+// The unresolved part of the slope distribution spreads reflected rays.
+// Across the view this contracts by the incidence cosine. Down the view
+// even grazing water retains a vertical spread. Filter premultiplied
+// coverage along with radiance, including at the edge of a dark silhouette.
+fn mirror_sample(uv: vec2<f32>, spread: f32, incidence: f32) -> vec4<f32> {
+    let centre = textureSampleLevel(reflection, screen_sampler, uv, 0.0);
+    let reach = min(frame.proj.y * spread, 0.019 * frame.viewport.y);
+    let radius = frame.viewport.zw * vec2<f32>(max(incidence, 0.12), 1.0) * reach;
+    let texels = radius.y * f32(textureDimensions(reflection).y);
+    if texels <= 0.4 { return centre; }
+    let a = vec2<f32>(0.92, 0.38) * radius;
+    let b = vec2<f32>(-0.38, 0.92) * radius;
+    let ring = textureSampleLevel(reflection, screen_sampler, uv + a, 0.0)
+             + textureSampleLevel(reflection, screen_sampler, uv - a, 0.0)
+             + textureSampleLevel(reflection, screen_sampler, uv + b, 0.0)
+             + textureSampleLevel(reflection, screen_sampler, uv - b, 0.0);
+    return mix(centre, ring * 0.25, 0.68 * smoothstep(0.4, 1.1, texels));
+}
+
 // Project the *direction* from the mirrored eye. On flat water this matches the
 // surface sample exactly. The wave slope displaces it, even off the main screen.
 // The target stores premultiplied coverage. In holes, across different reaches
 // of a river and along the border, blend in the screen ray's coverage.
 // Only coverage left over from both needs the sky.
-fn reflect_scene(in: WaterOut, r: vec3<f32>, roughness: f32) -> vec4<f32> {
+fn reflect_scene(in: WaterOut, r: vec3<f32>, roughness: f32, spread: f32, incidence: f32) -> vec4<f32> {
     var local = vec4<f32>(0.0);
     if frame.mirror.y > 0.0 {
         let q = frame.reflected_view_proj * vec4<f32>(r, 0.0);
@@ -154,7 +176,7 @@ fn reflect_scene(in: WaterOut, r: vec3<f32>, roughness: f32) -> vec4<f32> {
         let weight = frame.mirror.y * smooth01(0.0, 0.06, water_edge(uv))
             * (1.0 - smooth01(0.07, 0.52, abs(in.world.y - frame.mirror.x)));
         if weight > 0.0 && q.w > 0.0 {
-            local = textureSampleLevel(reflection, screen_sampler, uv, 0.0) * weight;
+            local = mirror_sample(uv, spread, incidence) * weight;
             if local.a >= 0.999 { return vec4<f32>(local.rgb, 1.0); }
         }
     }

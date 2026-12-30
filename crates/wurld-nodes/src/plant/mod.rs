@@ -13,6 +13,7 @@ mod herbs;
 mod leaves;
 mod skin;
 mod species;
+mod template;
 mod tree;
 mod wind;
 
@@ -75,6 +76,7 @@ fn keys_param(name: &str, default: &str, doc: &str) -> ParamDef {
 }
 
 pub fn register(registry: &mut Registry) {
+    template::register(registry);
     let mut time = ParamDef::float("time", 0.0)
         .doc("Seconds into the weather. The default follows the film; set a number to hold a moment.");
     time.default = wurld_graph::ParamSpec::Expr("$T".to_owned());

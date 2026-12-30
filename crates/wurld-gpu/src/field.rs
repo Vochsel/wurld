@@ -151,77 +151,156 @@ impl CloudField {
     }
 }
 
-/// A coarse forest profile independent of the view, sun direction and wind pose.
-/// At most 4.5 MiB uploaded. One tap gives sky occlusion and the height at which
-/// the crown clears, even over a sloping forest floor.
+/// The forest outside the detailed cascades still intercepts sky and sun.
+/// Four quadrants share one binding. The top row looks down, the bottom
+/// looks along the light. Each pair covers the whole wood and its centre
+/// at four times the density. Neither projection follows the eye.
 pub(crate) struct CanopyField {
-    /// Minimum x and z, inverse width, and the reference elevation.
     pub map: [f32; 4],
+    pub sun: [[f32; 4]; 3],
     pub side: u32,
     pub texels: Vec<u16>,
 }
 
 impl CanopyField {
-    pub fn bake(roots: &[[f32; 4]]) -> Option<Self> {
+    pub fn bake(roots: &[[f32; 4]], light: Vec3) -> Option<Self> {
         if roots.is_empty() {
             return None;
         }
+        let sun = light.normalize_or(Vec3::Y);
+        let u = Vec3::Y.cross(sun).normalize_or(Vec3::X);
+        let v = sun.cross(u);
+        let project = |p: Vec3| Vec2::new(u.dot(p), v.dot(p));
         let mut low = Vec2::splat(f32::MAX);
-        let mut high = Vec2::splat(f32::MIN);
+        let mut high = -low;
+        let mut near = low;
+        let mut far = high;
         let mut base = f32::MAX;
-        let mut height = 0.0;
+        let mut height = 0.;
+        let mut mid = 0.;
         for &[x, y, z, h] in roots {
             let p = Vec2::new(x, z);
             low = low.min(p - h);
             high = high.max(p + h);
+            let centre = Vec3::new(x, y + h * 0.69, z);
+            let q = project(centre);
+            near = near.min(q - h);
+            far = far.max(q + h);
             base = base.min(y);
             height += h;
+            // Use the middle of the forest as depth zero to preserve precision
+            // in the half-float texture on raised sites.
+            mid += centre.dot(sun);
         }
-        // About ten cells per tree height in a small grove. On a large site
-        // broaden sub-texel crowns but preserve their projected area.
+        mid /= roots.len() as f32;
         let extent = (high - low).max_element();
-        let pitch = (height / roots.len() as f32 * 0.1).max(extent / 764.0);
-        let side = ((extent / pitch).ceil() as usize).clamp(1, 764) + 4;
-        let min = low - 2.0 * pitch;
-        let mut cells = vec![[0.0f32; 4]; side * side];
-        for &[x, y, z, h] in roots {
-            let p = (Vec2::new(x, z) - min) / pitch - 0.5;
-            // A soft disc approximates the solid angle subtended by the crown.
-            // Its inner, denser region also screens low-angle direct light.
-            let r = 0.66 * h / pitch;
-            let radius = r.max(1.5);
-            let inv = 1.0 / (radius * radius);
-            let area = (r * r * inv).min(1.0);
-            let lo = (p - radius).ceil().max(Vec2::ZERO);
-            let hi = (p + radius).floor().min(Vec2::splat((side - 1) as f32));
-            for row in lo.y as usize..=hi.y as usize {
-                let dy = row as f32 - p.y;
-                for col in lo.x as usize..=hi.x as usize {
-                    let dx = col as f32 - p.x;
-                    let t = (1.0 - (dx * dx + dy * dy) * inv).max(0.0);
+        let n = ((extent / (height / roots.len() as f32 * 0.10)).ceil() as usize).clamp(12, 764) + 4;
+        let span = extent * (n as f32 / (n - 4) as f32);
+        let at = (low + high) * 0.5;
+        let origin = at - span * 0.5;
+        let size = (far - near) * (n as f32 / (n - 4) as f32);
+        let eye = (near + far) * 0.5;
+        let rows = [
+            (u / size.x).extend(0.5 - eye.x / size.x).to_array(),
+            (v / size.y).extend(0.5 - eye.y / size.y).to_array(),
+            sun.extend(-mid).to_array(),
+        ];
+        let mut cells = vec![[0.0f32; 4]; n * n];
+        let mut result = Self {
+            map: [origin.x, origin.y, 1. / span, base],
+            sun: rows,
+            side: 2 * n as u32,
+            texels: vec![0; 16 * n * n],
+        };
+        for (tile, zoom) in [(0, 1.0), (1, 4.0)] {
+            let rate = n as f32 * zoom / span;
+            let centre = Vec2::splat((n - 1) as f32 * 0.5);
+            cells.fill([0.; 4]);
+            for &[x, y, z, h] in roots {
+                let p = (Vec2::new(x, z) - at) * rate + centre;
+                let r = 0.66 * h * rate;
+                let radius = r.max(1.5);
+                let area = (r / radius) * (r / radius);
+                splat(&mut cells, n, p, Vec2::splat(radius), |cell, t| {
                     let w = area * t * t;
-                    let cell = &mut cells[row * side + col];
                     cell[0] += w;
                     cell[1] += w * (y - base + h);
                     cell[2] += w * h;
                     cell[3] += w * t * t;
-                }
+                });
+            }
+            for [w, top, h, core] in &mut cells {
+                let scale = 1. / (0.65 + *w);
+                *w *= scale;
+                *top *= scale;
+                *h *= scale;
+                *core /= *core + 0.43;
+            }
+            result.tile(tile, &cells);
+
+            // Project a rounded crown in light space. Accumulate optical
+            // cover independently of depth. A gap in the upper branches can
+            // still be filled by a second tree. Broaden a sub-texel crown
+            // without increasing its integrated shaded area.
+            cells.fill([0.; 4]);
+            let density = n as f32 * zoom / size;
+            for &[x, y, z, h] in roots {
+                let top = Vec3::new(x, y + 0.69 * h, z);
+                let p = (project(top) - eye) * density + centre;
+                let r = density * (0.285 * h);
+                let radius = r.max(Vec2::splat(1.3));
+                let area = (r.x * r.y) / (radius.x * radius.y);
+                let depth = top.dot(sun) - mid;
+                splat(&mut cells, n, p, radius, |cell, t| {
+                    let profile = t.sqrt();
+                    let through = 1.0 - 0.93 * area * profile;
+                    let front = depth + 0.265 * h * profile;
+                    if cell[0] == 0.0 || front > cell[1] {
+                        cell[1] = front;
+                        cell[2] = h;
+                    }
+                    cell[0] = 1.0 - (1.0 - cell[0]) * through;
+                });
+            }
+            for [w, depth, h, _] in &mut cells {
+                *depth *= *w;
+                *h *= *w;
+            }
+            result.tile(tile + 2, &cells);
+        }
+        Some(result)
+    }
+
+    fn tile(&mut self, tile: usize, cells: &[[f32; 4]]) {
+        let n = self.side as usize / 2;
+        for (j, row) in cells.chunks_exact(n).enumerate() {
+            let first = 4 * ((tile / 2 * n + j) * 2 * n + tile % 2 * n);
+            let out = &mut self.texels[first..first + 4 * n];
+            for (pixel, sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(row) {
+                *pixel = sample.map(f16_bits);
             }
         }
-        let mut texels = vec![0u16; cells.len() * 4];
-        for ([weight, top, h, core], out) in cells.into_iter().zip(texels.as_chunks_mut::<4>().0) {
-            if weight > 0.0 {
-                // Keep the heights premultiplied by cover. Bilinear interpolation
-                // beside an empty texel then fades the tree without lowering it.
-                let scale = 1.0 / (0.65 + weight);
-                out.copy_from_slice(&[weight * scale, top * scale, h * scale, core / (core + 0.43)].map(f16_bits));
+    }
+}
+
+/// Rasterise a soft elliptical footprint. Only covered texels enter the
+/// callback, including where the support straddles the local map boundary.
+fn splat(cells: &mut [[f32; 4]], n: usize, p: Vec2, r: Vec2, mut deposit: impl FnMut(&mut [f32; 4], f32)) {
+    let first = (p - r).ceil().max(Vec2::ZERO);
+    let last = (p + r).floor().min(Vec2::splat((n - 1) as f32));
+    if first.cmpgt(last).any() {
+        return;
+    }
+    let inv = (r * r).recip();
+    for j in first.y as usize..=last.y as usize {
+        let dy = j as f32 - p.y;
+        for i in first.x as usize..=last.x as usize {
+            let dx = i as f32 - p.x;
+            let t = 1.0 - (dx * dx * inv.x + dy * dy * inv.y);
+            if t > 0.0 {
+                deposit(&mut cells[j * n + i], t);
             }
         }
-        Some(Self {
-            map: [min.x, min.y, 1.0 / (side as f32 * pitch), base],
-            side: side as u32,
-            texels,
-        })
     }
 }
 
@@ -333,19 +412,44 @@ impl WaterLevels {
 
 #[cfg(test)]
 mod canopy_tests {
-    use super::{CanopyField, f16_bits};
+    use super::{CanopyField, Vec3, f16_bits};
+
+    #[test]
+    fn slant_light_shades_the_same_receiver_in_both_maps_and_turns_with_the_sun() {
+        // A 20 m tree on a plateau. A ray from the western receiver
+        // passes straight through the centre of its crown in morning light.
+        let trees = [[0.0, 80.0, 0.0, 20.0], [-100., 80., -160., 20.], [100., 80., 160., 20.]];
+        let west = Vec3::new(-13.8, 80.0, 0.0);
+        for sign in [1.0, -1.0] {
+            let field = CanopyField::bake(&trees, Vec3::new(sign, 1.0, 0.0)).unwrap();
+            let n = field.side as usize / 2;
+            let [u, v, _] = field.sun;
+            let project = |p: Vec3, r: [f32; 4]| Vec3::new(r[0], r[1], r[2]).dot(p) + r[3];
+            let sunward = Vec3::new(-west.x, west.y, west.z);
+            for (tile, zoom) in [(0, 1.0), (1, 4.0)] {
+                let cover = |p| {
+                    let index = |row| (((project(p, row) - 0.5) * zoom + 0.5) * n as f32) as usize;
+                    let x = tile * n + index(u);
+                    let y = n + index(v);
+                    field.texels[4 * (y * 2 * n + x)]
+                };
+                assert_eq!(cover(west) > f16_bits(0.8), sign > 0.0);
+                assert_eq!(cover(sunward) > f16_bits(0.8), sign < 0.0);
+            }
+        }
+    }
 
     #[test]
     fn crowns_leave_clearings_open_and_follow_the_ground_on_a_slope() {
-        assert!(CanopyField::bake(&[]).is_none());
+        assert!(CanopyField::bake(&[], Vec3::Y).is_none());
         let trees = [[-12.0, 120.0, 6.0, 10.0], [12.0, 135.0, 6.0, 10.0]];
-        let field = CanopyField::bake(&trees).unwrap();
+        let field = CanopyField::bake(&trees, Vec3::Y).unwrap();
         let [west, north, scale, base] = field.map;
         assert_eq!(base, 120.0);
         let side = field.side as usize;
         let at = |x: f32, z: f32| {
-            let col = ((x - west) * scale * side as f32) as usize;
-            let row = ((z - north) * scale * side as f32) as usize;
+            let col = ((x - west) * scale * (side / 2) as f32) as usize;
+            let row = ((z - north) * scale * (side / 2) as f32) as usize;
             &field.texels[4 * (row * side + col)..][..4]
         };
         let lower = at(-12.0, 6.0);

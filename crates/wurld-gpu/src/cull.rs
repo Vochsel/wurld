@@ -4,7 +4,7 @@
 //! A view walks the trees, and copies what it wants into a buffer of its own, sorted by mesh and
 //! level of detail, so a wood is a few hundred draw calls however its trees stand.
 
-use crate::lod::Level;
+use crate::lod::{Level, PRINT_PIXELS};
 use crate::scene::{FADE, InstanceRaw, MeshDraw, Patch, keep, turn};
 use std::ops::Range;
 use wurld_core::{Aabb, Mat4, Vec3, Vec4};
@@ -113,6 +113,11 @@ impl Stock<'_> {
     /// The level for a size on screen. 0 is the mesh itself; of a plant, leaf by leaf.
     fn level(&self, pixels: f32) -> usize {
         self.levels.iter().take_while(|l| l.pixels >= pixels).count()
+    }
+
+    fn printed_shoot(&self) -> bool {
+        self.draw.plant.is_none()
+            && matches!(self.levels, [level] if level.pixels == PRINT_PIXELS && level.triangles() == 2)
     }
 }
 
@@ -260,11 +265,35 @@ impl PickLists {
 }
 
 const LISTED: u32 = 1 << 31;
+/// A handover centred on the shoot's own origin. The tree's anchor
+/// remains intact for wind, shading and any whole-tree transitions.
+const SHOOT_FADE: u32 = 1 << 30;
 
 fn raw_of<'a>(draw: &'a MeshDraw, listed: &'a [InstanceRaw], instance: u32) -> &'a InstanceRaw {
+    let instance = instance & !SHOOT_FADE;
     match instance & LISTED {
         0 => &draw.instances[instance as usize],
         _ => &listed[(instance ^ LISTED) as usize],
+    }
+}
+
+/// Blend only the small number of sprays close enough to see in 3D.
+/// Whole-tree handovers take precedence so their samples stay complementary.
+fn fade_shoots(lists: &mut [Vec<Pick>], detail: f32, distance: impl Fn(u32) -> f32) {
+    let [fine, printed] = lists else {
+        return;
+    };
+    for pick in fine {
+        let ratio = pick.pixels * detail / PRINT_PIXELS;
+        if pick.fade != 0.0 || ratio >= 1.0 / 0.84 {
+            continue;
+        }
+        pick.fade = ratio * distance(pick.instance);
+        pick.instance |= SHOOT_FADE;
+        printed.push(Pick {
+            fade: -pick.fade,
+            ..*pick
+        });
     }
 }
 
@@ -509,6 +538,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
             continue;
         }
         let group = if stock.draw.plant.is_some() { &[] } else { group };
+        let printed = stock.printed_shoot();
         for s in group {
             let chunk = &stock.draw.chunks[s.chunk as usize];
             let radius = chunk.instance_radius;
@@ -524,7 +554,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 0.0 => 1.0,
                 thin => keep(thin, culling.pixels * detail / distance),
             };
-            if stock.draw.grass_end > 0.0 || (chunk.count > 1 && chunk.sphere.w > 0.12 * s.from) {
+            if printed || stock.draw.grass_end > 0.0 || (chunk.count > 1 && chunk.sphere.w > 0.12 * s.from) {
                 // Each by its own distance, as the shader will see it.
                 for (instance, &[x, y, z, turn]) in numbered {
                     let distance = Vec3::new(x, y, z).distance(culling.eye).max(1e-3);
@@ -536,7 +566,12 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                         continue;
                     }
                     let share = share_at(distance);
-                    let pixels = size(radius, (distance - radius).max(1e-3)) / share.sqrt();
+                    let near = if printed {
+                        distance
+                    } else {
+                        (distance - radius).max(1e-3)
+                    };
+                    let pixels = size(radius, near) / share.sqrt();
                     if pixels >= gone {
                         lists[stock.level(pixels * detail)].push(Pick {
                             instance,
@@ -561,9 +596,15 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 }));
             }
         }
+        if printed && culling.lens == Lens::Perspective {
+            fade_shoots(lists, detail, |instance| {
+                let raw = raw_of(stock.draw, &listed, instance);
+                Vec3::from_array(raw.rows.map(|r| r[3])).distance(culling.eye)
+            });
+        }
         // Keep the two models of a tree separate. Joining by draw cost would also make a
         // tree's detail jump as other trees enter and leave the view.
-        let join = if stock.draw.plant.is_some() {
+        let join = if stock.draw.plant.is_some() || printed {
             0
         } else {
             stock.levels.len()
@@ -617,6 +658,11 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 // The pose number is only needed while enumerating a plant on the CPU.
                 raw.tint[3] = p.fade;
                 run.fading |= p.fade != 0.0;
+                if p.instance & SHOOT_FADE != 0 {
+                    // No thinning at this size. The spare rank identifies
+                    // the origin used to update the fade in a cached view.
+                    raw.detail = [2.0, 0.0];
+                }
                 if draw.grass_end > 0.0 {
                     // Mark the grass only after the triangle budget has used
                     // the ordinary rank, including rank zero.
@@ -634,6 +680,17 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
     }
 }
 
+/// A rank spreads losses across a thicket, but the second copy of a bridge
+/// can be the one over the camera. On large rigid silhouettes retire the
+/// rank smoothly and choose by projected size just as for a unique mesh.
+fn removal_order(instance: &InstanceRaw, pixels: f32) -> f32 {
+    let [mut rank, thin] = instance.detail;
+    if thin == 0.0 && instance.anchor[3] == 0.0 {
+        rank *= 1.0 - wurld_core::math::smoothstep(12.0, 64.0, pixels);
+    }
+    (rank + 1e-3) / pixels.max(1e-3)
+}
+
 /// Leaves instances out until there are at most `limit` triangles, and returns how many. Every
 /// kind of thing is thinned, the small on screen the most: a wood keeps its near trees and
 /// loses some of the far ones. The largest thing in view is drawn whatever it weighs.
@@ -643,9 +700,8 @@ fn bound(stocks: &[Stock], listed: &[InstanceRaw], picked: &mut [(Run, Vec<Pick>
     for (r, (run, list)) in picked.iter().enumerate() {
         let draw = stocks[run.draw as usize].draw;
         order.extend(list.iter().enumerate().map(|(i, pick)| {
-            let rank = raw_of(draw, listed, pick.instance).detail[0];
-            // The first in the order counts for a little, or one of each kind would always stay.
-            ((rank + 1e-3) / pick.pixels.max(1e-3), r as u32, i as u32)
+            let at = raw_of(draw, listed, pick.instance);
+            (removal_order(at, pick.pixels), r as u32, i as u32)
         }));
     }
     order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
@@ -670,6 +726,54 @@ fn bound(stocks: &[Stock], listed: &[InstanceRaw], picked: &mut [(Run, Vec<Pick>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjacent_print_uses_a_shoot_fade_but_preserves_a_tree_transition() {
+        let mut lists = [
+            vec![
+                Pick {
+                    instance: LISTED | 6,
+                    pixels: 105.0,
+                    fade: 0.0,
+                },
+                Pick {
+                    instance: 7,
+                    pixels: 109.0,
+                    fade: 32.0,
+                },
+                Pick {
+                    instance: 8,
+                    pixels: 150.0,
+                    fade: 0.0,
+                },
+            ],
+            Vec::new(),
+        ];
+        fade_shoots(&mut lists, 1.0, |_| 3.2);
+        let [fine, printed] = lists;
+        assert_eq!(printed.len(), 1);
+        assert_eq!(printed[0].instance, LISTED | SHOOT_FADE | 6);
+        assert_eq!(printed[0].fade, -fine[0].fade);
+        assert!((fine[0].fade - 3.5).abs() < 1e-5);
+        assert_eq!((fine[1].fade, fine[2].fade), (32.0, 0.0));
+    }
+
+    #[test]
+    fn a_second_large_crossing_outranks_a_distant_copy_under_the_ceiling() {
+        use bytemuck::Zeroable;
+        let first = InstanceRaw::zeroed();
+        let mut other = InstanceRaw {
+            detail: [0.5, 0.0],
+            ..first
+        };
+        // Smaller keys are retained first. The old rank-only test gave
+        // priority to the first instance even at a hundredth the size.
+        assert!(removal_order(&other, 400.0) < removal_order(&first, 4.0));
+        assert_eq!(removal_order(&first, 90.0), removal_order(&other, 90.0));
+        assert!(removal_order(&first, 8.0) < removal_order(&other, 8.0));
+        other.anchor[3] = 6.0;
+        assert!(removal_order(&first, 90.0) < removal_order(&other, 90.0));
+    }
 
     #[test]
     fn direct_plant_lists_preserve_draw_level_and_instance_order() {

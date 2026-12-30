@@ -46,6 +46,7 @@ struct Frame {
     reflected_view_proj: mat4x4<f32>,
     fog_sun: vec4<f32>,     // the part of the fog's light that comes straight from the sun
     canopy: vec4<f32>,      // min x, min z, inverse width (zero without trees), reference elevation
+    forest_sun: array<vec4<f32>, 3>, // world to light coordinates for the standing forest
     grade: vec4<f32>,       // exposure scale, green chroma compression, lens fall-off, ACES SDR
 }
 
@@ -69,7 +70,7 @@ const PI: f32 = 3.14159265;
 @group(0) @binding(9) var canopy_map: texture_2d<f32>;
 @group(0) @binding(10) var grain_map: texture_2d<f32>;
 @group(0) @binding(11) var grain_sampler: sampler;
-@group(0) @binding(12) var sprig_map: texture_2d<f32>;
+@group(0) @binding(12) var sprig_map: texture_2d_array<f32>;
 
 // ---- depth -----------------------------------------------------------
 
@@ -99,6 +100,50 @@ fn cloud_map_uv(world: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
     let q = world + dir * ((frame.clouds.y - world.y) / max(dir.y, 0.02));
     // The field was baked a while ago and has drifted with the wind since.
     return (q.xz - frame.clouds_wind.xy * frame.clouds_wind.w - frame.cloud_field.xy) * frame.cloud_field.z;
+}
+
+// Sky cover and light-space depth use the same clip-independent footprint.
+// A two-texel guard keeps the bilinear filter inside its own tile. The
+// smaller map hands over before reaching the edge and never follows the eye.
+fn stand_sample(uv: vec2<f32>, row: f32) -> vec4<f32> {
+    let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+    if edge >= 0.5 { return vec4<f32>(0.0); }
+    let pad = 1.0 / f32(textureDimensions(canopy_map, 0).x);
+    let outer = vec2<f32>(0.0, row) + clamp(uv * 0.5, vec2<f32>(pad), vec2<f32>(0.5 - pad));
+    if edge >= 0.122 {
+        return textureSampleLevel(canopy_map, screen_sampler, outer, 0.0);
+    }
+    let inner = vec2<f32>(0.75, row + 0.25) + (uv - 0.5) * 2.0;
+    let detailed = textureSampleLevel(canopy_map, screen_sampler, inner, 0.0);
+    if edge <= 0.083 { return detailed; }
+    return mix(detailed, textureSampleLevel(canopy_map, screen_sampler, outer, 0.0), smoothstep(0.083, 0.122, edge));
+}
+
+// x is sky visibility and y is the fraction of sunlight exchanged for
+// forest shade. A camera cut or a change of blade detail cannot move this
+// shade. Detailed casters dominate near the eye. The final cascade keeps
+// the same broad light distribution as it hands off to the whole forest.
+fn canopy_light(world: vec3<f32>) -> vec2<f32> {
+    if frame.canopy.z == 0.0 {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let c = stand_sample((world.xz - frame.canopy.xy) * frame.canopy.z, 0.0);
+    let below = (c.g - (world.y - frame.canopy.w) * c.r) / max(c.b, 0.001);
+    let open = 1.0 - (0.56 * c.r + 0.21 * c.a) * smoothstep(0.0, 0.67, below);
+    let distance = length(world - frame.camera.xyz);
+    var blocked = 0.0;
+    if frame.sun_color.w > 0.5 && distance > 25.0 {
+        let p = vec4<f32>(world, 1.0);
+        let uv = vec2<f32>(dot(frame.forest_sun[0], p), dot(frame.forest_sun[1], p));
+        let light = stand_sample(uv, 0.5);
+        let penetration = (light.g - light.r * dot(frame.forest_sun[2], p)) / max(light.b, 0.001);
+        let receiver = smoothstep(0.025, 0.46, penetration);
+        let end = frame.cascade_far[max(i32(frame.shadow.y) - 1, 0)];
+        let far = smoothstep(0.52 * end, end, distance);
+        let full = mix(0.52 * smoothstep(25.0, 225.0, distance), 0.97, far);
+        blocked = full * light.r * receiver;
+    }
+    return vec2<f32>(open, blocked);
 }
 
 // Fraction of sunlight that the clouds let through to a point under them.
@@ -209,10 +254,18 @@ fn fog_amount(world: vec3<f32>) -> f32 {
     return fog_along(fog_at_eye(), length(ray), ray.y);
 }
 
+// Near the ground the haze is partly shaded by the valley. More of the
+// column sees unobstructed sunlight on a long ray towards the horizon.
+// The sky, reflections and solid surfaces meet at the same radiance.
+fn mist_light(distance_m: f32) -> vec3<f32> {
+    let column = 0.48 * smoothstep(80.0, 1200.0, distance_m) + 0.52 * smoothstep(1100.0, 11000.0, distance_m);
+    return frame.fog_color.rgb * (1.0 + vec3<f32>(1.35, 1.43, 1.21) * (column * low_daylight()));
+}
+
 // Fog, then the haze of clear air. A clear pane transmits a scene which already
 // has its fog, so only its reflected share receives more scattered light.
 fn apply_fog_layer(color: vec3<f32>, world: vec3<f32>, opacity: f32) -> vec3<f32> {
-    var out = mix(color, frame.fog_color.rgb * opacity, fog_amount(world));
+    var out = mix(color, mist_light(distance(world, frame.camera.xyz)) * opacity, fog_amount(world));
     if frame.haze.w > 0.5 {
         let ray = world - frame.camera.xyz;
         let t = length(ray);

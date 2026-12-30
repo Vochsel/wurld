@@ -4,7 +4,7 @@ WURLD makes 3D places, trees and films from code. You write a short script, the 
 
 [![Morning sun through the trees over Teven’s second green and stone bridge](web/src/explore/stills/teven.jpg)](https://wurld-kappa.vercel.app/explore/index.html?world=teven)
 
-*[Explore Teven in Three.js](https://wurld-kappa.vercel.app/explore/index.html?world=teven), [fly all nine holes](https://wurld-kappa.vercel.app/explore/index.html?world=teven&fly) or [visit the course in Rust](https://wurld-kappa.vercel.app/viewer.html?world=teven). The renderers have separate scene recipes. [Survey sources and credits](legacy/public/credits.html).*
+*[Explore Teven in Three.js](https://wurld-kappa.vercel.app/explore/index.html?world=teven), [fly all nine holes](https://wurld-kappa.vercel.app/explore/index.html?world=teven&fly) or [visit the course in Rust](https://wurld-kappa.vercel.app/viewer.html?world=teven). Both viewers use the same [landscape recipe and 22 viewpoints](.agents/skills/wurld-place/SKILL.md#survey-sources-and-teven). [Survey sources and credits](legacy/public/credits.html).*
 
 ```js
 import { asset, params } from "wurld"

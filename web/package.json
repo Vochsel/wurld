@@ -7,6 +7,7 @@
   "scripts": {
     "prepare-engine": "node scripts/build-wasm.mjs && node scripts/build-library.mjs && node scripts/build-media.mjs && node scripts/build-explore.mjs",
     "explore": "node scripts/build-explore.mjs",
+    "sync:teven": "node scripts/sync-teven.mjs",
     "wasm": "node scripts/build-wasm.mjs",
     "library": "node scripts/build-library.mjs",
     "media": "node scripts/build-media.mjs",
@@ -14,7 +15,7 @@
     "build": "npm run prepare-engine && tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node test/parity.mjs && node test/smoke.mjs && node test/viewer.mjs && node test/landing.mjs",
+    "test": "node test/landscape.mjs && node test/parity.mjs && node test/smoke.mjs && node test/viewer.mjs && node test/landing.mjs",
     "parity": "node test/parity.mjs"
   },
   "devDependencies": {

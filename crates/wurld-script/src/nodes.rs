@@ -6288,6 +6288,21 @@ impl Surface {
 }
 
 typed_node!(
+    /// Centre lines of a graded site's watercourses at the water level, with width in metres. Wire to water_river with zero depth and smoothing.
+    SurveyChannels
+);
+impl SurveyChannels {
+    /// Library path to a WCH1 drainage network. Default "places/teven/survey/channels.bin".
+    pub fn path(self, value: impl Into<Text>) -> Self {
+        Self(self.0.set("path", value.into().0))
+    }
+    /// Select the main river. Turn off for the tributaries. Default true.
+    pub fn main(self, value: impl Into<Flag>) -> Self {
+        Self(self.0.set("main", value.into().0))
+    }
+}
+
+typed_node!(
     /// Mapped features of a legacy survey as curves: roads, creeks and paths as polylines, outlines such as greens and bunkers as polygons, and poles or pins as points. Tags become string attributes named `tag_\<key>`, and `feature` holds the map id.
     SurveyFeatures
 );
@@ -6315,6 +6330,43 @@ impl SurveyFeatures {
 }
 
 typed_node!(
+    /// The graded surface of a surveyed site, with turf, mowing directions, paving, bunker, bed and wet-bank masks and canopy height in metres on the same grid.
+    SurveyGrade
+);
+impl SurveyGrade {
+    /// Library path to a WGD1 terrain. Default "places/teven/survey/terrain.bin".
+    pub fn path(self, value: impl Into<Text>) -> Self {
+        Self(self.0.set("path", value.into().0))
+    }
+}
+
+typed_node!(
+    /// Tree and shrub placements including size, width, bearing, tint and variant. Use with copy_to_points and the matching tree forms.
+    SurveyPlanting
+);
+impl SurveyPlanting {
+    /// Library path to a WSP1 planting. Default "places/teven/survey/stands.bin".
+    pub fn path(self, value: impl Into<Text>) -> Self {
+        Self(self.0.set("path", value.into().0))
+    }
+}
+
+typed_node!(
+    /// Loads a named layer of built or planted geometry from a surveyed place, preserving repeated parts as instances.
+    SurveyStructure
+);
+impl SurveyStructure {
+    /// Library path to a WSM1 structure archive. Default "places/teven/survey/structures.bin".
+    pub fn path(self, value: impl Into<Text>) -> Self {
+        Self(self.0.set("path", value.into().0))
+    }
+    /// Name of the layer to load. Default "bridges".
+    pub fn layer(self, value: impl Into<Text>) -> Self {
+        Self(self.0.set("layer", value.into().0))
+    }
+}
+
+typed_node!(
     /// The measured ground of a legacy survey as a heightfield: the fine `near` grid in the middle, eased into the coarse `far` grid beyond it. Also brings the layers `canopy` (tree height in metres) and `cover` (land cover class) where the survey has them.
     SurveyTerrain
 );
@@ -6334,6 +6386,25 @@ impl SurveyTerrain {
     /// Width of the band at the edge of the near grid where it eases into the far grid, in metres. Unit: metres. Default 90. Range 1 to 1000.
     pub fn blend(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("blend", value.into().0))
+    }
+}
+
+typed_node!(
+    /// Reads a tree form from a survey archive, with its original limbs, instanced leaf sprays and flex weights. Copy it to surveyed points at the tree's measured scale and bearing.
+    SurveyTreeTemplate
+);
+impl SurveyTreeTemplate {
+    /// Library path to a WTR1 tree archive. Default "places/teven/survey/trees.bin".
+    pub fn path(self, value: impl Into<Text>) -> Self {
+        Self(self.0.set("path", value.into().0))
+    }
+    /// Template name in the survey, such as gum, camphor or rain. Default "camphor".
+    pub fn kind(self, value: impl Into<Text>) -> Self {
+        Self(self.0.set("kind", value.into().0))
+    }
+    /// Growth form of this species. Default 1. Range 1 to 2.
+    pub fn form(self, value: impl Into<Num>) -> Self {
+        Self(self.0.set("form", value.into().0))
     }
 }
 
@@ -8004,13 +8075,33 @@ impl Script {
     pub fn surface(&self) -> Surface {
         Surface(self.node("surface"))
     }
+    /// Centre lines of a graded site's watercourses at the water level, with width in metres. Wire to water_river with zero depth and smoothing.
+    pub fn survey_channels(&self) -> SurveyChannels {
+        SurveyChannels(self.node("survey_channels"))
+    }
     /// Mapped features of a legacy survey as curves: roads, creeks and paths as polylines, outlines such as greens and bunkers as polygons, and poles or pins as points. Tags become string attributes named `tag_\<key>`, and `feature` holds the map id.
     pub fn survey_features(&self) -> SurveyFeatures {
         SurveyFeatures(self.node("survey_features"))
     }
+    /// The graded surface of a surveyed site, with turf, mowing directions, paving, bunker, bed and wet-bank masks and canopy height in metres on the same grid.
+    pub fn survey_grade(&self) -> SurveyGrade {
+        SurveyGrade(self.node("survey_grade"))
+    }
+    /// Tree and shrub placements including size, width, bearing, tint and variant. Use with copy_to_points and the matching tree forms.
+    pub fn survey_planting(&self) -> SurveyPlanting {
+        SurveyPlanting(self.node("survey_planting"))
+    }
+    /// Loads a named layer of built or planted geometry from a surveyed place, preserving repeated parts as instances.
+    pub fn survey_structure(&self) -> SurveyStructure {
+        SurveyStructure(self.node("survey_structure"))
+    }
     /// The measured ground of a legacy survey as a heightfield: the fine `near` grid in the middle, eased into the coarse `far` grid beyond it. Also brings the layers `canopy` (tree height in metres) and `cover` (land cover class) where the survey has them.
     pub fn survey_terrain(&self) -> SurveyTerrain {
         SurveyTerrain(self.node("survey_terrain"))
+    }
+    /// Reads a tree form from a survey archive, with its original limbs, instanced leaf sprays and flex weights. Copy it to surveyed points at the tree's measured scale and bearing.
+    pub fn survey_tree_template(&self) -> SurveyTreeTemplate {
+        SurveyTreeTemplate(self.node("survey_tree_template"))
     }
     /// The tree tops of a legacy survey as points on the ground plane, with `height` and `crown` (crown radius) in metres and a stable `id`. Use `hf_project` to stand them on the ground.
     pub fn survey_trees(&self) -> SurveyTrees {

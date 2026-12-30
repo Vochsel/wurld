@@ -271,6 +271,25 @@ fn grass(rng: &mut Rng, p: &CoverParams, height: f32, radius: f32, count: usize,
             let base = Vec3::new(d.x, 0.0, d.y);
             let top = base + (Vec3::Y + tilt).normalize() * (height * rng.range(1.0, 1.35));
             let side = Vec3::Y.cross(tilt).normalize_or(Vec3::X) * (height * 0.006 * fat);
+            if coarse {
+                // A slender culm widens just beneath the grain and tapers
+                // to one point. Shared vertices keep the ear attached when
+                // the tip bows in the wind, even at a grazing angle.
+                let mut row = |t: f32, width: f32, light: f32| {
+                    let p = base.lerp(top, t);
+                    let half = side * width;
+                    let pigment = straw * light;
+                    (soup.point(p - half, pigment, t), soup.point(p + half, pigment, t))
+                };
+                let (a, b) = row(0.0, 0.8, 0.35);
+                let (c, d) = row(0.84, 0.52, 0.52);
+                let (e, f) = row(0.9, 1.33, 0.8);
+                let tip = soup.point(top, straw, 1.0);
+                soup.quad(a, b, d, c);
+                soup.quad(c, d, f, e);
+                soup.tri(e, f, tip);
+                continue;
+            }
             let (a, b) = (
                 soup.point(base - side, straw * 0.8, 0.0),
                 soup.point(base + side, straw * 0.8, 0.0),
@@ -954,6 +973,27 @@ mod tests {
                     }
                 }
                 assert!(regrowth && cut);
+            }
+        }
+    }
+
+    #[test]
+    fn rough_seed_heads_taper_from_the_same_vertices_as_the_stem() {
+        for lod in 0..=2 {
+            let geo = cook_geometry(&format!(
+                r#"{{"out": {{"type":"ground_cover", "params":{{"kind":"rough", "size":2, "lod":{lod}}}}}}}"#
+            ));
+            for clump in geo.instances.prototypes() {
+                for stem in (clump.num_prims() - 6..clump.num_prims()).step_by(3) {
+                    let base = clump.prim_points(stem);
+                    let ear = clump.prim_points(stem + 1);
+                    let tip = clump.prim_points(stem + 2);
+                    assert_eq!((base.len(), ear.len(), tip.len()), (4, 4, 3));
+                    assert_eq!([base[3], base[2]], ear[..2]);
+                    assert_eq!([ear[3], ear[2]], tip[..2]);
+                    let [a, b, c] = [tip[0], tip[1], tip[2]].map(|i| clump.positions()[i as usize]);
+                    assert!(a.distance(b) < 0.4 * (c.y - a.y));
+                }
             }
         }
     }

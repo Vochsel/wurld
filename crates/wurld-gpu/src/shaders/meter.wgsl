@@ -54,14 +54,18 @@ fn fs_meter(in: ScreenOut) -> @location(0) vec4<f32> {
         below = next;
     }
     // Nothing counts as darker than six stops under the highlights.
-    let least = bright - 6.0;
+    // The ACES shoulder has room for glints and low, backlit cloud.
+    // Let open shadows on land influence the meter a little longer.
+    let headroom = frame.grade.w * low_daylight();
+    let least = bright - 6.0 - 0.8 * headroom;
     var sum = 0.0;
     var weights = 0.0;
     for (var i = 0; i < BINS; i++) {
         sum += max(stops[i], weight[i] * least);
         weights += weight[i];
     }
-    var gain = GREY * min(exp2(-sum / weights), min(7.0 * exp2(-bright), 3.5 * exp2(-upper)));
+    let limit = min(7.0 * exp2(-bright), 3.5 * exp2(-upper));
+    var gain = GREY * min(exp2(-sum / weights), (1.0 + 0.38 * headroom) * limit);
     // Scenes dimmer than a sunny day are followed half of the way: dusk stays dusk.
     if gain > DAYLIGHT {
         gain = DAYLIGHT * sqrt(gain / DAYLIGHT);
