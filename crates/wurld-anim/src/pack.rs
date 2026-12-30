@@ -10,7 +10,11 @@
 
 use crate::skin::{BONE_INDEX, BONE_WEIGHT};
 use serde::{Deserialize, Serialize};
-use wurld_core::{Clip, Geometry, Joint, Material, Quat, Skeleton, Track, Trs, Vec2, Vec3, Vec4, names};
+use std::sync::Arc;
+use wurld_core::{
+    AttribClass, Clip, Geometry, Joint, Material, PrimKind, Quat, Skeleton, StrColumn, Track, Trs, Vec2, Vec3, Vec4,
+    names,
+};
 
 /// Who made a file and what may be done with it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -462,7 +466,7 @@ impl Character {
         geo.prims_mut().set_constant_str(names::MATERIAL, &material);
         geo.materials.insert(
             material.clone(),
-            std::sync::Arc::new(Material {
+            Arc::new(Material {
                 name: material,
                 base_color: Vec3::ONE,
                 roughness: 0.75,
@@ -471,6 +475,64 @@ impl Character {
         );
         geo
     }
+}
+
+/// Separate the undyed body from clothing on a Rocketbox mesh from
+/// [`Character::geometry`]. Run once after dyeing and before attaching trim
+/// or posing. Leave custom meshes with other materials or corners alone.
+pub fn shade_rocketbox(geo: &mut Geometry, original: &[Vec3], fabric: Arc<Material>) {
+    let Some(dyed) = geo.points().get::<Vec3>(names::CD) else {
+        return;
+    };
+    if dyed.len() != original.len()
+        || geo.materials.len() != 1
+        || !geo.materials.keys().any(|k| k.starts_with("character/rocketbox/"))
+        || !geo.instances.is_empty()
+        || geo.attribs(AttribClass::Vertex).names().next().is_some()
+        || !geo.prims().names().eq([names::MATERIAL])
+    {
+        return;
+    }
+    // Dyeing copies uncovered samples exactly. This includes the original
+    // facial detail and distinguishes a gloved hand without a skin-tone test.
+    let bare: Vec<_> = original.iter().zip(dyed).map(|(a, b)| a == b).collect();
+    let mut out = Geometry::new();
+    *out.points_mut() = geo.points().clone();
+    *out.attribs_mut(AttribClass::Detail) = geo.attribs(AttribClass::Detail).clone();
+    // Keep the point stream and winding intact. Two stable runs let the
+    // actor batch draw the clothes and any following fabric trim together.
+    let mut covered = Vec::new();
+    for i in 0..geo.num_prims() {
+        let tri = geo.prim_points(i);
+        if geo.prim_kind(i) != PrimKind::Polygon || tri.len() != 3 {
+            return;
+        }
+        if tri.iter().filter(|&&p| bare[p as usize]).count() >= 2 {
+            out.add_polygon(tri);
+        } else {
+            covered.push(i);
+        }
+    }
+    let skin = Material {
+        // The atlas reaches 0.74 linear red on a hand in the sports kit.
+        // Attenuate through the material, keeping the baked detail in Cd.
+        base_color: Vec3::new(0.60, 0.51, 0.45),
+        roughness: 0.55,
+        ior: 1.42,
+        scatter_radius: Vec3::new(0.0024, 0.0010, 0.0006),
+        ..Material::named("rocketbox/skin")
+    };
+    let mut materials = StrColumn::constant(out.num_prims(), &skin.name);
+    for i in covered {
+        out.add_polygon(geo.prim_points(i));
+        materials.push(&fabric.name);
+    }
+    out.prims_mut()
+        .insert(names::MATERIAL, materials.into_column())
+        .expect("one material per triangle");
+    out.materials.insert(skin.name.clone(), Arc::new(skin));
+    out.materials.insert(fabric.name.clone(), fabric);
+    *geo = out;
 }
 
 /// Clips that share a skeleton's joint names.
@@ -715,6 +777,39 @@ mod tests {
                 .iter()
                 .all(|w| (w.x - 1.0).abs() < 1e-6)
         );
+    }
+
+    #[cfg(feature = "samples")]
+    #[test]
+    fn dressing_keeps_the_point_stream_and_triangle_winding_at_each_lod() {
+        let figure = crate::library::character("rocketbox/male-adult-01").unwrap();
+        for lod in 0..figure.lods.len() {
+            let source = figure.geometry(lod);
+            let mut dyed = source.clone();
+            for (p, colour) in source
+                .positions()
+                .iter()
+                .zip(dyed.points_mut().get_mut::<Vec3>(names::CD).unwrap())
+            {
+                if p.y < 1.0 {
+                    *colour = Vec3::Y;
+                }
+            }
+            let before = dyed.clone();
+            let original = source.points().get::<Vec3>(names::CD).unwrap();
+            shade_rocketbox(&mut dyed, original, Arc::new(Material::named("cloth")));
+            dyed.validate().unwrap();
+            assert_eq!(dyed.points(), before.points());
+            let triangles = |g: &Geometry| {
+                let mut faces = g.vertex_points().as_chunks::<3>().0.to_vec();
+                faces.sort_unstable();
+                faces
+            };
+            assert_eq!(triangles(&dyed), triangles(&source));
+            let mut runs: Vec<_> = dyed.prims().strings(names::MATERIAL).unwrap().iter().collect();
+            runs.dedup();
+            assert_eq!(runs, ["rocketbox/skin", "cloth"]);
+        }
     }
 
     #[test]

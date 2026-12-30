@@ -187,7 +187,14 @@ impl Kit {
                 if cap > 0.0 {
                     fitted.push((i, p - Vec3::new(side * 0.008, 0.003, 0.0) * cap));
                 }
-                colors[i] = self.shirt * if v > 0.584 { 0.52 + 0.65 * light } else { 0.25 + light };
+                // The cuff doubles back onto the arm at the last row.
+                // Keep a lit lip against the shadow inside the sleeve.
+                let cuff = if v > 0.584 {
+                    (0.64 + 0.65 * light) * (1.0 - 0.55 * smoothstep(0.596, 0.605, v))
+                } else {
+                    0.25 + light
+                };
+                colors[i] = self.shirt * cuff;
             } else if leg_or_arm && v < 0.25 && (0.44..0.99).contains(&p.y) {
                 // The hem folds back inside the shorts. A shallow diagonal
                 // crease runs up from the inside of the knee to the pocket.
@@ -210,13 +217,21 @@ impl Kit {
                     let tuck = Vec3::new((side * 0.107 - p.x) * 0.085, 0.011, (0.012 - p.z) * 0.053);
                     fitted.push((i, p + tuck * lift));
                 }
-                colors[i] = self.bottom * ((0.31 + 1.15 * light) * hem * (1.0 + 0.09 * pull * crease));
+                // The shirt hangs over the waistband down to y = 0.89.
+                // Its near-contact shadow is finer than the sun shadow map.
+                let waist = 1.0 - 0.36 * smoothstep(0.805, 0.90, p.y);
+                colors[i] = self.bottom * ((0.31 + 1.15 * light) * hem * waist * (1.0 + 0.13 * pull * crease));
             } else if (0.22..0.44).contains(&u) && (0.88..1.58).contains(&p.y) {
                 // Small folds collect at the waist. They live in the rest
                 // mesh so the skinning moves them with the fabric.
-                let fold = sin(53.0 * p.y + 11.0 * p.x - 9.0 * p.z) * smoothstep(1.28, 1.02, p.y);
-                *n = (*n + Vec3::Y * (0.22 * fold)).normalize_or(*n);
-                colors[i] = self.shirt * ((0.24 + light) * (1.0 + 0.085 * fold));
+                let gather = smoothstep(1.25, 1.03, p.y) * smoothstep(0.89, 0.98, p.y);
+                let phase = 42.0 * (p.y - 1.0) + 9.0 * p.x - 6.0 * p.z;
+                // A fold's deepest recess is a quarter turn from its steepest slope.
+                *n = (*n + Vec3::Y * (0.31 * gather * cos(phase))).normalize_or(*n);
+                let underarm =
+                    smoothstep(0.08, 0.17, p.x.abs()) * smoothstep(1.26, 1.35, p.y) * smoothstep(1.43, 1.37, p.y);
+                let shade = 1.0 - 0.24 * underarm - 0.17 * gather * sin(phase);
+                colors[i] = self.shirt * ((0.24 + light) * shade);
             } else if (0.04..0.103).contains(&p.y) && (0.026..0.115).contains(&p.z) {
                 // Shadow on the tongue between the raised eyelets.
                 let tongue = if side > 0.0 { 0.467 } else { 0.20 };
@@ -300,14 +315,14 @@ impl Trim {
             }
         }
         // A curved peak, downturned at the sides and deeper in the middle.
-        for row in 0..=2 {
+        for (row, shade) in [0.72, 1.0, 0.62].into_iter().enumerate() {
             let t = row as f32 * 0.5;
             for i in 0..=16 {
                 let u = (i as f32 - 8.0) / 8.0;
                 let edge = u * u;
-                let z = 0.52 * (1.0 - edge * 0.89).sqrt() + t * (0.275 - 0.14 * edge);
-                let p = point(-u * (0.425 + 0.025 * t), 0.092 - 0.08 * edge - 0.029 * t, z);
-                self.point(p, joint, hat * if row == 2 { 0.64 } else { 1.0 });
+                let z = 0.52 * (1.0 - edge * 0.89).sqrt() + t * (0.31 - 0.155 * edge);
+                let p = point(-u * (0.425 + 0.025 * t), 0.086 - 0.093 * edge - 0.038 * t, z);
+                self.point(p, joint, hat * shade);
             }
             if row > 0 {
                 self.stitch(self.geo.num_points() as u32 - 34, 17, false);
@@ -401,16 +416,16 @@ fn dress(c: &mut Cook) -> CookResult {
     parts.points_mut().set(BONE_WEIGHT, vec![Vec4::X; n])?;
     let name = "golf/apparel";
     parts.prims_mut().set_constant_str(names::MATERIAL, name);
-    parts.materials.insert(
-        name.into(),
-        Arc::new(Material {
-            name: name.into(),
-            base_color: Vec3::ONE,
-            roughness: 0.85,
-            double_sided: true,
-            ..Default::default()
-        }),
-    );
+    let fabric = Arc::new(Material {
+        base_color: Vec3::splat(0.70),
+        roughness: 0.86,
+        sheen: 0.045,
+        sheen_roughness: 0.66,
+        double_sided: true,
+        ..Material::named(name)
+    });
+    wurld_anim::pack::shade_rocketbox(&mut out, original, fabric.clone());
+    parts.materials.insert(name.into(), fabric);
     out.merge(&parts)?;
     Ok(out.into())
 }
@@ -492,7 +507,7 @@ mod tests {
                 r#"{{
                     "body": {{"type":"character_load","params":{{"id":"{id}"}}}},
                     "rig": {{"type":"skeleton_load","params":{{"id":"{id}"}}}},
-                    "out": {{"type":"golf_apparel","inputs":{{"geometry":"body","skeleton":"rig"}},"params":{{"headwear":"{style}"}}}}
+                    "out": {{"type":"golf_apparel","inputs":{{"geometry":"body","skeleton":"rig"}},"params":{{"headwear":"{style}","glove":true}}}}
                 }}"#
             ));
             let n = body.num_points();
@@ -518,6 +533,28 @@ mod tests {
             }
             assert_eq!(indices[n].x, face);
             assert_eq!(weights[n], Vec4::X);
+            let materials = dressed.prims().strings(names::MATERIAL).unwrap();
+            let mut runs: Vec<_> = materials.iter().collect();
+            runs.dedup();
+            assert_eq!(runs, ["rocketbox/skin", "golf/apparel"]);
+            for (joint, expected) in [
+                ("Head", "rocketbox/skin"),
+                ("R Hand", "rocketbox/skin"),
+                ("L Hand", "golf/apparel"),
+            ] {
+                let bone = original.skeleton.joint_index(joint).unwrap() as f32;
+                let mut count = 0;
+                for i in 0..body.num_prims() {
+                    if dressed.prim_points(i).iter().all(|&point| {
+                        let p = point as usize;
+                        indices[p][weights[p].max_position()] == bone
+                    }) {
+                        assert_eq!(materials.get(i), expected);
+                        count += 1;
+                    }
+                }
+                assert!(count > 0);
+            }
             let mut pose = rest_pose(&original.skeleton);
             pose.local[face as usize].translation.y += 0.1;
             let posed = skin_with(
