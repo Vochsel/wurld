@@ -12,11 +12,9 @@ use wurld_core::{Aabb, Geometry, PrimKind, Vec2, Vec3, names};
 const CELL: f32 = 4.0;
 const SIDE: usize = 16;
 const SLOTS: usize = SIDE * SIDE;
-const REACH: f32 = 15.0;
-// The largest travel margin of a cached view is 15 m. A low instance
-// budget thins every cell equally, never just the last ones in a window.
-const RINGS: i32 = 8;
-const WINDOW: usize = (2 * RINGS + 1) as usize * (2 * RINGS + 1) as usize;
+const INNER: f32 = 15.0;
+const REACH: f32 = 27.0;
+const MAX_MARGIN: f32 = 15.0;
 type Key = (i32, i32);
 
 #[derive(Default)]
@@ -24,6 +22,7 @@ pub(crate) struct Grass {
     fields: Vec<Field>,
     library: Library,
     window: Option<([i32; 3], i32)>,
+    reach: f32,
     per_cell: usize,
 }
 
@@ -56,7 +55,14 @@ struct Field {
     bins: HashMap<Key, Bin>,
     // A single large polygon must not allocate a grid across the world.
     large: Bin,
-    cells: HashMap<Key, Vec<Plant>>,
+    cells: HashMap<Key, Cell>,
+}
+
+struct Cell {
+    // Outside the inner window the only possible survivors are the
+    // longest-lived seed heads. A change of tier preserves their roots.
+    distant: bool,
+    plants: Vec<Plant>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -75,6 +81,19 @@ enum Cut {
 
 fn key(p: Vec3) -> Key {
     ((p.x / CELL).floor() as i32, (p.z / CELL).floor() as i32)
+}
+
+fn rank(id: u32) -> f32 {
+    unit_f32(mix32(id ^ 93))
+}
+
+// Retain a thin fringe of seed heads over a much larger area than the
+// short leaves. The mean square radius controls the total number drawn.
+fn rough_end(rank: f32) -> f32 {
+    let q = 1.0 - rank;
+    let q2 = q * q;
+    let q4 = q2 * q2;
+    9.5 + 6.5 * q2 + (REACH - 16.0) * q4 * q4 * q2
 }
 
 impl Field {
@@ -141,7 +160,7 @@ impl Field {
     // One jittered sample per stratum, evaluated against the same triangle
     // fan as Geometry::tri_mesh. Neither density nor the seed depends on
     // the resolution or diagonal of the height-field mesh.
-    fn plant(&self, cell: Key, library: &Library, per_cell: usize) -> Vec<Plant> {
+    fn plant(&self, cell: Key, library: &Library, per_cell: usize, distant: bool) -> Vec<Plant> {
         let mut filled = [false; SLOTS];
         let mut plants = Vec::new();
         let corner = Vec2::new(cell.0 as f32, cell.1 as f32) * CELL;
@@ -150,6 +169,9 @@ impl Field {
         let points = self.ground.points();
         let turf = points.get::<f32>("turf_density");
         let rough = points.get::<f32>("rough_density");
+        if distant && (rough.is_none() || library.rough.is_empty()) {
+            return plants;
+        }
         let fill = points.get::<f32>("rough_fill").or(rough);
         let height = points.get::<f32>("turf_height");
         let colours = points.get::<Vec3>(names::CD);
@@ -179,6 +201,14 @@ impl Field {
                             continue;
                         }
                         let id = mix32(seed ^ slot as u32);
+                        let stem = mix32(id ^ 107);
+                        // Reject the shorter plants before barycentrics or
+                        // interpolation. The decision is per slot, so all
+                        // triangles overlapping the same slot can skip it.
+                        if distant && rough_end(rank(stem)) <= INNER {
+                            filled[slot] = true;
+                            continue;
+                        }
                         let jitter = Vec2::new(unit_f32(id), unit_f32(mix32(id ^ 17))) * 0.88 + 0.06;
                         let at = corner + (Vec2::new(x as f32, z as f32) + jitter) * (CELL / SIDE as f32);
                         let delta = at - horizontal(a);
@@ -196,7 +226,9 @@ impl Field {
                         // flowering stalks and put a denser mat of shorter
                         // leaves between them, all within the same budget.
                         let bunch = roll >= cut && roll < cut + 0.48 * wild;
-                        let growth = if roll < cut {
+                        let growth = if distant {
+                            None
+                        } else if roll < cut {
                             Some(Cut::Mown)
                         } else if roll < cut + fill.map_or(0.0, sample).clamp(0.0, 1.0) {
                             Some(Cut::Understorey)
@@ -223,9 +255,7 @@ impl Field {
                         }
                         // A stem grows through the understorey. Vary its
                         // bearing independently without moving either root.
-                        if bunch
-                            && let Some(plant) = library.place(mix32(id ^ 107), point, normal, tall, colour, Cut::Rough)
-                        {
+                        if bunch && let Some(plant) = library.place(stem, point, normal, tall, colour, Cut::Rough) {
                             plants.push(plant);
                         }
                     }
@@ -239,16 +269,19 @@ impl Field {
 impl Library {
     fn place(&self, id: u32, at: Vec3, n: Vec3, height: f32, tint: Vec3, growth: Cut) -> Option<Plant> {
         let random = |seed| unit_f32(mix32(id ^ seed));
-        let rank = random(93);
+        let rank = rank(id);
+        let q = 1.0 - rank;
+        let q2 = q * q;
+        let q4 = q2 * q2;
         let (choices, end, stretch, pigment) = match growth {
             Cut::Mown => (&self.turf, 12.0 - 6.0 * rank, 1.0, Vec3::ONE),
-            Cut::Rough => (&self.rough, REACH - 5.0 * rank, 1.0, Vec3::ONE),
+            Cut::Rough => (&self.rough, rough_end(rank), 1.0, Vec3::ONE),
             // The turf prototype has fine, numerous young shoots. Let them
-            // grow to 6–11 cm under the coarser, widely spaced seed heads.
+            // grow to 6–9 cm under the coarser, widely spaced seed heads.
             Cut::Understorey => (
                 &self.turf,
-                10.0 - 4.5 * rank,
-                1.88 + 1.41 * random(59),
+                5.7 + 4.6 * q2 + 4.7 * q4 * q4,
+                1.78 + 1.06 * random(59),
                 Vec3::new(1.04, 0.86, 0.75),
             ),
         };
@@ -328,7 +361,15 @@ impl Grass {
             .iter()
             .map(|g| 1 + usize::from(g.points().has("rough_density")))
             .sum();
-        let per_cell = (spare / WINDOW / layers.max(1)).min(SLOTS);
+        // Leave the smaller window and its full density to a mown lawn.
+        // Even if every root grows, both tiers fit the instance budget.
+        self.reach = if !self.library.rough.is_empty() && ground.iter().any(|g| g.points().has("rough_density")) {
+            REACH
+        } else {
+            INNER
+        };
+        let rings = ((self.reach + MAX_MARGIN) / CELL).ceil() as usize;
+        let per_cell = (spare / (2 * rings + 1).pow(2) / layers.max(1)).min(SLOTS);
         if self.library.prototypes.is_empty() || per_cell == 0 {
             return;
         }
@@ -350,14 +391,14 @@ impl Grass {
             return;
         }
         let centre = (eye / CELL).floor();
-        let rings = (((REACH + margin) / CELL).ceil() as i32).min(RINGS);
+        let rings = ((self.reach + margin.clamp(0.0, MAX_MARGIN)) / CELL).ceil() as i32;
         let window = (centre.as_ivec3().to_array(), rings);
         if self.window.replace(window) == Some(window) {
             return;
         }
         let snap = (centre + Vec3::splat(0.5)) * CELL;
         // The eye can be half the cell diagonal from its snapped centre.
-        let pad = rings as f32 * CELL - REACH + 0.5 * 3.0_f32.sqrt() * CELL;
+        let pad = rings as f32 * CELL - self.reach + 0.5 * 3.0_f32.sqrt() * CELL;
         let templates = &self.library.prototypes;
         for p in templates {
             let draw = &mut draws[p.draw];
@@ -365,7 +406,7 @@ impl Grass {
             draw.places.truncate(p.instances);
             draw.chunks.truncate(p.chunks);
             draw.roots.truncate(p.roots);
-            draw.grass_end = draw.grass_end.max(REACH);
+            draw.grass_end = draw.grass_end.max(if p.height < 0.07 { INNER } else { self.reach });
         }
         let mut spans = vec![(0, Aabb::EMPTY, 0.0f32); templates.len()];
         for field in &mut self.fields {
@@ -377,17 +418,34 @@ impl Grass {
                         .bins
                         .get(&cell)
                         .map_or(field.large.bounds, |b| b.bounds.union(&field.large.bounds));
-                    if bounds.is_empty() || snap.distance(snap.clamp(bounds.min, bounds.max)) > REACH + pad {
+                    if bounds.is_empty() {
                         continue;
                     }
-                    let plants = field
+                    // A single polygon can span many cells. Intersect the
+                    // terrain's vertical range with this cell's footprint.
+                    let offset = (Vec2::new(x as f32, z as f32).abs() - Vec2::splat(0.5)).max(Vec2::ZERO) * CELL;
+                    let dy = snap.y - snap.y.clamp(bounds.min.y, bounds.max.y);
+                    let distance2 = offset.length_squared() + dy * dy;
+                    if distance2 > (self.reach + pad) * (self.reach + pad) {
+                        continue;
+                    }
+                    let distant = distance2 > (INNER + pad) * (INNER + pad);
+                    let cached = field
                         .cells
                         .remove(&cell)
-                        .unwrap_or_else(|| field.plant(cell, &self.library, self.per_cell));
+                        .filter(|c| c.distant == distant)
+                        .unwrap_or_else(|| Cell {
+                            distant,
+                            plants: field.plant(cell, &self.library, self.per_cell, distant),
+                        });
+                    if cached.plants.is_empty() {
+                        next.insert(cell, cached);
+                        continue;
+                    }
                     for (span, p) in spans.iter_mut().zip(templates) {
                         *span = (draws[p.draw].instances.len(), Aabb::EMPTY, 0.0);
                     }
-                    for plant in &plants {
+                    for plant in &cached.plants {
                         let raw = &plant.raw;
                         let at = Vec3::new(raw.rows[0][3], raw.rows[1][3], raw.rows[2][3]);
                         if at.distance_squared(snap) > (raw.detail[1] + pad) * (raw.detail[1] + pad) {
@@ -421,7 +479,7 @@ impl Grass {
                             children: 0..0,
                         });
                     }
-                    next.insert(cell, plants);
+                    next.insert(cell, cached);
                 }
             }
             field.cells = next;
@@ -465,6 +523,42 @@ mod tests {
     }
 
     #[test]
+    fn the_outer_cache_keeps_exactly_the_same_long_stems() {
+        let field = plot("rough_density", 1.0, 1.0);
+        let lib = library();
+        for cell in [(-2, 0), (0, 0), (1, -5)] {
+            for budget in [19, SLOTS] {
+                let near = field.plant(cell, &lib, budget, false);
+                let far = field.plant(cell, &lib, budget, true);
+                let stems: Vec<_> = near.into_iter().filter(|p| p.raw.detail[1] > INNER).collect();
+                assert_eq!(far, stems);
+                assert!(far.iter().all(|p| p.prototype == 1));
+            }
+        }
+        assert!(
+            field
+                .plant((0, 0), &lib, SLOTS, true)
+                .iter()
+                .any(|p| p.raw.detail[1] > 21.0)
+        );
+        assert!(plot("rough_fill", 1.0, 1.0).plant((0, 0), &lib, SLOTS, true).is_empty());
+    }
+
+    #[test]
+    fn extended_stalk_range_limits_total_visible_area() {
+        assert_eq!(rough_end(0.0), REACH);
+        let mut area = 0.0;
+        for i in 0..1024 {
+            let end = rough_end(i as f32 / 1024.0);
+            assert!((9.5..=REACH).contains(&end));
+            area += end * end;
+        }
+        // Previous uniform 10–15 m distribution averaged 158.33 m²
+        // before the common factor of pi. Keep growth below 15%.
+        assert!(area / 1024.0 <= 182.0);
+    }
+
+    #[test]
     fn only_enabled_surfaces_grow_and_the_mask_can_stop_growth() {
         let lib = library();
         for (name, density, height) in [
@@ -472,17 +566,17 @@ mod tests {
             ("turf_density", 0.0, 1.0),
             ("rough_density", 1.0, 0.0),
         ] {
-            assert!(plot(name, density, height).plant((0, 0), &lib, SLOTS).is_empty());
+            assert!(plot(name, density, height).plant((0, 0), &lib, SLOTS, false).is_empty());
         }
-        let rough = plot("rough_density", 1.0, 1.0).plant((0, 0), &lib, SLOTS);
+        let rough = plot("rough_density", 1.0, 1.0).plant((0, 0), &lib, SLOTS, false);
         assert!(rough.len() > SLOTS && rough.len() < SLOTS * 2);
         assert!(rough.iter().any(|p| p.prototype == 1));
         assert!(rough.iter().any(|p| p.prototype == 0));
-        let fill = plot("rough_fill", 1.0, 1.0).plant((0, 0), &lib, SLOTS);
+        let fill = plot("rough_fill", 1.0, 1.0).plant((0, 0), &lib, SLOTS, false);
         assert_eq!(fill.len(), SLOTS);
         assert!(fill.iter().all(|p| p.prototype == 0 && p.raw.anchor[3] > 0.075));
         assert!(fill.iter().all(|p| rough.contains(p)));
-        let taller = plot("rough_density", 1.0, 2.0).plant((0, 0), &lib, SLOTS);
+        let taller = plot("rough_density", 1.0, 2.0).plant((0, 0), &lib, SLOTS, false);
         assert_eq!(rough.len(), taller.len());
         for (a, b) in rough.iter().zip(&taller) {
             assert_eq!(a.raw.anchor[..3], b.raw.anchor[..3]);
@@ -495,12 +589,12 @@ mod tests {
         let field = plot("turf_density", 1.0, 1.0);
         assert!(field.bins.is_empty());
         let lib = library();
-        let a = field.plant((-1, 0), &lib, SLOTS);
-        let b = field.plant((0, 0), &lib, SLOTS);
+        let a = field.plant((-1, 0), &lib, SLOTS, false);
+        let b = field.plant((0, 0), &lib, SLOTS, false);
         assert_eq!((a.len(), b.len()), (SLOTS, SLOTS));
         assert!(a.iter().all(|p| p.raw.anchor[0] < 0.0));
         assert!(b.iter().all(|p| p.raw.anchor[0] >= 0.0));
-        let sparse = field.plant((-1, 0), &lib, 41);
+        let sparse = field.plant((-1, 0), &lib, 41, false);
         assert_eq!(sparse.len(), 41);
         assert!(sparse.iter().all(|p| a.contains(p)));
     }
@@ -520,14 +614,14 @@ mod tests {
         points.set("rough_density", vec![0.0f32, 0.0, 1.0, 1.0]).unwrap();
         let field = Field::new(Arc::new(ground));
         let lib = library();
-        let all = field.plant((0, 0), &lib, SLOTS);
+        let all = field.plant((0, 0), &lib, SLOTS, false);
         let mut shoots = all.iter().filter(|p| p.prototype == 0);
         assert_eq!(shoots.clone().count(), SLOTS);
         assert!(shoots.clone().any(|p| p.raw.anchor[3] > 0.075));
         assert!(shoots.any(|p| p.raw.anchor[3] < 0.075));
         // Every stalk is rooted within that lower layer, and a smaller
         // budget leaves the surviving pairs together.
-        let reduced = field.plant((0, 0), &lib, 53);
+        let reduced = field.plant((0, 0), &lib, 53, false);
         assert!((53..=106).contains(&reduced.len()));
         assert!(reduced.iter().all(|p| all.contains(p)));
         for stem in reduced.iter().filter(|p| p.prototype == 1) {

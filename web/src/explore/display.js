@@ -3,6 +3,9 @@
 // Share the same ACEScg conversion and SDR output as the WebGPU viewer.
 import { Data3DTexture, LinearFilter, NoColorSpace } from 'three'
 import cubeUrl from '../../../crates/wurld-gpu/src/aces-sdr.rgba?url'
+import camera from '../../../crates/wurld-gpu/src/aces-camera.json'
+
+const [gain, turfCompression] = camera
 
 const response = await fetch(cubeUrl)
 if (!response.ok) throw new Error(`Cannot load the display transform (${response.status})`)
@@ -26,10 +29,10 @@ export const display = /* glsl */ `
     float y = dot(c, vec3(.2126, .7152, .0722));
     vec2 green = (c.gg - c.rb) / max(y, .001);
     float turf = smoothstep(.015, .245, green.x) * smoothstep(.08, .62, green.y);
-    c = mix(vec3(y), c, .98 - .17 * turf);
+    c = mix(vec3(y), c, .98 - ${turfCompression} * turf);
     // Camera calibration, in front of the OCIO view. The older shoulder
     // landed middle grey higher than ACES SDR at the same exposure.
-    c *= 1.83;
+    c *= ${gain};
     vec3 pos = clamp(log2(1. + 64. * c) / 13., 0., 1.);
     vec3 dim = vec3(textureSize(uAces, 0));
     return texture(uAces, (pos * (dim - 1.) + .5) / dim).rgb;

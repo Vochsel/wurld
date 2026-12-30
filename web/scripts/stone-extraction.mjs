@@ -25,10 +25,56 @@ export function stoneExtraction(source) {
         replace(mesh, mesh + '\n        m.name = m.material.name = k')
         return code
       }
+      // Run the seeded cast and the stationary branches at the authored
+      // tee, pin and veranda sites. The graph plays its own captures.
+      // Walkers take their equipment with them, so skip moving roots.
+      if (id === join(engine, 'golf.js')) {
+        const section = (from, to) => {
+          const a = code.indexOf(from), b = code.indexOf(to)
+          if (a < 0 || b <= a || a !== code.lastIndexOf(from) || b !== code.lastIndexOf(to))
+            this.error('Missing unique golf section ' + from + ' to ' + to)
+          return code.slice(a, b)
+        }
+        // Keep the random draws for the entire cast, including walkers.
+        // Each group advances the sequence used by the next bag.
+        return [
+          section('import * as THREE', '  const contact = shades('),
+          section('  const BAG = [', '  const walkers = all.filter('),
+          section('  function puttingLine(', '  // The close lens follows'),
+          `  const sites = []
+  W.actorSites = []
+  function actor(p, x, z, yaw, extra) {
+    W.actorSites.push({ hole: p.hole, group: p.do, i: p.i, x, z, yaw, size: p.look.size, ...extra })
+  }
+  function cart(p, x, z, yaw) {
+    const pull = p.do === 'swing' && !p.i
+    sites.push({ x, z, yaw, pull, colour: pull ? 0x233552 : BAG[p.bag] })
+  }
+  function watch(p, x, z, bx, bz) {`,
+          section('    const a = facing(bx - x', '    const eye = base'),
+          `    actor(p, x, z, a, { left: (bx - x) * Math.cos(a) < (bz - z) * Math.sin(a) })
+  }
+  function shot(p, bx, bz, dx, dz, t, dt, putt = false) {
+    const chipping = p.do === 'chip'`,
+          section('    const scale = p.look.size,', '    const by = y('),
+          section('    const yaw = facing(-dz', '    const victory = putt'),
+          `    actor(p, x, z, yaw, { dx, dz, line: p.h })
+  }
+  const time = 0, dt = 0`,
+          section('    for (const p of all) {\n      const {', '        crew.draw(p, x, y, z, angle'),
+          '        actor(p, x, z, angle, { y })',
+          section("      } else if (p.do === 'swing')", "      } else if (p.do === 'walk')"),
+          `    }
+  }
+  return sites
+}`,
+        ].join('\n')
+      }
       // Keep dress in charge of the order of all the plantings and the
       // bridges' deck height function. Split the batches before merging
       // so a second walk of W.scene cannot import these objects twice.
       if (id === join(teven, 'dress.js')) {
+        replace('W.crowd = golfers(W, [', 'W.trolleySites = golfers(W, [')
         replace('const deckY = crossing(B, ground)', `const deck = builder(), bank = builder()
   const deckY = crossing(deck, ground)`)
         replace('bridgeBanks(B, ground, plantings)', 'bridgeBanks(bank, ground, plantings)')

@@ -37,7 +37,7 @@ struct VertexOut {
     // How much rougher than its material: a card that stands for many leaves has no one glint.
     @location(6) rougher: f32,
     @location(7) @interpolate(flat) lod_fade: f32,
-    @location(8) @interpolate(flat) plant_height: f32,
+    @location(8) @interpolate(flat) plant_height: f32, // Negative for a sward blade.
     @location(9) sprig_uv: vec3<f32>,
     // Sky and sun visibility, then sprig phase or bark height above the root.
     @location(10) crown: vec3<f32>,
@@ -64,10 +64,18 @@ fn vs_reflected(in: VertexIn) -> VertexOut {
     return mesh_vertex(in, true);
 }
 
+// Noise with a rougher recessed phase is the porous stone finish.
+// Its ordered bedding axes follow the block. Surface weathering follows
+// the water and gravity, irrespective of the angle of the bed.
+fn porous_stone() -> bool {
+    return material.pattern_i.x == 1u && material.pattern_b.z < 0.5 &&
+        material.pattern_b.x < 0.0 && material.pattern_b.y > material.params.x;
+}
+
 fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     let origin = vec3<f32>(in.m0.w, in.m1.w, in.m2.w);
     var eye = frame.camera.xyz;
-    if reflected { eye.y = 2.0 * frame.mirror.x - eye.y; }
+    if reflected { eye -= 2.0 * above_mirror(eye) * mirror_normal(); }
     let pixels = select(frame.wind_time.w, frame.mirror.z, reflected);
     let scale = detail_scale(in.detail, origin, eye, pixels, in.anchor.w);
     let p = vec4<f32>(in.position * scale, 1.0);
@@ -76,13 +84,13 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     var bend = vec3<f32>(0.0);
     var blade_tip = 0.0;
     if in.detail.x < 0.0 {
-        let blade = sward_blade(in.position, in.normal, in.m0, in.m1, in.m2, in.detail.x, in.anchor.w);
+        let blade = sward_blade(in.position, in.normal, in.m0, in.m1, in.m2, in.detail.x, in.anchor.w, scale.y);
         bend = blade.bend;
         blade_tip = blade.tip;
         rest += bend * p.y;
         // Tips bleach from green through ochre, leaving the sheath in shade.
-        let straw = in.color.g * vec3<f32>(1.37, 1.08, 0.44);
-        pigment = mix(pigment, straw, blade.dry * (1.0 - 0.56 * frame.effects.w)) * blade.lift;
+        let straw = in.color.g * vec3<f32>(1.46, 1.14, 0.42);
+        pigment = mix(pigment, straw, blade.dry * (1.0 - 0.64 * frame.effects.w)) * blade.lift;
     }
     let bands = wind_bands(in.anchor, frame.wind, frame.wind_time.x, frame.camera.xyz, frame.proj.y);
     let world = rest + wind_offset(rest, in.anchor, frame.wind, frame.wind_time.x, frame.camera.w, bands);
@@ -104,6 +112,12 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     }
     out.world = world;
     out.object = in.position;
+    if porous_stone() {
+        // Local metres, including the dimensions of each placed rock.
+        // Phase follows the block through translation and rotation.
+        let size = sqrt(in.m0.xyz * in.m0.xyz + in.m1.xyz * in.m1.xyz + in.m2.xyz * in.m2.xyz);
+        out.object = size * in.position + 7.31 * size.zxy;
+    }
     // The cofactor matrix keeps normals perpendicular even when distant blades
     // grow wider than they grow tall. The scale can be zero for a faded blade.
     let magnitude = length(in.normal);
@@ -114,7 +128,7 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     out.color = pigment * in.tint.rgb;
     // A single projected shoot retains a dominant orientation. Only
     // compressed groups of distant shoots approach diffuse spheres.
-    let spread = select(0.55, 0.32 + 0.07 * floor(out.sprig_uv.z / 16.0), corner >= 6.0);
+    let spread = select(0.55, 0.32 + 0.135 * floor(out.sprig_uv.z / 16.0), corner >= 6.0);
     out.rougher = select(clamp(1.0 - magnitude, 0.0, 1.0), spread, corner > 0.0);
     let fade_anchor = select(in.anchor, vec4<f32>(origin, 0.0), in.detail.x > 1.5);
     out.lod_fade = tree_fade(in.tint.w, fade_anchor, eye);
@@ -123,7 +137,8 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
     if in.detail.x < 0.0 {
         // A blade sees little sky between the dense shoots at its foot.
         // The exposed tip is thinner and transmits more light.
-        out.crown = vec3<f32>(0.62 + 0.4 * blade_tip, 0.46 + 0.59 * blade_tip, 0.0);
+        out.plant_height = -out.plant_height;
+        out.crown = vec3<f32>(0.82 + 0.24 * blade_tip, 0.65 + 0.4 * blade_tip, 0.0);
         out.rougher = 0.54 - 0.28 * blade_tip;
     }
     if out.plant_height > 2.0 {
@@ -139,12 +154,16 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
         let sky = smoothstep(-0.62, 0.58, facing.y);
         let sun = smoothstep(-0.77, 0.68, dot(facing, frame.sun_dir.xyz));
         out.crown.x = (0.53 + 0.47 * shell) * (0.73 + 0.27 * sky);
-        out.crown.y = (0.69 + 0.31 * shell) * (0.66 + 0.58 * sun);
+        out.crown.y = (0.815 + 0.185 * shell) * (0.63 + 0.72 * sun);
         out.crown.z = rest.y - in.anchor.y;
         if corner > 0.0 {
             let shelter = clamp(4.0 * (magnitude - corner), 0.0, 1.0);
-            out.crown.x *= 1.09 - 0.39 * shelter;
-            out.crown.y *= 1.09 - 0.28 * shelter;
+            // Light scattered through a bough varies with its exposure
+            // to the sky. Share this envelope across the cluster while
+            // individual shoots retain the direction of their leaves.
+            let bough = smoothstep(0.32, 0.725, spread);
+            out.crown.x *= (1.09 - 0.39 * shelter) * (1.0 + 0.16 * bough * sky);
+            out.crown.y *= (1.09 - 0.28 * shelter) * (1.0 + 0.11 * bough * sun);
         }
     }
     if corner > 0.0 {
@@ -185,36 +204,82 @@ fn detail_at(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, scale: f32) -> vec4<f32
     return textureSampleGrad(grain_map, grain_sampler, p * scale, dx * scale, dy * scale) - vec4<f32>(0.51, 0.5, 0.5, 0.5);
 }
 
-// Interpolate two decorrelated slices of the mineral tile as a volume.
-// The third axis has a continuous gradient too, so a cap and an upright
-// face have the same grain size without a triplanar seam. The two filtered
-// channels are independent sand colours and pore depths.
-fn stone_grit(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, scale: f32, width: f32) -> vec2<f32> {
-    let span = width * scale;
-    if span >= 1.6 { return vec2<f32>(0.0); }
-    let slice = vec2<f32>(37.0, 61.0);
-    let q = p * scale;
-    let uv = q.xy + floor(q.z) * slice;
-    let texel = 1.0 / f32(textureDimensions(grain_map, 0).x);
-    let a = detail_at(uv, dx.xy * scale, dy.xy * scale, texel).ba;
-    let b = detail_at(uv + slice, dx.xy * scale, dy.xy * scale, texel).ba;
-    return mix(a, b, smooth01(0.0, 1.0, fract(q.z))) * (1.0 - smooth01(0.53, 1.6, span));
+// The two channels of the mineral volume match the landscape's quarry
+// and aggregate. The supplied derivatives include the angle of the face.
+// At a distance every band converges to its mean without an LOD switch.
+fn mineral(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, rate: f32) -> vec2<f32> {
+    let scale = rate * (1.0 / 64.0);
+    return textureSampleGrad(mineral_map, grain_sampler, p * scale, dx * scale, dy * scale).rg - 0.5;
 }
 
-// Keep dark pores in the albedo. Only broad changes in relief affect
-// the normal so a wet face does not sparkle at individual grain edges.
-fn mineral_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, width: f32) -> vec3<f32> {
-    let grit = stone_grit(p, dx, dy, 152.0, width);
-    let chip = stone_grit(p.yzx, dx.yzx, dy.yzx, 36.0, width);
-    let stain = (value3(p * 5.4, 13u) - 0.5) * (1.0 - smooth01(0.04, 0.18, width));
-    let up = p.y + 0.062 * stain + 0.013 * chip.y;
-    let bed = grain_band(vec2<f32>(p.x * 4.3 + p.z * 3.8, up * 26.0), width * 26.0, 71u);
-    let cleft = smooth01(0.17, 0.42, bed) * (0.65 - stain);
-    let pit = smooth01(0.13, 0.38, -grit.x - 0.38 * chip.y);
-    let oxide = smooth01(0.11, 0.4, chip.y - 0.41 * stain);
-    let value = 0.21 * stain + 0.52 * chip.x + 0.92 * grit.y - 0.52 * pit - 0.23 * oxide - 0.32 * cleft;
-    let height = 0.004 * stain + 0.0016 * chip.x - 0.0015 * cleft;
-    return vec3<f32>(value, height, 0.12 * stain + 0.13 * bed + 0.18 * oxide);
+struct Patina {
+    tint: vec3<f32>,
+    relief: f32,
+    roughness: f32,
+}
+
+fn stone_patina(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, world: vec3<f32>, up: f32) -> Patina {
+    let mass = mineral(p, dx, dy, 2.37);
+    let fracture = mineral(p, dx, dy, 7.47);
+    let warp = p + 0.036 * mass.grg + 0.009 * fracture.rgr;
+    let tilted = vec3<f32>(warp.x, warp.y + dot(warp.xz, vec2<f32>(0.069,-0.043)), warp.z);
+    let aspect = vec3<f32>(0.19, 1.0, 0.17);
+    let fine = vec3<f32>(0.51, 1.0, 0.43);
+    let bed = mineral(tilted * aspect, dx * aspect, dy * aspect, 22.3);
+    let flake = mineral(tilted * fine, dx * fine, dy * fine, 55.7);
+    let sand = mineral(p, dx * 0.74, dy * 0.74, 92.4);
+    let quartz = mineral(p, dx * 0.66, dy * 0.66, 219.7);
+    let pores = mineral(p, dx * 0.61, dy * 0.61, 607.0);
+    let span = max(length(dx), length(dy));
+    let close = 1.0 - smooth01(0.002, 0.0075, span);
+
+    // Bedding breaks into shallow ledges with a recessed, darker seam.
+    let edge = max(-fracture.r, -0.09 - bed.g) + 0.17 * sand.g + 0.26 * flake.r;
+    let chip = 1.0 - smooth01(-0.13, -0.022, edge);
+    let terrace = smooth01(-0.07, 0.12, 0.79 * fracture.g + 0.21 * bed.r);
+    let seam = (1.0 - smooth01(0.009, 0.061, abs(bed.r + 0.23 * flake.r + 0.073 * sand.g - 0.016)))
+        * (1.0 - smooth01(0.012,0.055, span));
+    let pit = smooth01(0.097, 0.189, 0.48 * sand.g + 0.24 * flake.r + 0.28 * quartz.g);
+    let crust = smooth01(0.119, 0.21, 0.23 * bed.g + 0.31 * sand.r + 0.46 * quartz.g);
+    let iron = smooth01(-0.23, 0.26, 0.49 * mass.r + 0.38 * bed.g + 0.13 * sand.r);
+    let grain = dot(sand, vec2<f32>(0.51, 0.14)) + 0.67 * quartz.r + 0.76 * close * pores.g;
+    let value = 0.97 + 0.14 * smooth01(0.17, 0.86, up) + 0.23 * (terrace - 0.5)
+        + 0.27 * bed.r + 0.32 * flake.r + grain;
+    let rock = mix(vec3<f32>(0.66, 0.78, 0.91), vec3<f32>(1.12, 1.04, 0.89), iron);
+    var tint = rock * (value + 0.60 * max(0.62 - value, 0.0)) + vec3<f32>(0.36, 0.34, 0.31) * crust;
+
+    // Runoff crosses joints. Stained faces collect dark deposits and moss,
+    // while isolated pale colonies favour exposed upper surfaces.
+    let scale = vec3<f32>(1.0, 0.22, 1.0);
+    let q = world * scale;
+    let wash = mineral(q, dpdx(q), dpdy(q), 13.26);
+    let stain = smooth01(-0.018, 0.29, wash.r + 0.22 * sand.g + 0.18 * flake.r);
+    let damp = bank_wetness(world);
+    let shelter = max(damp, 0.68 * stain + 0.18 * seam);
+    let moss = smooth01(-0.03, 0.20, 0.49 * wash.g + 0.26 * flake.g + 0.25 * sand.g) * shelter;
+    let lichen = smooth01(0.112, 0.186, 0.48 * fracture.r + 0.26 * flake.g + 0.17 * sand.g + 0.09 * quartz.r)
+        * (1.0 - damp);
+    tint *= (1.0 - 0.29 * chip - 0.31 * pit - 0.26 * seam) * (1.0 - 0.23 * stain);
+    tint = mix(tint, vec3<f32>(1.26, 1.40, 1.16) * (0.95 + grain), 0.59 * lichen);
+    tint = mix(tint, vec3<f32>(0.24, 0.37, 0.12) * (0.80 + 0.55 * grain), 0.86 * moss);
+    let height = 0.021 * mass.r + 0.012 * fracture.g + 0.009 * terrace + 0.006 * bed.r
+        + 0.0043 * flake.r + 0.0018 * sand.r + 0.00061 * quartz.r
+        - 0.0058 * chip - 0.00048 * pit - 0.0036 * seam;
+    return Patina(max(tint, vec3<f32>(0.06)), height, 0.13 * flake.r + 0.07 * pit + 0.06 * moss);
+}
+
+// Splinters lie across one another in the surface. Two anisotropic
+// grains and a finer broken edge resolve separately in grazing views.
+// Filter the coordinates in metres just like the rock inclusions.
+fn litter_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>) -> vec3<f32> {
+    let a = vec3<f32>(38.0, 53.0, 134.0);
+    let b = vec3<f32>(144.0, 63.0, 21.0);
+    let x = mineral(p * a, dx * a, dy * a, 1.0);
+    let z = mineral(p * b, dx * b, dy * b, 1.0);
+    let edge = mineral(p, dx, dy, 259.0);
+    let h = 0.012 * x.r + 0.009 * z.g + 0.004 * (x.g + z.r);
+    let light = 0.78 * edge.r + 0.35 * x.g + 0.24 * z.r + 41.0 * h;
+    return vec3<f32>(light, h + 0.002 * edge.g, 0.14 * (x.r + z.g));
 }
 
 // Relative brightness, height in metres and the warm fraction of the cut.
@@ -234,11 +299,18 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32, 
         let bark = detail_at(q, qx, qy, 0.17).ba;
         return vec3<f32>(0.6 * stain - 0.53 * furrow + 0.52 * bark.x, 0.011 * stain - 0.007 * furrow + 0.004 * bark.y, 0.0);
     }
+    if kind == 1u && material.pattern_b.z < 0.5 && material.pattern_b.x > 0.0 {
+        // A compact surface exposes grit. A deeper scatter of loose
+        // material retains the longer, overlapping fibres.
+        let loose = smooth01(0.003, 0.008, material.pattern_b.x);
+        if loose >= 1.0 { return litter_grain(p, dx, dy); }
+        let grit = mineral(p, dx, dy, 114.0);
+        let wear = mineral(p, dx, dy, 3.2);
+        let stone = vec3<f32>(0.39 * grit.r + 0.27 * wear.g, 0.0016 * grit.r + 0.004 * wear.r, 0.0);
+        if loose <= 0.0 { return stone; }
+        return mix(stone, litter_grain(p, dx, dy), loose);
+    }
     if kind == 2u || kind == 7u || (kind == 1u && material.pattern_b.z < 0.5) {
-        // Only matt, pitted noise surfaces with a rougher recessed layer.
-        if kind == 1u && material.pattern_b.x < 0.0 && material.pattern_b.y > material.params.x {
-            return mineral_grain(p, dx, dy, width);
-        }
         let q = p.xy + p.z * vec2<f32>(-0.71, 0.81);
         let stain = grain_band(q * 4.3, width * 4.3, 13u);
         let qx = dx.xy + dx.z * vec2<f32>(-0.71, 0.81);
@@ -273,7 +345,7 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32, 
         let lay = grass * (0.65 * fold.r + 0.35 * fold.g);
         let relief = 0.0015 * fine + 0.005 * middle + (0.011 + 0.006 * grass) * low + 0.019 * lay;
         let colour = 0.14 * broad + 0.26 * mottle + 0.32 * low + 0.45 * middle + 0.68 * fine
-            + grass * (0.18 * low + 0.13 * middle) + 0.39 * lay;
+            + grass * (0.32 * low + 0.13 * middle + 0.05 * mottle) + 0.55 * lay;
         let straw = grass * (0.26 * tuft.g + 0.19 * clump.r + 0.12 * flecks.g + 0.16 * mottle) + 0.19 * lay;
         if grass > 0.0 && kind == 1u {
             // Longer shoots stand up on banks and in the less saturated
@@ -293,13 +365,17 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32, 
             let height = 0.016 * spray + 0.026 * stand.x + 0.012 * low + 0.023 * lay;
             let dry = smooth01(0.05, 0.42, 0.58 * broad + 0.76 * stand.y + 0.44 * mottle)
                 * (1.0 - 0.64 * frame.effects.w);
-            let depth = 0.47 * spray + 0.31 * stand.x + 0.14 * low + 0.24 * lay;
+            // The same tilted, ripening patches at ground level. Both
+            // channels fade with the pixel footprint, including in rain.
+            let ripe = smooth01(-0.15, 0.41, stand.y) - smooth01(-0.15, 0.41, 0.0);
+            let chaff = rough * ripe * (1.0 - 0.64 * frame.effects.w);
+            let depth = 0.47 * spray + 0.34 * stand.x + 0.14 * low + 0.24 * lay + 0.085 * chaff;
             // The tips hide the darker thatch at the roots. As the geometry
             // fades out the ground alone carries the integrated leaf colour.
-            let near = 1.0 - smooth01(1.0, 23.0, distance(p, frame.camera.xyz));
-            let shade = rough * (0.13 * dry - 0.16) + 0.08 * broad - near * (0.14 + 0.11 * rough);
-            let gold = rough * (0.31 * dry + 0.07 * slope - 0.043) + 0.13 * spray - 0.13 * near;
-            let pile = 0.31 + 0.69 * rough;
+            let near = 1.0 - smooth01(1.5, 13.0 + 8.0 * rough, distance(p, frame.camera.xyz));
+            let shade = rough * (0.18 * dry - 0.118) + 0.08 * broad - near * (0.185 + 0.115 * rough);
+            let gold = rough * (0.27 * dry + 0.07 * slope - 0.043) + 0.13 * spray - 0.095 * near + 0.115 * chaff;
+            let pile = 0.61 + 0.56 * rough;
             // A grazing footprint may span dozens of shoots along the ray
             // but only one across it. Filter the height gradient into colour
             // there instead of lighting it as a long, continuous ridge.
@@ -317,10 +393,19 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32, 
                 rotate_grain(dx.xz + lay_axis * dx.y), rotate_grain(dy.xz + lay_axis * dy.y), 0.0042);
             let pocket = 0.62 * band.g + 0.43 * band.b + 0.34 * mat.r + 0.24 * mat.g;
             let folds = grain_band(field * vec2<f32>(0.019, 0.037) + 0.48 * band.rg, width * 0.027, 47u);
-            let contour = grass * (0.18 + 0.82 * pasture) * (pocket + 0.75 * folds);
-            return vec3<f32>(colour + live * (depth * pile + shade) + contour + 0.09 * pasture,
+            let contour = grass * (0.275 + 0.985 * pasture) * (pocket + 0.89 * folds);
+            let sward = vec3<f32>(colour + live * (depth * pile + shade) + contour + 0.26 * pasture,
                 (relief + live * height * pile) * mix(1.0, relief_gain, live) + 0.105 * contour,
                 straw + live * gold + 0.39 * contour);
+            // In the umber end of the ground paint, broken litter and
+            // soil take over from green turf, straw and pale tracks.
+            let loose = smooth01(1.29, 1.66, tone.x) * (1.0 - smooth01(0.61, 0.79, tone.y));
+            if loose > 0.0 {
+                let soil = vec3<f32>(0.31 * broad + 0.46 * mottle + 0.42 * middle,
+                    0.012 * mottle + 0.006 * middle, 0.035 * broad);
+                return mix(sward, soil + litter_grain(p, dx, dy), loose);
+            }
+            return sward;
         }
         return vec3<f32>(colour, relief, straw);
     }
@@ -415,7 +500,8 @@ fn shell(in: VertexOut, n: vec3<f32>, v: vec3<f32>, a2: f32) -> vec4<f32> {
         color += beam.power * ggx_lobe(n, v, beam.dir, min(1.0, a2 + 0.25 * beam.size * beam.size), f0);
     }
     if dot(n, frame.sun_dir.xyz) > 0.0 {
-        let lit = sun_shadow(in.world, n, in.clip.xy) * cloud_shadow(in.world);
+        let lit = canopy_sun(in.world, sun_shadow(in.world, n, in.clip.xy), canopy_light(in.world).y)
+            * cloud_shadow(in.world);
         color += frame.sun_color.rgb * lit * ggx_lobe(n, v, frame.sun_dir.xyz, min(1.0, a2 + sun_width2()), f0);
     }
     return vec4<f32>(apply_fog_layer(color, in.world, opacity), opacity);
@@ -478,7 +564,12 @@ fn finish_at(in: VertexOut, front: bool) -> Finish {
             roughness = mix(roughness, material.pattern_b.y, t);
             height = material.pattern_b.x * t;
         }
-        if matt {
+        if matt && porous_stone() {
+            let patina = stone_patina(p, dx, dy, in.world, surface.y);
+            base *= patina.tint;
+            roughness += patina.roughness;
+            height += 0.72 * patina.relief;
+        } else if matt {
             let grain = surface_grain(p, dx, dy, in.plant_height, surface.y, in.color) * smooth01(0.75, 0.91, material.params.x);
             base *= max(vec3<f32>(0.08), vec3<f32>(1.0 + grain.x) + vec3<f32>(1.0, 0.09, -0.3) * grain.z);
             roughness -= 0.15 * grain.x;
@@ -574,7 +665,11 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
     let leaf = in.plant_height > 2.0 && material.emission.w > 0.0;
     // A distant spray integrates many orientations. The supporting plane
     // being edge-on cannot turn all those leaves into a single white glint.
-    let spray = select(0.0, min(1.0, in.rougher * 1.7), leaf);
+    // As a blade rolls through the eye's direction it presents an arc
+    // of normals across its width. Use the tuft's average exit angle for
+    // that share so it cannot go black when viewed along the midrib.
+    let blade = in.plant_height < 0.0;
+    let spray = select(select(0.0, 0.63, blade), min(1.0, in.rougher * 1.7), leaf);
     let nv = mix(clamp(dot(n, v), 0.0, 1.0), 0.62, spray);
     let eta = (material.params.w - 1.0) / (material.params.w + 1.0);
     let f0 = mix(vec3<f32>(eta * eta), base, metallic);
@@ -643,7 +738,8 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
     if (dot(n, l) > -max(wrap.x, max(wrap.y, wrap.z)) || subsurface > 0.0) && dot(sun, sun) > 0.0 {
         // Bump changes the shading normal, never the shadow-map bias.
         let facing = select(-surface, surface, dot(surface, l) >= 0.0);
-        let lit = sun_shadow(in.world, facing, in.clip.xy) * (1.0 - canopy.y) * cloud_shadow(in.world);
+        let lit = canopy_sun(in.world, sun_shadow(in.world, facing, in.clip.xy), canopy.y)
+            * cloud_shadow(in.world);
         if lit > 0.0 {
             color += sun * (lit * sun_open) * direct_light(s, n, v, l, sun_width2());
             // Backlit tips transmit warmer light. A short, striped cut has
@@ -664,7 +760,10 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
 
     let sky = sky_light(n);
     let ambient = mix(sky.front, frame.sh[0].rgb, spread) * canopy.x;
-    color += (albedo * ambient + through * mix(sky.back, frame.sh[0].rgb, spread) * canopy.x) * sky_open;
+    // Multiple scattering between neighbouring blades is diffuse. Tint
+    // the bounced skylight with the local grass and preserve cast shade.
+    let bounce = select(vec3<f32>(1.0), vec3<f32>(1.23, 1.26, 1.1) - frame.sh[0].w * vec3<f32>(0.16, 0.28, 0.28), blade);
+    color += (albedo * ambient + through * mix(sky.back, frame.sh[0].rgb, spread) * canopy.x) * sky_open * bounce;
     // At high roughness the lobe tends towards the hemisphere about the normal.
     // Matt terrain needs no angular texture lookup. Coat and base share one on gloss.
     let sharp = 1.0 - smooth01(0.04, 0.83, roughness);
@@ -693,18 +792,26 @@ fn fs_reflected(in: VertexOut, @builtin(front_facing) front: bool) -> @location(
     // The reflected view sees the same holes and pigment in a crown.
     // Resolve the coverage derivatives before the water plane cuts it.
     let paint = cutout(in, Finish(n, n, 0.0, material.base_color.rgb, material.params.x));
-    if in.world.y < frame.mirror.x - 0.018 { discard; }
+    if above_mirror(in.world) < -0.018 { discard; }
     let nl = dot(n, frame.sun_dir.xyz);
     // Divide the leaf energy between reflection and transmission as in
     // the main pass. Counting both at full strength makes trees glow in water.
     let reflected = 1.0 - material.emission.w;
     let transmitted = material.emission.w * material.subsurface_color.rgb;
-    let cosine = vec3<f32>(reflected * max(nl, 0.0)) + transmitted * max(-nl, 0.0);
+    // Integrate the same distribution of leaf angles in the mirror.
+    let spread = select(0.0, in.rougher, in.sprig_uv.z > 0.5);
+    let cosine = vec3<f32>(reflected * mix(max(nl, 0.0), 0.25, spread))
+        + transmitted * mix(max(-nl, 0.0), 0.25, spread);
     let forest = canopy_light(in.world);
-    let sunlight = frame.sun_color.rgb * ((1.0 - forest.y) * cosine * sun_shadow_one(in.world) * cloud_shadow(in.world));
+    let sunlight = frame.sun_color.rgb * cosine * canopy_sun(in.world, sun_shadow_one(in.world), forest.y)
+        * cloud_shadow(in.world);
     let sky = sky_light(n);
-    let ambient = (sky.front * reflected + sky.back * transmitted) * forest.x;
-    let base = in.color * paint.base;
+    let ambient = (mix(sky.front, frame.sh[0].rgb, spread) * reflected
+        + mix(sky.back, frame.sh[0].rgb, spread) * transmitted) * forest.x;
+    var base = in.color * paint.base;
+    if material.emission.w <= 0.0 && material.params.z <= 0.0 {
+        base *= 1.0 - 0.5 * bank_wetness(in.world);
+    }
     let open = crown_visibility(in);
     let lit = base * (sunlight * open.y + ambient * open.x) + material.emission.rgb;
     return vec4<f32>(apply_fog(lit, in.world), 1.0);

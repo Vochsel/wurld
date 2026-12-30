@@ -214,9 +214,13 @@ fn grass(rng: &mut Rng, p: &CoverParams, height: f32, radius: f32, count: usize,
         let out = Vec3::new(cos(turn), 0.0, sin(turn));
         let dry = pow(0.61 * age + 0.39 * rng.f32(), 3.0);
         let colour = p.color.lerp(p.color2, dry) * rng.range(0.84, 1.18);
+        // Young leaves between cuts alternate with older, broader ones.
+        // A pointed tip costs one triangle less than a mower cut. Spend
+        // each pair of saved triangles on a curved blade next to it.
         let clipped = cut && i % 4 >= 2;
         let (length, width, lean, arch, steps) = if cut {
             let regrowth = i % 4 == 0;
+            let bowed = i % 4 == 1 || i % 8 == 2;
             (
                 height
                     * vigour
@@ -225,14 +229,14 @@ fn grass(rng: &mut Rng, p: &CoverParams, height: f32, radius: f32, count: usize,
                     } else {
                         rng.range(0.81, 1.13)
                     },
-                rng.range(0.0025, 0.004) * fat,
-                rng.range(0.02, 0.42),
-                if i % 4 == 1 {
-                    rng.range(0.36, 1.04)
+                rng.range(0.0023, 0.0038) * fat,
+                rng.range(0.02, 0.47),
+                if bowed {
+                    rng.range(0.43, 1.23)
                 } else {
                     rng.range(0.0, 0.39)
                 },
-                if i % 4 == 1 { 2 } else { 1 },
+                if bowed { 2 } else { 1 },
             )
         } else {
             let tall = rng.range(0.4, 1.0) * vigour;
@@ -255,7 +259,14 @@ fn grass(rng: &mut Rng, p: &CoverParams, height: f32, radius: f32, count: usize,
             steps,
             Some(Shoot {
                 twist: rng.range(-0.95, 0.95),
-                cut: if clipped { rng.range(0.37, 0.79) } else { 0.0 },
+                // Keep the original sample order for the bearing and
+                // placement of every following shoot, even for regrowth.
+                cut: if clipped {
+                    let width = rng.range(0.32, 0.64);
+                    if i % 8 >= 6 { width } else { 0.0 }
+                } else {
+                    0.0
+                },
             }),
             colour,
         );

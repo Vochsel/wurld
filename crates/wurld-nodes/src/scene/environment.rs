@@ -128,8 +128,9 @@ fn preset(name: &str, latitude: f32, longitude: f32, day: f32, hour: f32, utc_of
             // it. Tinting it here as well would do it twice and turn the whole sky amber.
             color: Vec3::ONE,
             intensity: (1.0 - w.deck) * above,
-            // Thin cloud spreads the disc: softer shadows.
-            size: lerp(0.53, 12.0, w.deck.min(w.cloud)),
+            // Broken clouds leave the direct solar core nearly intact.
+            // Its broad halo dominates only under a continuous deck.
+            size: lerp(0.53, 12.0, smoothstep(0.04, 0.92, w.deck.min(w.cloud))),
         }
     };
     let dawn = if hour < 12.0 {

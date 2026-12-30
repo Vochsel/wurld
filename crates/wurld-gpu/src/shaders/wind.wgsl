@@ -108,13 +108,22 @@ fn sprig_cover(uv: vec3<f32>, alpha: f32) -> f32 {
     if uv.z > 0.5 {
         // Filtered edges lose projected leaf area where several leaves
         // overlap in depth. Keep the original holes and solid centres.
-        var cover = alpha * (1.0 + (0.16 + alpha) * (1.0 - alpha));
+        var cover = alpha * (1.0 + (0.08 + alpha * 0.68) * (1.0 - alpha));
         // Two independent layers have joint coverage 1 - (1-a)^2.
         // The coarsest copies cover the same crown in a much smaller
         // raster footprint. See Print::write in lod.rs.
-        if uv.z > 15.5 { cover *= 2.0 - cover; }
-        if uv.z > 31.5 { cover *= 2.0 - cover; }
-        if uv.z > 47.5 { cover *= 2.0 - cover; }
+        if uv.z > 15.5 {
+            cover *= 2.0 - cover;
+            if uv.z > 31.5 { cover *= 2.0 - cover; }
+            if uv.z > 47.5 { cover *= 2.0 - cover; }
+            // Mip filtering spreads partial coverage into all four
+            // corners. Overlap amplifies it there as much as in the
+            // centre. Taper only the grouped bough, in every pass.
+            let q = uv.xy * 2.0 - 1.0;
+            let edge = smoothstep(0.71, 1.61, dot(q, q));
+            let cluster = floor((uv.z + 0.5) / 16.0);
+            cover *= 1.0 - edge * (0.16 + 0.24 * cluster);
+        }
         return min(1.0, cover);
     }
     // Thin out towards the tips of the branch. Radial falloff inside
@@ -130,7 +139,7 @@ fn sprig_cover(uv: vec3<f32>, alpha: f32) -> f32 {
 // at grazing angles, without exceeding 4:1 anisotropy.
 fn sprig_mip(ux: vec2<f32>, uy: vec2<f32>) -> f32 {
     let footprint = max(abs(ux.x * uy.y - ux.y * uy.x), 0.25 * max(dot(ux, ux), dot(uy, uy)));
-    return 0.5 * log2(max(1.0, footprint * (128.0 * 0.49) * (128.0 * 0.49)));
+    return 0.5 * log2(max(1.0, footprint * (128.0 * 0.35) * (128.0 * 0.35)));
 }
 
 // Vigour and ripeness of one patch. Interpolate the two halves of the same
@@ -148,8 +157,10 @@ fn sward_patch(at: vec2<f32>) -> vec2<f32> {
     h = (h ^ (h >> vec4<u32>(15u))) * 0x846CA68Bu;
     h ^= h >> vec4<u32>(16u);
     let weights = vec4<f32>(1.0 - f.x, f.x, 1.0 - f.x, f.x) * vec4<f32>(1.0 - f.y, 1.0 - f.y, f.y, f.y);
-    return vec2<f32>(dot(weights, vec4<f32>(h & vec4<u32>(65535u))),
-                     dot(weights, vec4<f32>(h >> vec4<u32>(16u)))) / 65535.0;
+    let stand = vec2<f32>(dot(weights, vec4<f32>(h & vec4<u32>(65535u))),
+                          dot(weights, vec4<f32>(h >> vec4<u32>(16u)))) / 65535.0;
+    // Broad clumps of new growth and older, straw-coloured tufts.
+    return mix(stand, smoothstep(vec2<f32>(0.24, 0.31), vec2<f32>(0.76, 0.84), stand), 0.38);
 }
 
 // Only ground-cover blades carry a negative detail rank. Keep every root
@@ -163,7 +174,8 @@ struct SwardBlade {
     tip: f32,
 }
 
-fn sward_blade(p: vec3<f32>, normal: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>, rank: f32, height: f32) -> SwardBlade {
+fn sward_blade(p: vec3<f32>, normal: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>,
+               rank: f32, height: f32, remaining: f32) -> SwardBlade {
     let at = vec2<f32>(m0.w + dot(m0.xz, p.xz), m2.w + dot(m2.xz, p.xz));
     let up = vec3<f32>(m0.y, m1.y, m2.y);
     let size = max(length(up), 0.001);
@@ -172,27 +184,41 @@ fn sward_blade(p: vec3<f32>, normal: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2
     // Taller clumps carry seed heads. The shorter shoots beneath them
     // bend with their neighbours, but keep the bearing of their own tuft.
     let stalk = smoothstep(0.061, 0.108, height / size);
-    let rough = max(stalk, smoothstep(1.70, 2.16, size));
+    let rough = max(stalk, smoothstep(1.43, 2.16, size));
     let tip = smoothstep(0.010, 0.034 + 0.048 * stalk, p.y) * smoothstep(0.05, 0.47, size);
     // A bowed seed head does not twist separately at every spikelet.
     let phase = dot(p.xz, vec2<f32>(3.31, -2.17)) * (1.0 - 0.68 * stalk);
-    let leaf = 1.0 - abs(2.0 * fract(phase + rank) - 1.0);
     let turn = vec2<f32>(m0.x, m2.x);
-    let fan = turn * (leaf - 0.47) + vec2<f32>(-turn.y, turn.x) * (fract(rank * 7.3) - 0.5);
-    let spread = (stand - 0.5) * 1.25 + 1.06 * fan;
-    let tilt = tip * (spread * (0.79 + 0.39 * rough) + (0.48 * rough - 0.42) * up.xz / size);
+    // Decouple colour and bearing from fade order so the last few
+    // standing clumps still have the same mix of young and dry blades.
+    let shoot = fract(rank * 19.23 + dot(turn, vec2<f32>(2.13, 1.71)));
+    let leaf = 1.0 - abs(2.0 * fract(phase + shoot) - 1.0);
+    // Old blades fan out between the new shoots. A second, oblique
+    // variation across the clump breaks up parallel rows of cut ends.
+    let grain = dot(p.xz, vec2<f32>(2.37, 5.61)) * (1.0 - 0.84 * stalk);
+    let age = 1.0 - abs(2.0 * fract(grain + 7.3 * shoot) - 1.0);
+    let fan = turn * (leaf - 0.5) + vec2<f32>(-turn.y, turn.x) * (age - 0.5);
+    let spread = (stand - 0.5) * (0.87 + 0.74 * rough) + (1.24 + 0.47 * rough) * fan;
+    let tilt = tip * (spread * (0.77 + 0.38 * age + 0.31 * rough) + (0.73 * rough - 0.42) * up.xz / size);
     // A mower follows the fall of the ground. Keep the short grass tight
     // on an approach even where its bank is as steep as an uncut hill.
-    let vigour = (0.18 + 0.45 * rough) * slope + 0.88 * (stand.x - 0.5) + 0.49 * (leaf - 0.5);
-    let rise = max(-0.68, tip * (-0.035 + 0.445 * rough + vigour) - 0.18 * dot(tilt, tilt));
+    let vigour = (0.10 + 0.44 * rough) * slope + (0.47 + 0.46 * rough) * (stand.x - 0.5) + 0.51 * (leaf - 0.5);
+    let rise = max(-0.68, tip * (0.03 + 0.21 * rough + vigour - 0.16 * age) - 0.21 * dot(tilt, tilt));
+    // At the transition let each shoot sink at a slightly different rate.
+    // h + k*h*(1-h), |k| < 1, stays monotone with unchanged endpoints.
+    let stagger = (1.0 - remaining) * (leaf - age) * (0.81 - 0.68 * stalk);
     // A folded leaf's normals diverge at the edges. Draw the edges of
     // longer uncut shoots together towards their tips by about 1 mm.
     let edge = vec3<f32>(dot(m0.xz, normal.xz), dot(m1.xz, normal.xz), dot(m2.xz, normal.xz));
-    let taper = 0.069 * tip * rough * (1.0 - stalk);
-    let bend = rise * up + vec3<f32>(tilt.x, 0.0, tilt.y) * size - taper * edge;
-    let dry = tip * smoothstep(0.24, 0.97, leaf) * (0.09 + 0.33 * rough + (0.24 + 0.28 * rough) * stand.y);
-    let lift = 0.92 + 0.23 * (1.0 - rough) * (1.0 - tip)
-        + tip * (0.22 - 0.13 * rough + 0.47 * (stand.x - 0.5) + 0.31 * (leaf - 0.5));
+    let taper = (0.022 + 0.04 * rough) * tip * (1.0 - stalk);
+    let bend = (rise + stagger * (1.0 + rise)) * up + vec3<f32>(tilt.x, 0.0, tilt.y) * size - taper * edge;
+    let ripe = smoothstep(0.35, 0.91, stand.y);
+    let dry = tip * smoothstep(0.47 - 0.22 * ripe * rough, 0.97, age)
+        * (0.12 + 0.17 * rough + 0.26 * stand.y + 0.48 * rough * ripe);
+    // The authored blades already lighten towards their cut ends. Keep
+    // that gradient and separate older, curling straw from bright growth.
+    let lift = 0.98 + 0.04 * (1.0 - rough)
+        + tip * (0.17 + 0.1 * ripe * rough + 0.32 * (stand.x - 0.5) + 0.11 * (leaf - 0.5));
     return SwardBlade(bend, dry, lift, tip);
 }
 
@@ -207,8 +233,11 @@ fn detail_scale(detail: vec2<f32>, origin: vec3<f32>, eye: vec3<f32>, pixels: f3
         // Keep roots stationary until the visible tips lie close to the
         // ground, then close the footprint so leaning blades never survive
         // as flat flakes. The same range applies in the shadow atlas.
-        let tuft = 1.0 - smoothstep(0.26, 1.0, distance(origin, eye) / detail.y);
-        let width = smoothstep(0.0, 0.27, tuft);
+        // Short-lived clumps stay upright a little longer to bridge
+        // the hand-off to coarse blades. Stagger the start as well as the end.
+        let start = 0.22 + 0.14 * (1.0 - smoothstep(8.5, 17.0, detail.y)) + 0.22 * fract(13.11 * detail.x);
+        let tuft = 1.0 - smoothstep(start, 1.0, distance(origin, eye) / detail.y);
+        let width = smoothstep(0.0, 0.14, tuft);
         return vec3<f32>(width, tuft, width);
     }
     if detail.y == 0.0 || pixels <= 0.0 {

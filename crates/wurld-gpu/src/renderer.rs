@@ -122,6 +122,9 @@ pub(crate) enum CanvasTarget {
 #[derive(Default)]
 struct View {
     chosen: Selection,
+    /// A moving selection may have inherited its detail. Rebuild it
+    /// from the budget alone when the camera comes to rest.
+    provisional: bool,
     /// The instances on the GPU, in a buffer that only grows.
     buffer: Option<wgpu::Buffer>,
     key: Option<(Culling, u64)>,
@@ -146,6 +149,14 @@ impl View {
         // forward vector misses a roll, a wider lens or a changing aspect.
         let travel = was.eye.distance(culling.eye);
         let mut age = travel / was.margin[0];
+        if culling.lens == Lens::Perspective {
+            // An unbooked tree fade can be nearer than the frustum guard.
+            // A zoom moves its endpoints even at a stationary eye.
+            if travel > 0.0 && travel >= 0.9 * self.chosen.travel {
+                return f32::INFINITY;
+            }
+            age = age.max((was.pixels / culling.pixels - 1.0).abs() / 0.03);
+        }
         for (&old, &new) in self.planes.iter().zip(planes) {
             let turn = old.truncate().distance(new.truncate());
             match (was.lens, culling.lens) {
@@ -176,6 +187,8 @@ impl View {
     ) {
         self.key = Some((culling, scene.instance_version));
         self.planes = planes;
+        // A retry after fetching geometry is still the same camera step.
+        let previous = self.provisional.then_some(self.chosen.detail);
         loop {
             let stocks: Vec<Stock> = scene
                 .draws
@@ -186,7 +199,7 @@ impl View {
                     patches: &scene.mesh(draw.mesh).patches,
                 })
                 .collect();
-            select_clipped(&stocks, &culling, &self.planes, &mut self.chosen);
+            select_clipped(&stocks, &culling, &self.planes, previous, &mut self.chosen);
             // Wood seen from near for the first time comes with simpler copies: choose again.
             let runs = &self.chosen.runs;
             let mine: HashSet<u32> = runs.iter().map(|r| r.draw).collect();
@@ -276,6 +289,7 @@ struct FrameParts {
     water_level: wgpu::TextureView,
     canopy: wgpu::TextureView,
     grain: wgpu::TextureView,
+    mineral: wgpu::TextureView,
     sprig: wgpu::TextureView,
     grain_sampler: wgpu::Sampler,
 }
@@ -623,6 +637,21 @@ fn caster_planes(
     planes
 }
 
+/// Anchor the foliage coverage pattern to the light's texel grid. A
+/// camera pan translates each tile by whole texels, with Y inverted on
+/// the way from clip to raster coordinates. Subtract that translation
+/// from the phase, retaining the pixel-centre offset. Reduce before
+/// multiplying so even very large, negative origins are safe.
+fn shadow_noise_origin(matrix: Mat4, size: u32) -> f32 {
+    // 22 fractional bits of the gradient in shadow.wgsl. A single f32
+    // carries the phase exactly, without changing the uniform layout.
+    const MASK: i64 = (1 << 22) - 1;
+    let shift = |t: f32| (f64::from(t) * (0.5 * f64::from(size))).round() as i64 & MASK;
+    let x = shift(matrix.w_axis.x);
+    let y = shift(matrix.w_axis.y);
+    ((152_983 - x * 281_482 + y * 24_483) & MASK) as f32
+}
+
 /// The cached selection's padded XY bounds, expressed in this frame's
 /// texels. The atlas keeps its original projection and texel alignment.
 fn shadow_window(view: &View, matrix: Mat4, size: u32) -> [u32; 4] {
@@ -656,6 +685,14 @@ fn shadow_splits(near: f32, reach: f32, distance: f32) -> [f32; CASCADES] {
         let end = reach.min(900.0).max(near * 8.0);
         (end.min(500.0).max(near * 8.0), end)
     };
+    // On a landscape the original 25 m close slice lost posts and
+    // fingers between texels. Fit roughly 9, 50 and 180 metres before
+    // the horizon map. Ease in so a room keeps its original distribution.
+    let landscape = if distance > 0.0 {
+        0.0
+    } else {
+        ((base - 80.0) / 420.0).clamp(0.0, 1.0)
+    };
     std::array::from_fn(|i| {
         if i + 1 == CASCADES {
             return far;
@@ -663,7 +700,8 @@ fn shadow_splits(near: f32, reach: f32, distance: f32) -> [f32; CASCADES] {
         let f = (i + 1) as f32 / CASCADES as f32;
         let uniform = near + (base - near) * f;
         let logarithmic = near * pow(base / near, f);
-        uniform + (logarithmic - uniform) * 0.8
+        let logarithmic_weight = 0.8 + landscape * [0.13, 0.02, -0.18][i];
+        uniform + (logarithmic - uniform) * logarithmic_weight
     })
 }
 
@@ -672,8 +710,9 @@ fn shadow_splits(near: f32, reach: f32, distance: f32) -> [f32; CASCADES] {
 fn slice_sphere(start: f32, end: f32, tan2: f32, size: u32) -> (f32, f32) {
     let distance = (0.5 * (start + end) * (1.0 + tan2)).min(end);
     let radius = ((end - distance) * (end - distance) + end * end * tan2).sqrt();
-    // Leave three texels each side for snapping the centre, receiver bias and the PCF tent.
-    let padded = radius * size as f32 / (size - 6) as f32;
+    // Reserve 1 texel for snapping, 1.1 for normal bias, 4.5 for
+    // the solar disc and half a texel for bilinear comparisons.
+    let padded = radius * size as f32 / (size - 16) as f32;
     (distance, (padded * 16.0).ceil() / 16.0)
 }
 
@@ -845,6 +884,14 @@ impl Inner {
                     texture_entry(10, float, false),
                     sampler_entry(11, wgpu::SamplerBindingType::Filtering),
                     sprig_entry(12),
+                    wgpu::BindGroupLayoutEntry {
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: float,
+                            view_dimension: wgpu::TextureViewDimension::D3,
+                            multisampled: false,
+                        },
+                        ..texture_entry(13, float, false)
+                    },
                 ],
             }),
             material: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -940,11 +987,13 @@ impl Inner {
             water_level: Self::plain_texture(&device, &queue, "no water", [-1e4, 0.0, 0.0, 0.0]),
             canopy: Self::plain_texture(&device, &queue, "no canopy", [0.0; 4]),
             grain: crate::grain::bake(&device, &queue),
+            mineral: crate::grain::mineral(&device, &queue),
             sprig: scene.sprigs.view(),
             grain_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("surface detail"),
                 address_mode_u: repeat,
                 address_mode_v: repeat,
+                address_mode_w: repeat,
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
@@ -1304,6 +1353,7 @@ impl Inner {
             view(&parts.grain),
             sampler(&parts.grain_sampler),
             view(&parts.sprig),
+            view(&parts.mineral),
         ];
         let entries: Vec<_> = resources
             .into_iter()
@@ -1460,11 +1510,24 @@ impl Inner {
             })
         };
 
+        // WebGL2 cannot read raw depths from a hardware comparison sampler.
+        let shadow_disc = if depth_readable {
+            include_str!("shaders/shadow_disc.wgsl")
+        } else {
+            include_str!("shaders/shadow_disc_gl.wgsl")
+        };
         let scene_layout = layout("scene", &[Some(frame), Some(material)]);
         let mesh_module = shader(
             device,
             "mesh",
-            &[NOISE, FRAME, WIND, SHADOW_LOOKUP, include_str!("shaders/mesh.wgsl")],
+            &[
+                NOISE,
+                FRAME,
+                WIND,
+                SHADOW_LOOKUP,
+                shadow_disc,
+                include_str!("shaders/mesh.wgsl"),
+            ],
         );
         let mesh_spec = |label, cull| Spec {
             label,
@@ -1576,7 +1639,11 @@ impl Inner {
                 )
                 .replace("DEPTH_LOAD", "textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0)");
         }
-        let water_module = shader(device, "water", &[NOISE, FRAME, SHADOW_LOOKUP, &water_source]);
+        let water_module = shader(
+            device,
+            "water",
+            &[NOISE, FRAME, SHADOW_LOOKUP, shadow_disc, &water_source],
+        );
         let water_layout = if fine {
             layout("water", &[Some(frame), Some(water), Some(&layouts.fx.water)])
         } else if reads_depth {
@@ -1585,9 +1652,9 @@ impl Inner {
             layout("water", &[Some(frame), Some(water)])
         };
         let water_vertex = [wgpu::VertexBufferLayout {
-            array_stride: size_of::<[f32; 7]>() as u64,
+            array_stride: size_of::<[f32; 9]>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2],
         }];
         let transparent = Some((false, wgpu::CompareFunction::Greater));
         let water = build(Spec {
@@ -1748,7 +1815,11 @@ impl Inner {
             if !depth_readable {
                 source = packed_depth(&source);
             }
-            let module = shader(device, "air", &[NOISE, FRAME, SHADOW_LOOKUP, SCREEN, &source]);
+            let module = shader(
+                device,
+                "air",
+                &[NOISE, FRAME, SHADOW_LOOKUP, shadow_disc, SCREEN, &source],
+            );
             let target = Some(wgpu::ColorTargetState {
                 format: hdr_format,
                 blend: None,
@@ -1865,7 +1936,10 @@ impl Inner {
 
     pub fn set_photo_grade(&mut self, on: bool) {
         self.grade = if on {
-            [1.64, 0.19, 0.045, 1.0]
+            // Exposure gain and yellow-green chroma compression. The
+            // Three.js display shader imports this same pair alongside the LUT.
+            let [gain, turf]: [f32; 2] = include!("aces-camera.json");
+            [gain, turf, 0.166, 1.0]
         } else {
             [1.0, 1.0, 0.0, 0.0]
         };
@@ -2226,6 +2300,14 @@ impl Inner {
                 *c *= 1.0 - 0.7 * cover;
             }
         }
+        // SkyDome normalises atmospheric scattering independently of
+        // direct sunlight. Allow an extra diffuse bounce when the key
+        // is raised above that reference. Leave authored gradients alone.
+        let mut sh = sh.map(|c| v4(c, 0.0));
+        if matches!(environment.sky, wurld_core::Sky::Physical { .. }) {
+            let daylight = direct.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+            sh[0][3] = (0.82 * (daylight - environment.sky_intensity)).clamp(0.0, 1.0);
+        }
         let quality = self.settings.quality;
         let scale = height / (2.0 * tan(camera.fov.clamp(1.0, 170.0).to_radians() * 0.5));
         // The lens: `wurld_render`'s, a 24 mm frame behind an aperture of focal / fstop.
@@ -2289,7 +2371,7 @@ impl Inner {
                 (clouds.seed & 0xffff) as f32,
                 field.map_or(0.0, |f| time - f.time),
             ],
-            sh: sh.map(|c| v4(c, 0.0)),
+            sh,
             cascade_vp: cascades.matrices.map(|m| m.to_cols_array_2d()),
             cascade_far: cascades.far,
             cascade_texel: cascades.texel,
@@ -2489,7 +2571,8 @@ impl Inner {
         let version = self.scene.instance_version;
         // One view a frame is renewed before it has to be.
         let mut spare = true;
-        let mut renew = |view: &View, culling: &Culling, planes: &[Vec4]| {
+        let continuous = !first && !resting && speed <= 15.0 && spin < 0.25;
+        let mut renew = |view: &mut View, culling: &Culling, planes: &[Vec4]| {
             let age = view.age(culling, planes, version);
             let exact = view.key.is_some_and(|(was, of)| {
                 of == version
@@ -2498,10 +2581,18 @@ impl Inner {
                     && was.pixels == culling.pixels
                     && view.planes == planes
             });
-            if age >= 0.9 || (resting && !exact) {
-                return true;
+            let refresh = age >= 0.9
+                || (resting && (view.provisional || !exact))
+                || (age >= 0.4 && std::mem::replace(&mut spare, false));
+            if refresh {
+                view.provisional = continuous
+                    && view.key.is_some_and(|(was, of)| {
+                        of == version
+                            && was.eye.distance_squared(culling.eye) <= 30.0 * 30.0
+                            && (was.pixels / culling.pixels - 1.0).abs() < 0.15
+                    });
             }
-            age >= 0.4 && std::mem::replace(&mut spare, false)
+            refresh
         };
         let others = |views: &[View], except: usize| -> HashSet<u32> {
             let current = |v: &&View| v.key.is_some_and(|(_, of)| of == version);
@@ -2512,7 +2603,7 @@ impl Inner {
                 .collect()
         };
         let planes = frustum_planes(&plain);
-        if renew(&self.views[0], &culling, &planes) {
+        if renew(&mut self.views[0], &culling, &planes) {
             let others = others(&self.views, 0);
             self.views[0].cull(&self.device, &self.queue, &mut self.scene, culling, planes, &others);
         }
@@ -2568,17 +2659,19 @@ impl Inner {
             // The reflected fragment shader already discards everything
             // under the local plane. Reject entire runs and patches first.
             let mut planes = frustum_planes(&matrix);
-            planes.push(Vec3::Y.extend(0.018 - m.level));
-            if renew(&self.views[MIRROR], &local, &planes) {
+            planes.push(m.plane + 0.018 * Vec4::W);
+            if renew(&mut self.views[MIRROR], &local, &planes) {
                 self.reflection_frame = None;
                 let others = others(&self.views, MIRROR);
                 self.views[MIRROR].cull(&self.device, &self.queue, &mut self.scene, local, planes, &others);
             }
+            uniform.water_base[2] = m.plane.x;
+            uniform.water_base[3] = m.plane.z;
             uniform.mirror = [
-                m.level,
+                m.plane.w,
                 m.strength,
                 local.pixels * self.views[MIRROR].chosen.detail,
-                0.0,
+                m.plane.y,
             ];
             uniform.reflected_view_proj = matrix.to_cols_array_2d();
         }
@@ -2602,7 +2695,7 @@ impl Inner {
                 margin: [culling.margin[0], sweep],
                 ..culling
             };
-            if renew(&self.views[1 + i], &culling, &planes) {
+            if renew(&mut self.views[1 + i], &culling, &planes) {
                 self.shadow_frame = None;
                 let others = others(&self.views, 1 + i);
                 self.views[1 + i].cull(&self.device, &self.queue, &mut self.scene, culling, planes, &others);
@@ -2613,7 +2706,7 @@ impl Inner {
                 more: [
                     uniform.wind_time[0],
                     if uniform.wind[2] > 0.0 { time } else { 0.0 },
-                    uniform.wind_time[2],
+                    shadow_noise_origin(cascades.matrices[i], self.shadow_size),
                     small * self.views[1 + i].chosen.detail,
                 ],
                 camera: [camera.position.x, camera.position.y, camera.position.z, uniform.proj[1]],
@@ -3454,6 +3547,21 @@ mod renderer_tests {
     }
 
     #[test]
+    fn unbooked_fade_or_zoom_expires_a_cached_view_inside_the_guard() {
+        let main = camera_view();
+        let mut view = View {
+            key: Some((main, 1)),
+            planes: frustum_planes(&main.matrix),
+            ..View::default()
+        };
+        view.chosen.travel = 0.5;
+        let age = |eye, pixels| view.age(&Culling { eye, pixels, ..main }, &view.planes, 1);
+        assert!(age(0.2 * Vec3::X, main.pixels) < 0.9);
+        assert!(age(0.5 * Vec3::X, main.pixels) >= 0.9);
+        assert!(age(Vec3::ZERO, main.pixels * 1.04) >= 0.9);
+    }
+
+    #[test]
     fn cached_view_catches_roll_and_lens_changes() {
         let main = camera_view();
         let view = View {
@@ -3474,11 +3582,32 @@ mod renderer_tests {
     }
 
     #[test]
+    fn shadow_noise_is_fixed_on_the_world_grid_as_each_tile_moves() {
+        // Replicate the shader's unsigned phase before it becomes a
+        // float. Both axes move, and atlas Y runs opposite to clip Y.
+        for size in [1024, 2048, 4096] {
+            let phase = |x: i32, y: i32, u: i32, v: i32| {
+                let mut matrix = Mat4::IDENTITY;
+                matrix.w_axis.x = 2.0 * x as f32 / size as f32;
+                matrix.w_axis.y = 2.0 * y as f32 / size as f32;
+                let origin = shadow_noise_origin(matrix, size) as u32;
+                (u as u32 * 281_482 + v as u32 * 24_483 + origin) & 0x3f_ffff
+            };
+            let pixel = (2 * size - 1) as i32;
+            for (x, y) in [(0, 0), (12_000_005, -9_123_457), (-11_500_001, 7_500_010)] {
+                let at = phase(x, y, pixel, pixel);
+                assert_eq!(at, phase(x - 127, y + 93, pixel - 127, pixel - 93));
+                assert_ne!(at, phase(x, y, pixel - 1, pixel));
+            }
+        }
+    }
+
+    #[test]
     fn shadow_bounds_keep_filtered_casters_for_both_cameras_and_overlap() {
         use crate::reflection::{Mirror, OVERSCAN};
         let main = camera_view();
         let mirror = Mirror {
-            level: -1.0,
+            plane: Vec3::Y.extend(1.0),
             strength: 1.0,
             eye: -2.0 * Vec3::Y,
             matrix: Mat4::from_scale(Vec3::new(OVERSCAN, OVERSCAN, 1.0))
@@ -3555,6 +3684,12 @@ mod renderer_tests {
         let long = shadow_splits(0.05, 3600.0, 0.0);
         assert_eq!(&short[..3], &long[..3]);
         assert_eq!(long[3], 900.0);
+        assert!((8.0..10.0).contains(&long[0]));
+        assert!((45.0..55.0).contains(&long[1]));
+        assert!((165.0..200.0).contains(&long[2]));
+        // A one-centimetre post spans a texel even with a wide-angle lens.
+        let (_, radius) = slice_sphere(0.05, long[0], 1.2, 2048);
+        assert!(2.0 * radius / 2048.0 < 0.01);
         assert_eq!(shadow_splits(0.05, 3600.0, 1200.0)[3], 1200.0);
         assert_eq!(shadow_splits(0.05, 210.0, 0.0)[3], 210.0);
         for near in [0.01, 0.2, 150.0] {

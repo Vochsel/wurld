@@ -21,6 +21,11 @@ use wurld_core::{Aabb, Mat4, Vec3};
 
 /// The sizes on screen, in pixels across, that a mesh gets simpler copies for.
 pub(crate) const MESH: [f32; 6] = [256.0, 128.0, 64.0, 32.0, 16.0, 8.0];
+/// At roughly two pixels across a leaflet, keep the entire rib, bark
+/// and each attached pinna. Below that, decimate in smaller steps than
+/// a generic mesh so individual leaflets do not turn into broad slabs.
+const FROND_FULL: f32 = 720.0;
+const FRONDS: [f32; 8] = [188.0, 120.0, 76.0, 48.0, 30.0, 18.0, 11.0, 6.0];
 /// Start blending a unit shoot to its own filtered print while the
 /// 128-pixel texture still has enough samples for its finest edges.
 pub(crate) const PRINT_PIXELS: f32 = 96.0;
@@ -107,9 +112,12 @@ struct Card {
 #[derive(Clone, Copy, PartialEq)]
 enum CardKind {
     Blade,
+    /// A single ribbon on a frond. The tip's share of the total width.
+    Leaflet(f32),
     Spray,
     /// The original shoot print and how many shoots this copy represents.
     Shoot(Print, f32),
+    Trunk,
     Limb,
     Other,
 }
@@ -140,7 +148,9 @@ impl Print {
         // denser sample (the union of two masks) with a smaller footprint.
         // The intermediate growth accounts for the overlap of those masks.
         let group = usize::from(shoots >= 3.0) + usize::from(shoots >= 12.0) + usize::from(shoots >= 48.0);
-        let scale = [1.0, 0.76, 0.58, 0.44][group];
+        // The clustered mask feathers its corners. Restore the lost
+        // projected area in the shoulders, without enlarging single shoots.
+        let scale = [1.0, 0.782, 0.611, 0.474][group];
         let width = scale * card.area / (self.cover * card.length).max(1e-9);
         let side = card.along.cross(card.normal);
         // Layer zero uses the old diamond. Each additional group of four
@@ -343,6 +353,76 @@ fn card(vertices: &[Vertex], triangles: &[[u32; 3]], part: usize) -> Option<Card
     })
 }
 
+/// A frond is already divided into its leaflets. Fit a strip before
+/// spatial clustering loses the junction at the rib. Each pair of
+/// triangles shares one edge with the next pair, in either winding.
+fn leaflet(vertices: &[Vertex], piece: &[[u32; 3]], part: usize) -> Option<Card> {
+    let end = |pair: &[[u32; 3]], neighbour: &[[u32; 3]]| {
+        let mut ids = [u32::MAX; 2];
+        let mut n = 0;
+        for &i in pair.iter().flatten() {
+            if !ids.contains(&i) && !neighbour.iter().any(|t| t.contains(&i)) {
+                *ids.get_mut(n)? = i;
+                n += 1;
+            }
+        }
+        if n != 2 {
+            return None;
+        }
+        let [a, b] = ids.map(|i| vertices[i as usize]);
+        let (p, q) = (v(a.position), v(b.position));
+        Some(((p + q) * 0.5, p.distance(q), (v(a.color) + v(b.color)) * 0.5))
+    };
+    let n = piece.len();
+    if !matches!(n, 4 | 6) {
+        return None;
+    }
+    let (root, base, lo) = end(&piece[..2], &piece[2..4])?;
+    let (tip, point, hi) = end(&piece[n - 2..], &piece[n - 4..n - 2])?;
+    let length = root.distance(tip);
+    let shape = card(vertices, piece, part)?;
+    if length * length < 6.0 * shape.area || length < 3.0 * base.max(point) {
+        return None;
+    }
+    let along = (tip - root).try_normalize()?;
+    let normal = (shape.normal - along * shape.normal.dot(along)).try_normalize()?;
+    let taper = (point / (point + base).max(1e-9)).clamp(0.08, 0.92);
+    Some(Card {
+        kind: CardKind::Leaflet(taper),
+        centre: (root + tip) * 0.5,
+        along,
+        normal,
+        length,
+        gradient: (hi - lo) * 0.5,
+        waist: 0.0,
+        ..shape
+    })
+}
+
+/// Preserve projected area by widening the surviving leaflets around
+/// their own axes. Unit-range normals leave the two solid triangles
+/// unperforated in colour, reflection and shadow passes.
+fn write_leaflet(card: &Card, taper: f32, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    let first = vertices.len() as u32;
+    let across = card.normal.cross(card.along);
+    let width = card.area / card.length;
+    // The centroid moves towards the wider end of the trapezoid.
+    let centre = (1.0 + taper) / 3.0;
+    for (t, w) in [(0.0, 1.0 - taper), (1.0, taper)] {
+        let axis = card.centre + card.along * ((t - 0.5) * card.length);
+        let colour = (card.color + card.gradient * (2.0 * (t - centre))).max(Vec3::ZERO);
+        for side in [-1.0, 1.0] {
+            let normal = card.normal + across * (side * 0.18) + card.along * ((t - 0.5) * 0.25);
+            vertices.push(Vertex {
+                position: (axis + across * (width * w * side)).to_array(),
+                normal: (normal * 0.84).to_array(),
+                color: colour.to_array(),
+            });
+        }
+    }
+    indices.extend([0, 2, 1, 1, 2, 3].map(|i| first + i));
+}
+
 /// Gathers the vertices of a piece into cells of the size `cell`, and leaves out the
 /// triangles that close up. Returns the area left.
 fn gather(vertices: &mut Vec<Vertex>, piece: &[[u32; 3]], cell: f32, out: &mut Vec<[u32; 3]>) -> f32 {
@@ -417,7 +497,23 @@ fn thin(cards: &mut Vec<Card>, budget: usize, pixel: f32) {
     }
     // Taken evenly along the mesh, where neighbours are neighbours in space.
     let mut sum = 0.5f64;
+    // A large printed bough represents neighbouring shoots. Preserve its
+    // original bearing and blend in the lost pigment and light, weighted
+    // by leaf area. Never transfer this colour between different materials.
+    let mut tint = Vec3::ZERO;
+    let mut open = 0.0;
+    let mut area = 0.0;
+    let mut part = usize::MAX;
     cards.retain_mut(|card| {
+        let printed = matches!(card.kind, CardKind::Shoot(..));
+        if printed {
+            if card.part != part {
+                (tint, open, area, part) = (Vec3::ZERO, 0.0, 0.0, card.part);
+            }
+            tint += card.color * card.area;
+            open += card.openness * card.area;
+            area += card.area;
+        }
         let chance = (card.area as f64 * k).min(1.0);
         let before = sum as u64;
         sum += chance;
@@ -427,11 +523,21 @@ fn thin(cards: &mut Vec<Card>, budget: usize, pixel: f32) {
         // Missing neighbouring branches do not make this limb thicker.
         // Preserving the area of all twigs turns distant woods into
         // disconnected sticks as broad and bright as the trunk.
-        if card.kind == CardKind::Limb {
+        if matches!(card.kind, CardKind::Limb | CardKind::Trunk) {
             return true;
         }
+        if printed && area > 0.0 {
+            let blend = 0.68 * (1.0 - chance as f32);
+            card.color = card.color.lerp(tint / area, blend);
+            card.openness += (open / area - card.openness) * blend;
+            (tint, open, area) = (Vec3::ZERO, 0.0, 0.0);
+        }
         let more = (1.0 / chance) as f32;
-        if matches!(card.kind, CardKind::Spray | CardKind::Shoot(..)) {
+        if matches!(card.kind, CardKind::Leaflet(_)) {
+            // An omitted neighbour adds width, never length. Moving the
+            // base away from its rib would open gaps along every frond.
+            card.area *= more;
+        } else if matches!(card.kind, CardKind::Spray | CardKind::Shoot(..)) {
             // Preserve the sampling weight through all levels. The footprint
             // is limited separately as each level is written. Repeatedly
             // capping here would leave only twigs on trees with heavy wood.
@@ -458,12 +564,89 @@ fn thin(cards: &mut Vec<Card>, budget: usize, pixel: f32) {
     });
 }
 
+/// Two measured sections through a rooted shaft. Below a pixel in
+/// radius, clustering opposite sides of the bole can cut it in half.
+#[derive(Clone, Copy)]
+struct Trunk {
+    base: Vec3,
+    top: Vec3,
+    lower: f32,
+    upper: f32,
+    color: Vec3,
+}
+
+impl Trunk {
+    fn measure(vertices: &[Vertex], triangles: &[[u32; 3]], radius: f32) -> Option<Self> {
+        let bounds = triangles.iter().flatten().fold(Aabb::EMPTY, |mut b, &i| {
+            b.add(v(vertices[i as usize].position));
+            b
+        });
+        let height = bounds.max.y;
+        if bounds.min.y > 0.0 || height < (0.17 * radius).max(0.75) || bounds.min.y < -0.5 * height {
+            return None;
+        }
+        // Sample above the root flare and below the first fork.
+        let section = |y: f32| {
+            let mut ring = Aabb::EMPTY;
+            let mut colour = Vec3::ZERO;
+            let mut n = 0;
+            for &[a, b, c] in triangles {
+                for (i, j) in [(a, b), (b, c), (c, a)] {
+                    let (u, w) = (vertices[i as usize], vertices[j as usize]);
+                    let (p, q) = (v(u.position), v(w.position));
+                    if p.y <= y && y < q.y {
+                        let t = (y - p.y) / (q.y - p.y);
+                        ring.add(p.lerp(q, t));
+                        colour += v(u.color).lerp(v(w.color), t);
+                        n += 1;
+                    }
+                }
+            }
+            if n < 3 {
+                return None;
+            }
+            let d = ring.size();
+            let r = 0.25 * (d.x + d.z);
+            (r > 0.0 && r < 0.31 * height && d.x.min(d.z) > r).then_some((ring.centre(), r, colour / n as f32))
+        };
+        let (a, lower, lo) = section(0.24 * height)?;
+        let (b, upper, hi) = section(0.84 * height)?;
+        let centre = |y| a.lerp(b, (y - a.y) / (b.y - a.y));
+        Some(Self {
+            base: centre(bounds.min.y),
+            top: centre(height),
+            lower: 1.13 * lower,
+            upper: 0.92 * upper,
+            color: (lo + hi) * 0.5,
+        })
+    }
+
+    fn write(self, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+        // Two crossed tapers have a mean projected width of 2 sqrt(2)/pi
+        // times the diameter. Keep the same four faces in all passes.
+        for (side, front) in [(Vec3::X, Vec3::Z), (Vec3::Z, -Vec3::X)] {
+            let first = vertices.len() as u32;
+            for (centre, radius) in [(self.base, self.lower), (self.top, self.upper)] {
+                for sign in [-1.0, 1.0] {
+                    vertices.push(Vertex {
+                        position: (centre + side * (1.11 * sign * radius)).to_array(),
+                        normal: (0.8 * front + side * (0.6 * sign)).to_array(),
+                        color: self.color.to_array(),
+                    });
+                }
+            }
+            indices.extend([0, 1, 2, 2, 1, 3].map(|i| first + i));
+        }
+    }
+}
+
 /// A mesh on its way down through the levels.
 #[derive(Default)]
 struct State {
     triangles: Vec<[u32; 3]>,
     shapes: Vec<Shape>,
     cards: Vec<Card>,
+    trunk: Option<Trunk>,
 }
 
 impl State {
@@ -472,11 +655,42 @@ impl State {
         let (sorted, ranges) = pieces(vertices, indices.as_chunks::<3>().0);
         let start = self.triangles.len();
         self.triangles.extend(sorted);
-        self.shapes.extend(ranges.into_iter().map(|r| Shape {
-            part,
-            triangles: start + r.start..start + r.end,
-            kind,
-        }));
+        // Only a leafy surface composed of many short strips can be a
+        // collection of individual pinnae. Exclude prints and branch meshes.
+        let strips = kind == CardKind::Spray && ranges.len() >= 96 && ranges.iter().all(|r| matches!(r.len(), 4 | 6));
+        for r in ranges {
+            let triangles = start + r.start..start + r.end;
+            if strips && let Some(leaf) = leaflet(vertices, &self.triangles[triangles.clone()], part) {
+                self.cards.push(leaf);
+            } else {
+                self.shapes.push(Shape { part, triangles, kind });
+            }
+        }
+    }
+
+    /// Look for a single rooted section on a mesh with a known crown.
+    /// Its bark can include hundreds of disconnected frond bases. Thin
+    /// those as wood, otherwise each survivor expands into a large spike.
+    fn mark_trunk(&mut self, vertices: &[Vertex], radius: f32) {
+        let mut shafts = self.shapes.iter_mut().filter_map(|shape| {
+            if !matches!(shape.kind, CardKind::Limb | CardKind::Other) {
+                return None;
+            }
+            let trunk = Trunk::measure(vertices, &self.triangles[shape.triangles.clone()], radius)?;
+            Some((shape, trunk))
+        });
+        if let Some((shape, trunk)) = shafts.next()
+            && shafts.next().is_none()
+        {
+            shape.kind = CardKind::Trunk;
+            let bark = shape.part;
+            self.trunk = Some(trunk);
+            for other in &mut self.shapes {
+                if other.part == bark && other.kind == CardKind::Other {
+                    other.kind = CardKind::Limb;
+                }
+            }
+        }
     }
 
     /// Simplifies step by step to each of `sizes`, and appends the result where it is worth it.
@@ -514,7 +728,10 @@ impl State {
         let already = self.cards.len();
         // Reserve room for the crown before simplifying the supporting
         // wood. A very branchy tree can spend most of a level on its limbs.
-        let woody = self.shapes.first().is_some_and(|s| s.kind == CardKind::Limb);
+        let woody = self
+            .shapes
+            .first()
+            .is_some_and(|s| matches!(s.kind, CardKind::Limb | CardKind::Trunk));
         let shape_budget = if woody && already > 0 { target / 2 } else { target };
         // Cells of a pixel leave a smooth stone far more triangles than it needs, so where the
         // shapes alone are over the target the cells grow.
@@ -575,14 +792,65 @@ impl State {
     ) -> Level {
         let first = indices.len() as u32;
         let mut ranges = Vec::with_capacity(parts);
+        // Keep the original mesh while its cross-section can resolve.
+        // Replace only at emission, leaving all later selection weights,
+        // transition distances and occupied material ranges unchanged.
+        let trunk = self
+            .trunk
+            .filter(|t| pixel >= t.upper || !self.shapes.iter().any(|s| s.kind == CardKind::Trunk));
+        // Spend two sheltered cards on the bole in the same draw when
+        // all that survives is a crown of printed shoots or leaflets.
+        let mut hidden = [usize::MAX; 2];
+        if trunk.is_some()
+            && self.shapes.is_empty()
+            && self.cards.len() >= 10
+            && self
+                .cards
+                .iter()
+                .all(|c| c.part == self.cards[0].part && matches!(c.kind, CardKind::Shoot(..) | CardKind::Leaflet(_)))
+        {
+            for (i, c) in self.cards.iter().enumerate() {
+                if hidden[0] == usize::MAX || c.openness < self.cards[hidden[0]].openness {
+                    hidden = [i, hidden[0]];
+                } else if hidden[1] == usize::MAX || c.openness < self.cards[hidden[1]].openness {
+                    hidden[1] = i;
+                }
+            }
+        }
         for part in 0..parts {
             let start = indices.len() as u32;
             for shape in self.shapes.iter().filter(|s| s.part == part) {
-                indices.extend(self.triangles[shape.triangles.clone()].iter().flatten());
+                if let Some(t) = trunk
+                    && shape.kind == CardKind::Trunk
+                {
+                    t.write(vertices, indices);
+                } else {
+                    indices.extend(self.triangles[shape.triangles.clone()].iter().flatten());
+                }
             }
-            for card in self.cards.iter().filter(|c| c.part == part) {
+            for (slot, card) in self.cards.iter().enumerate().filter(|(_, c)| c.part == part) {
+                if slot == hidden[1] {
+                    continue;
+                }
+                if let Some(t) = trunk
+                    && (card.kind == CardKind::Trunk || slot == hidden[0])
+                {
+                    t.write(vertices, indices);
+                    continue;
+                }
                 if let CardKind::Shoot(print, shoots) = card.kind {
-                    print.write(card, shoots, vertices, indices);
+                    if hidden[0] < self.cards.len() {
+                        let count = self.cards.len() as f32;
+                        let share = count / (count - 2.0);
+                        let restored = Card {
+                            length: card.length * share.sqrt(),
+                            area: card.area * share,
+                            ..*card
+                        };
+                        print.write(&restored, shoots, vertices, indices);
+                    } else {
+                        print.write(card, shoots, vertices, indices);
+                    }
                     continue;
                 }
                 let base = vertices.len() as u32;
@@ -590,7 +858,16 @@ impl State {
                 // in just a handful of cards creates huge kites and triangular shadows.
                 // Limit the footprint in this copy only, keeping the original weights for
                 // selecting the next one.
-                let spray = card.kind == CardKind::Spray;
+                // Once several leaflets would be broader together than
+                // a third of their length, resolve them as one spray.
+                let spray = match card.kind {
+                    CardKind::Leaflet(taper) if card.area * 3.0 < card.length * card.length => {
+                        write_leaflet(card, taper, vertices, indices);
+                        continue;
+                    }
+                    CardKind::Spray | CardKind::Leaflet(_) => true,
+                    _ => false,
+                };
                 let (length, area) = if spray {
                     let area = card.area.min(10.0 * pixel * pixel);
                     let aspect = (card.length * card.length / card.area).clamp(1.35, 3.5);
@@ -657,16 +934,17 @@ impl State {
 /// Appends simpler copies of a mesh to its vertices and indices, one for each of `sizes` that
 /// is worth having, and returns where they are. `parts` lists each material's index range
 /// and whether it is a leafy shoot. `radius` is that of the whole mesh.
+/// Also identifies a standalone rooted crown for whole-tree handovers.
 pub(crate) fn levels(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
     parts: &[(Range<u32>, bool)],
     radius: f32,
     sizes: &[f32],
-) -> Vec<Level> {
+) -> (Vec<Level>, bool) {
     let last = indices.len() / 3;
     if sizes.is_empty() || last < 24 || radius <= 0.0 {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let original = vertices.len();
     let mut state = State::default();
@@ -674,9 +952,29 @@ pub(crate) fn levels(
         let kind = if *leafy { CardKind::Spray } else { CardKind::Other };
         state.add(vertices, &indices[range.start as usize..range.end as usize], part, kind);
     }
-    let levels = state.levels(vertices, indices, parts.len(), radius, last, (DENSITY, sizes));
+    // Before the first level the only pre-fitted cards here are leaflets.
+    if state.cards.len() >= 96 {
+        state.mark_trunk(vertices, radius);
+    }
+    let whole = state.trunk.is_some();
+    let levels = if whole {
+        // Reuse the source indices for the supporting wood. Even the
+        // smallest old frond bases are still visible on a nearby trunk.
+        let mut levels = Vec::new();
+        let compact = state.cards.len() * 2 + state.shapes.iter().map(|s| s.triangles.len()).sum::<usize>();
+        let last = if compact * 4 <= last * 3 {
+            levels.push(state.write(vertices, indices, parts.len(), FROND_FULL, 2.0 * radius / FROND_FULL));
+            compact
+        } else {
+            last
+        };
+        levels.extend(state.levels(vertices, indices, parts.len(), radius, last, (0.22, &FRONDS)));
+        levels
+    } else {
+        state.levels(vertices, indices, parts.len(), radius, last, (DENSITY, sizes))
+    };
     drop_unused(vertices, indices, original);
-    levels
+    (levels, whole)
 }
 
 /// A mesh as triangles sorted by material.
@@ -877,6 +1175,9 @@ pub(crate) fn plant(
             });
         }
     }
+    if !state.cards.is_empty() && state.cards.iter().all(|c| matches!(c.kind, CardKind::Shoot(..))) {
+        state.mark_trunk(&vertices, radius);
+    }
     branch_light(&mut state.cards);
     let mut indices = Vec::new();
     let mut levels = state.levels(
@@ -1009,6 +1310,97 @@ mod tests {
     }
 
     #[test]
+    fn leaflet_lods_stay_attached_to_the_rib_and_retain_projected_area() {
+        let mut vertices = Vec::new();
+        let mut source = Vec::new();
+        for i in 0..128 {
+            let base = vertices.len() as u32;
+            for (y, r) in [(0.0, 0.012), (0.2, 0.019), (0.4, 0.013), (0.6, 0.0015)] {
+                for sign in [-1.0, 1.0] {
+                    vertices.push(Vertex {
+                        position: [sign * r, y, i as f32 * 0.02],
+                        normal: Vec3::Z.to_array(),
+                        color: [0.3 + 0.5 * y; 3],
+                    });
+                }
+            }
+            for a in [base, base + 2, base + 4] {
+                source.extend([a, a + 2, a + 1, a + 1, a + 2, a + 3]);
+            }
+        }
+        let mut state = State::default();
+        state.add(&vertices, &source, 0, CardKind::Spray);
+        assert!(state.shapes.is_empty());
+        assert_eq!(state.cards.len(), 128);
+        let area: f32 = state.cards.iter().map(|c| c.area).sum();
+        thin(&mut state.cards, 64, 0.035);
+        assert_eq!(state.cards.len(), 64);
+        let (mut reduced, mut indices) = (Vec::new(), Vec::new());
+        let level = state.write(&mut reduced, &mut indices, 1, 256.0, 0.035);
+        assert_eq!(level.triangles(), 128);
+        for q in reduced.as_chunks::<4>().0 {
+            assert!(q[0].position[1].abs() < 1e-6);
+            assert!((q[2].position[1] - 0.6).abs() < 1e-6);
+            assert!(q[0].position[0].abs() > q[2].position[0].abs());
+            assert!(q[0].color[0] < q[2].color[0]);
+            assert!(q.iter().all(|p| v(p.normal).length() < 1.0));
+        }
+        let actual: f32 = indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| cross(&reduced, t).length() * 0.5)
+            .sum();
+        assert!((area - actual).abs() < area * 1e-4);
+        let mut solid = State::default();
+        solid.add(&vertices, &source, 0, CardKind::Other);
+        assert!(solid.cards.is_empty());
+
+        // A ribbon mesh by itself is not a tree. A rooted stem adds
+        // one intact intermediate copy before the other levels thin.
+        let leaves = source.len() as u32;
+        let (_, whole) = levels(
+            &mut vertices.clone(),
+            &mut source.clone(),
+            &[(0..leaves, true)],
+            4.0,
+            &MESH,
+        );
+        assert!(!whole);
+        let start = vertices.len() as u32;
+        for y in [-0.1, 4.0] {
+            for (x, z) in [(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)] {
+                vertices.push(Vertex {
+                    position: [x, y, z],
+                    normal: Vec3::X.to_array(),
+                    color: [0.18; 3],
+                });
+            }
+        }
+        for i in 0..4 {
+            let a = start + i;
+            let b = start + (i + 1) % 4;
+            source.extend([a, b, a + 4, b, b + 4, a + 4]);
+        }
+        let end = source.len() as u32;
+        let parts = [(0..leaves, true), (leaves..end, false)];
+        let (copies, whole) = levels(&mut vertices, &mut source, &parts, 4.0, &MESH);
+        assert!(whole);
+        let first = &copies[0];
+        assert_eq!(first.pixels, FROND_FULL);
+        assert_eq!(first.triangles(), 128 * 2 + 8);
+        assert_eq!(
+            source[first.parts[1].start as usize..first.parts[1].end as usize],
+            source[leaves as usize..end as usize]
+        );
+        assert!(
+            copies
+                .windows(2)
+                .all(|p| p[0].pixels > p[1].pixels && p[0].triangles() > p[1].triangles())
+        );
+    }
+
+    #[test]
     fn repeated_thinning_preserves_blade_height_and_colour_gradient() {
         let original = card(&blade(), &[[0, 1, 2]], 0).unwrap();
         let mut cards = vec![original; 256];
@@ -1030,6 +1422,91 @@ mod tests {
         assert!(vertices[0].position[1].abs() < 1e-6);
         assert!((vertices[2].position[1] - 0.1).abs() < 1e-6);
         assert!(vertices[0].color[0] < vertices[2].color[0]);
+    }
+
+    #[test]
+    fn a_measured_trunk_survives_at_the_same_cost_as_two_sheltered_prints() {
+        let vertices: Vec<_> = [-0.5, 6.0]
+            .into_iter()
+            .flat_map(|y| {
+                [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| Vertex {
+                    position: [0.1 * y + x * 0.3, y, z * 0.3],
+                    normal: Vec3::X.to_array(),
+                    color: [0.15; 3],
+                })
+            })
+            .collect();
+        let mut faces = Vec::new();
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            faces.extend([[i, j, i + 4], [j, j + 4, i + 4]]);
+        }
+        let mut stem = State::default();
+        stem.add(&vertices, faces.as_flattened(), 0, CardKind::Other);
+        stem.add(&vertices, &[4, 5, 6], 0, CardKind::Other);
+        stem.add(&vertices, &[4, 5, 6], 1, CardKind::Other);
+        stem.mark_trunk(&vertices, 7.0);
+        assert!(stem.shapes[0].kind == CardKind::Trunk);
+        assert!(stem.shapes[1].kind == CardKind::Limb);
+        assert!(stem.shapes[2].kind == CardKind::Other);
+        let trunk = stem.trunk.unwrap();
+        assert!((trunk.top.x - 0.6).abs() < 1e-5 && trunk.base.y < 0.0);
+        assert!(trunk.lower > trunk.upper && trunk.upper > 0.25);
+        let mut elevated = vertices.clone();
+        for v in &mut elevated {
+            v.position[1] += 2.0;
+        }
+        assert!(Trunk::measure(&elevated, &faces, 7.0).is_none());
+        let print = Print {
+            layer: 1,
+            cover: 0.18,
+            tint: Vec3::ONE,
+            centre: wurld_core::Vec2::Y * 0.5,
+            size: wurld_core::Vec2::ONE,
+        };
+        let state = State {
+            trunk: Some(trunk),
+            cards: vec![print.card(1); 14],
+            ..State::default()
+        };
+        let (mut verts, mut indices) = (Vec::new(), Vec::new());
+        let out = state.write(&mut verts, &mut indices, 2, 12.0, 1.0);
+        assert_eq!(out.triangles(), 28);
+        assert!(out.parts[0].is_empty());
+        let wood: Vec<_> = verts.iter().filter(|p| v(p.normal).length() < 1.5).collect();
+        assert_eq!(wood.len(), 8);
+        for axis in [0, 2] {
+            assert!(wood.iter().any(|p| p.position[1] < 0.0 && p.position[axis] < -0.2));
+            assert!(wood.iter().any(|p| p.position[1] < 0.0 && p.position[axis] > 0.2));
+        }
+    }
+
+    #[test]
+    fn grouped_shoots_share_light_only_with_the_same_material() {
+        let print = Print {
+            layer: 1,
+            cover: 0.18,
+            tint: Vec3::ONE,
+            centre: wurld_core::Vec2::Y * 0.5,
+            size: wurld_core::Vec2::ONE,
+        };
+        let mut cards = vec![print.card(0); 16];
+        for (i, card) in cards.iter_mut().enumerate() {
+            card.part = usize::from(i >= 8);
+            card.color = if i >= 8 {
+                Vec3::Y
+            } else if i % 2 == 0 {
+                Vec3::Z
+            } else {
+                Vec3::X
+            };
+            card.openness = (i % 2) as f32;
+        }
+        thin(&mut cards, 4, 0.1);
+        assert_eq!(cards.len(), 4);
+        assert!(cards[0].color.z > 0.1 && cards[0].color.x > 0.1);
+        assert!(cards[0].openness < 0.95 && cards[0].openness > 0.05);
+        assert!(cards[2..].iter().all(|c| c.color.x == 0.0 && c.color.z == 0.0));
     }
 
     #[test]

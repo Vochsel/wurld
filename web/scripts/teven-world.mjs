@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { generateStone } from './teven-stone.mjs'
+import { generateTrolleys } from './teven-trolleys.mjs'
 import { unpackSurvey, reader } from '../../legacy/src/engine/geo.js'
 import { gradeTerrain } from '../../legacy/src/engine/ground.js'
 import { sward } from '../../legacy/src/engine/sward.js'
@@ -19,7 +20,7 @@ export async function compile(doc, bytes) {
     open(){},
   }
   const trees = forestList(ground)
-  const settings = { people: false, quality: 'high', seed: 1 }
+  const settings = { people: true, quality: 'high', seed: 1 }
   // The first slice is the actual two-metre maintenance map read by
   // both the blade and soil shaders, including the heading at each hole.
   ground.maintenance = sward(plan, settings.seed).image.data
@@ -29,10 +30,9 @@ export async function compile(doc, bytes) {
   await recipe.dress(W, console.log)
   const layers = {
     ...generateStone(W), structures: W.structures, clubhouse: W.clubhouse, gate: W.gate,
-    wires: W.wires, glazing: W.glazing, cars: W.cars,
+    wires: W.wires, glazing: W.glazing, cars: W.cars, trolleys: generateTrolleys(W),
   }
   for (const t of trees.ridges) trees.list.push(t)
-  W.settings.people = true
   const views = recipe.views(W)
   const forms = KINDS.flatMap(kind => [1, 2].map(form => ({ kind, form, height: HABIT[kind].tall })))
   return { W, views, layers, forms }

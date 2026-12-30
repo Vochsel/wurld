@@ -1,6 +1,7 @@
 //! The GPU copy of a [`Scene`]: meshes keyed by the identity of their
 //! geometry, instances grouped by mesh, materials, water, particles and ribbons.
 
+use crate::field::Crown;
 use crate::grain::{Print, Sprigs};
 use crate::lod::{Mesh, Spray};
 use bytemuck::{Pod, Zeroable};
@@ -60,22 +61,22 @@ pub(crate) struct WaterUniform {
     pub waves: [f32; 4],
 }
 
-/// Water only needs positions and the coordinates of the current. Keep point
+/// Water carries the current and the local slope of the river. Keep point
 /// indices so a corner's velocity cannot be confused with the next section's.
-fn water_stream(geo: &Geometry) -> (Vec<[f32; 7]>, Vec<u32>) {
+fn water_stream(geo: &Geometry) -> (Vec<[f32; 9]>, Vec<u32>) {
     let current = geo
         .points()
         .get::<wurld_core::Vec2>("water_st")
         .zip(geo.points().get::<Vec3>(names::V));
-    let vertices = geo
+    let mut vertices: Vec<_> = geo
         .positions()
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let mut v = [p.x, p.y, p.z, p.x, p.z, 0.0, 0.0];
+            let mut v = [p.x, p.y, p.z, p.x, p.z, 0.0, 0.0, 0.0, 0.0];
             if let Some((st, velocity)) = current {
                 let flow = velocity[i];
-                v[3..].copy_from_slice(&[st[i].x, st[i].y, flow.x, flow.z]);
+                v[3..7].copy_from_slice(&[st[i].x, st[i].y, flow.x, flow.z]);
             }
             v
         })
@@ -87,6 +88,25 @@ fn water_stream(geo: &Geometry) -> (Vec<[f32; 7]>, Vec<u32>) {
             for tri in points.windows(3) {
                 indices.extend_from_slice(&[points[0], tri[1], tri[2]]);
             }
+        }
+    }
+    // Interpolate the area-weighted surface gradient along a reach.
+    // Centre-line triangles in a river can have either winding.
+    let mut areas = vec![0.0; vertices.len()];
+    for &triangle in indices.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|i| geo.positions()[i as usize]);
+        let area = (b - a).cross(c - a).y.abs();
+        let g = crate::reflection::water_slope(a, b, c) * area;
+        for i in triangle.map(|i| i as usize) {
+            vertices[i][7] += g.x;
+            vertices[i][8] += g.y;
+            areas[i] += area;
+        }
+    }
+    for (vertex, w) in vertices.iter_mut().zip(areas) {
+        if w > 0.0 {
+            vertex[7] /= w;
+            vertex[8] /= w;
         }
     }
     (vertices, indices)
@@ -196,6 +216,9 @@ pub(crate) struct Part {
 pub(crate) struct Patch {
     pub indices: Range<u32>,
     pub bounds: Aabb,
+    /// A whole pane in its original index order. Leave the visibility
+    /// and sorting of this part to the renderer.
+    pub preserve: bool,
 }
 
 /// A particle in the space of its geometry.
@@ -382,6 +405,9 @@ pub(crate) struct MeshDraw {
     pub roots: Vec<u32>,
     /// What to draw instead where it is too near for its simpler copies: see [`Plant`].
     pub plant: Option<Plant>,
+    /// A whole tree, including single meshes with a rooted crown.
+    /// Their original geometry can be drawn directly at level zero.
+    pub whole: bool,
     /// Hash of the instances.
     hash: u64,
 }
@@ -431,8 +457,8 @@ pub(crate) struct GpuScene {
     pub ribbons: Vec<(wgpu::Buffer, wgpu::Buffer, u32)>,
     pub environment: Environment,
     pub lights: Vec<Light>,
-    /// Root and height of each canopy caster, before camera culling or changes of detail.
-    pub crowns: Vec<[f32; 4]>,
+    /// Each canopy caster, before camera culling or changes of detail.
+    pub crowns: Vec<Crown>,
     pub sprigs: Sprigs,
     /// Changes whenever the instances do, so views know to cull again.
     pub instance_version: u64,
@@ -614,15 +640,8 @@ impl GpuScene {
                             .any(|p| revised.contains(&(Arc::as_ptr(p) as usize))))
             });
         }
-        // Flatten visits a plant's parts consecutively. Keep one root whether
-        // it was placed whole or split into a trunk and thousands of leaves.
-        let mut crowns = Vec::with_capacity(self.crowns.len());
-        for root in &flat.anchors {
-            if root[3] >= 2.5 && crowns.last() != Some(root) && root.iter().all(|v| v.is_finite()) {
-                crowns.push(*root);
-            }
-        }
-        let roots_changed = crowns != self.crowns;
+        let crowns = Crown::gather(&flat, self.crowns.len());
+        let roots_changed = crowns.iter().map(|c| c.root).ne(self.crowns.iter().map(|c| c.root));
         self.crowns = crowns;
         stats.placed = flat.placed;
         let mut keys = Vec::with_capacity(flat.meshes.len());
@@ -816,6 +835,7 @@ impl GpuScene {
                 instances: raw,
                 chunks,
                 roots,
+                whole: mesh.whole,
                 plant: None,
                 hash,
             });
@@ -837,6 +857,7 @@ impl GpuScene {
                         places: Vec::new(),
                         chunks: Vec::new(),
                         roots: Vec::new(),
+                        whole: false,
                         plant: None,
                         hash: 0,
                     });
@@ -1223,6 +1244,39 @@ fn pack_patches(mesh: &TriMesh, order: &[u32], indices: &mut Vec<u32>, patches: 
     patches.extend(bins.into_iter().filter(|p| !p.indices.is_empty()));
 }
 
+/// Mixed fixed meshes use the original index stream, preserving both
+/// panes and the order of coincident surfaces. Survey builders usually
+/// emit neighbouring pieces together, so small runs have useful bounds.
+fn fixed_indices(mesh: &TriMesh, geometry: &Geometry, patches: &mut Vec<Patch>) -> (Vec<Vertex>, Vec<u32>, Vec<Part>) {
+    let glass = |name: &str| {
+        geometry
+            .materials
+            .get(name)
+            .is_some_and(|m| m.shell || m.transmission > 0.0)
+    };
+    if !mesh.materials.iter().any(|name| glass(name)) {
+        return vertices_and_indices(mesh, Some(patches));
+    }
+    let (vertices, indices, parts) = vertices_and_indices(mesh, None);
+    if parts.iter().any(|part| !glass(&part.material)) {
+        for part in &parts {
+            let preserve = glass(&part.material);
+            let step = if preserve { part.indices.len() } else { 256 * 3 };
+            let mut start = part.indices.start;
+            for chunk in indices[start as usize..part.indices.end as usize].chunks(step) {
+                let end = start + chunk.len() as u32;
+                patches.push(Patch {
+                    indices: start..end,
+                    bounds: Aabb::from_points(chunk.iter().map(|&i| &mesh.positions[i as usize])),
+                    preserve,
+                });
+                start = end;
+            }
+        }
+    }
+    (vertices, indices, parts)
+}
+
 /// Each material occupies one index range even when its interior has spatial patches.
 pub(crate) fn vertices_and_indices(
     mesh: &TriMesh,
@@ -1456,7 +1510,7 @@ fn turf_grid(geo: &Geometry) -> bool {
 // A root flare is smaller than a canopy-map texel on a large site.
 // Splat each root into the bins it touches and attenuate the ground's
 // diffuse return locally. No lookup or camera-dependent cost at draw time.
-fn shade_roots(vertices: &mut [Vertex], bounds: Aabb, roots: &[[f32; 4]]) {
+fn shade_roots(vertices: &mut [Vertex], bounds: Aabb, roots: &[Crown]) {
     let size = bounds.size();
     let pitch = (size.x.max(size.z) / 255.0).max(6.0);
     let cols = (size.x / pitch) as usize + 1;
@@ -1468,7 +1522,8 @@ fn shade_roots(vertices: &mut [Vertex], bounds: Aabb, roots: &[[f32; 4]]) {
             ((z - bounds.min.z) / pitch) as usize,
         )
     };
-    for &[x, y, z, height] in roots {
+    for crown in roots {
+        let [x, y, z, height] = crown.root;
         let radius = (0.65 + height * 0.13).min(3.5);
         if x + radius < bounds.min.x
             || x - radius > bounds.max.x
@@ -1509,20 +1564,16 @@ fn upload_mesh(
     device: &wgpu::Device,
     geometry: &Arc<Geometry>,
     sizes: &[f32],
-    roots: &[[f32; 4]],
+    roots: &[Crown],
     print: Option<Print>,
 ) -> GpuMesh {
     let mesh = geometry.tri_mesh();
     let mut patches = Vec::new();
-    let fixed = sizes.is_empty()
-        && mesh.indices.len() >= 16384
-        && mesh.materials.iter().all(|name| {
-            geometry
-                .materials
-                .get(name)
-                .is_none_or(|m| !m.shell && m.transmission == 0.0)
-        });
-    let (mut vertices, mut indices, parts) = vertices_and_indices(&mesh, fixed.then_some(&mut patches));
+    let (mut vertices, mut indices, parts) = if sizes.is_empty() && mesh.indices.len() >= 16384 {
+        fixed_indices(&mesh, geometry, &mut patches)
+    } else {
+        vertices_and_indices(&mesh, None)
+    };
     let bounds = Aabb::from_points(&mesh.positions);
     if !roots.is_empty() {
         shade_roots(&mut vertices, bounds, roots);
@@ -1540,11 +1591,11 @@ fn upload_mesh(
         .iter()
         .map(|p| (p.indices.clone(), leaf_print(geometry, &p.material)))
         .collect();
-    let levels = if let Some(print) = print
+    let (levels, whole) = if let Some(print) = print
         && !sizes.is_empty()
         && ranges.iter().filter(|(_, leaf)| *leaf).count() == 1
     {
-        vec![print.level(&mut vertices, &mut indices, &ranges)]
+        (vec![print.level(&mut vertices, &mut indices, &ranges)], false)
     } else {
         crate::lod::levels(&mut vertices, &mut indices, &ranges, radius, sizes)
     };
@@ -1559,7 +1610,7 @@ fn upload_mesh(
         centre,
         radius,
         triangles,
-        whole: false,
+        whole,
         root_shade: !roots.is_empty(),
         later: false,
         levels,
@@ -1868,7 +1919,7 @@ mod patch_tests {
             min: Vec3::ZERO,
             max: Vec3::new(12.0, 1.0, 0.0),
         };
-        let root = [6.0, 0.0, 0.0, 12.0];
+        let root = Crown::new([6.0, 0.0, 0.0, 12.0]);
         shade_roots(&mut single, bounds, &[root]);
         shade_roots(&mut vertices, bounds, &[root, root]);
         assert_eq!(vertices.map(|v| v.color), single.map(|v| v.color));
@@ -1942,9 +1993,137 @@ mod patch_tests {
     }
 
     #[test]
+    fn mixed_fixed_mesh_keeps_each_pane_once_and_removes_hidden_solids() {
+        let mut geometry = Geometry::new();
+        let mut mesh = TriMesh {
+            materials: vec!["block".into(), "window".into(), "metal".into(), "pane".into()],
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.5),
+                Vec3::new(0.1, 0.0, 0.5),
+                Vec3::new(0.0, 0.1, 0.5),
+                Vec3::new(4.0, 0.0, 0.5),
+                Vec3::new(4.1, 0.0, 0.5),
+                Vec3::new(4.0, 0.1, 0.5),
+            ],
+            normals: vec![Vec3::Z; 6],
+            ..Default::default()
+        };
+        for (i, name) in mesh.materials.iter().enumerate() {
+            let mut m = Material::named(name);
+            m.shell = i == 1;
+            if i == 3 {
+                m.transmission = 0.8;
+            }
+            geometry.materials.insert(name.clone(), Arc::new(m));
+        }
+        // Two hidden walls longer than the gap worth joining. Glass
+        // stays intact, even off camera and across many patch lengths.
+        for i in 0..4096 {
+            mesh.indices.extend([
+                if i < 256 { [0, 1, 2] } else { [3, 4, 5] },
+                if i % 2 == 0 { [3, 4, 5] } else { [4, 5, 3] },
+                [3, 4, 5],
+                [4, 5, 3],
+            ]);
+            mesh.tri_material.extend([0, 1, 2, 3]);
+        }
+        let mut patches = Vec::new();
+        let (_, indices, parts) = fixed_indices(&mesh, &geometry, &mut patches);
+        assert_eq!(indices, vertices_and_indices(&mesh, None).1);
+        let parts = parts
+            .into_iter()
+            .enumerate()
+            .map(|(i, part)| DrawPart {
+                indices: part.indices,
+                leaf_print: false,
+                material: MaterialSlot {
+                    transmissive: i % 2 == 1,
+                    ..Default::default()
+                },
+            })
+            .collect();
+        let mut draw = MeshDraw {
+            mesh: 0,
+            grass_end: 0.0,
+            triangles: mesh.indices.len() as u32,
+            parts,
+            instances: vec![InstanceRaw {
+                rows: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+                ..InstanceRaw::zeroed()
+            }],
+            places: vec![[0.0; 4]],
+            chunks: vec![Chunk {
+                first: 0,
+                count: 1,
+                sphere: Vec4::new(2.0, 0.0, 0.5, 3.0),
+                instance_radius: 3.0,
+                instance_reach: 6.0,
+                thin: 0.0,
+                ranks: [0.0, 1.0],
+                children: 0..0,
+            }],
+            roots: vec![0],
+            whole: false,
+            plant: None,
+            hash: 0,
+        };
+        let choose = |draw: &MeshDraw, lens| {
+            let stock = [Stock {
+                draw,
+                levels: &[],
+                patches: &patches,
+            }];
+            let view = Culling {
+                matrix: Mat4::IDENTITY,
+                lens,
+                eye: Vec3::ZERO,
+                pixels: 100.0,
+                budget: 0,
+                limit: 0,
+                finest: 1.0,
+                coarsest: 0.1,
+                margin: [0.0; 2],
+            };
+            let mut out = Selection::default();
+            select(&stock, &view, &mut out);
+            out
+        };
+        for lens in [Lens::Perspective, Lens::Parallel(20.0)] {
+            let out = choose(&draw, lens);
+            assert_eq!(out.instances.len(), 1);
+            assert_eq!(out.triangles, 256 + 2 * 4096);
+            let mut solid = 0;
+            let mut panes = Vec::new();
+            for run in &out.runs {
+                for part in &draw.parts {
+                    let clipped = run.indices(part.indices.clone());
+                    if clipped.is_empty() {
+                        continue;
+                    }
+                    if part.material.transmissive {
+                        panes.push(clipped);
+                    } else {
+                        solid += clipped.len() / 3;
+                    }
+                }
+            }
+            // The mirror and shadow passes skip these same glass ranges.
+            assert_eq!(solid, 256);
+            assert_eq!(panes, [draw.parts[1].indices.clone(), draw.parts[3].indices.clone()]);
+        }
+        // A later material override can make a previously tiled part
+        // transmissive. Revert to the original single submission.
+        draw.parts[0].material.transmissive = true;
+        let out = choose(&draw, Lens::Perspective);
+        assert_eq!(out.triangles, mesh.indices.len());
+        assert_eq!(out.runs.len(), 1);
+    }
+
+    #[test]
     fn a_clipped_surface_stays_whole_under_the_budget_and_in_shadows() {
         let patch = |indices, z| Patch {
             indices,
+            preserve: false,
             bounds: Aabb::new(Vec3::Z * z - Vec3::splat(0.1), Vec3::Z * z + Vec3::splat(0.1)),
         };
         let patches = [
@@ -1978,6 +2157,7 @@ mod patch_tests {
                 children: 0..0,
             }],
             roots: vec![0],
+            whole: false,
             plant: None,
             hash: 0,
         };
@@ -2054,6 +2234,7 @@ mod plant_tests {
             places: vec![[0.0; 4]],
             chunks: vec![],
             roots: vec![],
+            whole: false,
             plant: None,
             hash: 0,
         });
@@ -2161,6 +2342,7 @@ mod plant_tests {
             places: vec![[0.0, 0.0, 0.0, end]],
             chunks,
             roots,
+            whole: false,
             plant: None,
             hash: 0,
         };
@@ -2196,7 +2378,7 @@ mod plant_tests {
 
     // Three trees in one Morton cell. The middle one is in the transition between
     // the other two. A non-zero pose number must never become a GPU fade distance.
-    fn trees(lens: Lens, detail: f32, limit: usize) -> Selection {
+    fn trees(lens: Lens, detail: f32, limit: usize, standalone: bool) -> Selection {
         let mut chunks = Vec::new();
         let mut instances = Vec::new();
         for z in [3.0, 0.0, -3.0] {
@@ -2231,7 +2413,8 @@ mod plant_tests {
             places: Vec::new(),
             chunks,
             roots: vec![3],
-            plant: Some(Plant {
+            whole: true,
+            plant: (!standalone).then(|| Plant {
                 poses: vec![(Arc::new(Geometry::new()), None); 2],
                 sprays: Vec::new(),
             }),
@@ -2257,7 +2440,7 @@ mod plant_tests {
         select(
             &[Stock {
                 draw: &draw,
-                levels: &levels,
+                levels: if standalone { &levels[1..] } else { &levels },
                 patches: &[],
             }],
             &view,
@@ -2267,8 +2450,27 @@ mod plant_tests {
     }
 
     #[test]
+    fn standalone_fronds_fade_from_the_original_mesh_without_merging_the_pair() {
+        let out = trees(Lens::Perspective, 1.0, 0, true);
+        assert_eq!(out.triangles, 12);
+        assert_eq!(out.runs.len(), 2);
+        assert_eq!((out.runs[0].level, out.runs[0].count), (0, 2));
+        assert_eq!((out.runs[1].level, out.runs[1].count), (1, 2));
+        assert!(out.runs.iter().all(|r| r.fading));
+        let fades: Vec<_> = out.instances.iter().map(|i| (i.anchor[2], i.tint[3])).collect();
+        assert_eq!(fades, [(3.0, 0.0), (0.0, 21.0), (0.0, -21.0), (-3.0, 0.0)]);
+        for out in [
+            trees(Lens::Perspective, 1.0, 8, true),
+            trees(Lens::Parallel(10.0), 0.1, 0, true),
+        ] {
+            assert_eq!(out.instances.len(), 3);
+            assert!(out.runs.iter().all(|run| !run.fading));
+        }
+    }
+
+    #[test]
     fn tree_transitions_are_per_instance_and_complementary() {
-        let out = trees(Lens::Perspective, 1.0, 0);
+        let out = trees(Lens::Perspective, 1.0, 0, false);
         assert_eq!(out.triangles, 12);
         assert_eq!(out.runs.len(), 2);
         assert!(out.runs.iter().all(|r| r.fading));
@@ -2278,9 +2480,9 @@ mod plant_tests {
 
     #[test]
     fn ceilings_and_shadow_views_keep_complete_trees() {
-        let limited = trees(Lens::Perspective, 1.0, 8);
+        let limited = trees(Lens::Perspective, 1.0, 8, false);
         assert_eq!(limited.triangles, 8);
-        let shadows = trees(Lens::Parallel(10.0), 0.1, 0);
+        let shadows = trees(Lens::Parallel(10.0), 0.1, 0, false);
         assert_eq!(shadows.triangles, 12);
         for out in [limited, shadows] {
             assert_eq!(out.instances.len(), 3);

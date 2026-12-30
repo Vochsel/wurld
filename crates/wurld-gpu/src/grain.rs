@@ -163,6 +163,71 @@ pub(crate) fn bake(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureV
     upload(device, queue, "cut turf and surface grit", SIDE, &pattern())
 }
 
+// The same pair of band-limited 3D fields drives stone in Three.js and
+// the viewport. Keep the order of dice(4787) in engine/stone.js, including
+// the interleaved channels. Each level averages eight cells before upload.
+const ROCK: usize = 64;
+
+fn mineral_field() -> Vec<[u8; 2]> {
+    let mut s = 4787_u32;
+    let mut next = || {
+        s = s.wrapping_add(0x6d2b_79f5);
+        let t = (s ^ (s >> 15)).wrapping_mul(s | 1);
+        let t = t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61)) ^ t;
+        ((t ^ (t >> 14)) >> 24) as u8
+    };
+    let mut data = Vec::with_capacity((ROCK * ROCK * ROCK * 8 - 1) / 7);
+    data.extend((0..ROCK * ROCK * ROCK).map(|_| [next(), next()]));
+    let mut offset = 0;
+    let mut n = ROCK;
+    while n > 1 {
+        let offsets = [0, 1, n, n + 1, n * n, n * n + 1, n * n + n, n * n + n + 1];
+        for z in (0..n).step_by(2) {
+            for y in (0..n).step_by(2) {
+                for x in (0..n).step_by(2) {
+                    let i = offset + x + n * (y + n * z);
+                    let mut sum = [4_u16; 2];
+                    for j in offsets {
+                        let [a, b] = data[i + j];
+                        sum[0] += u16::from(a);
+                        sum[1] += u16::from(b);
+                    }
+                    data.push(sum.map(|c| (c / 8) as u8));
+                }
+            }
+        }
+        offset += n * n * n;
+        n /= 2;
+    }
+    data
+}
+
+pub(crate) fn mineral(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let side = ROCK as u32;
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("mineral volume"),
+                size: wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: side,
+                },
+                mip_level_count: side.ilog2() + 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rg8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            TextureDataOrder::MipMajor,
+            bytemuck::cast_slice(&mineral_field()),
+        )
+        .create_view(&Default::default())
+}
+
 // Isolated mip chains keep the fine tips of one species out of its neighbour.
 // Layer zero is always the procedural fallback. The entire array is 1.33 MiB.
 const LAYERS: u32 = 16;
@@ -396,6 +461,23 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, name: &str, size: usize, d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mineral_matches_the_three_volume_and_averages_in_all_axes() {
+        let data = mineral_field();
+        let n = ROCK.pow(3);
+        let hash = data[..n]
+            .iter()
+            .flatten()
+            .fold(2_166_136_261_u32, |h, &x| (h ^ u32::from(x)).wrapping_mul(16_777_619));
+        assert_eq!(hash, 2_328_597_810);
+        assert_eq!(data.len(), (n * 8 - 1) / 7);
+        for c in 0..2 {
+            let original = [0, 1, 64, 65, 4096, 4097, 4160, 4161].map(|i| u16::from(data[i][c]));
+            assert_eq!(u16::from(data[n][c]), (original.iter().sum::<u16>() + 4) / 8);
+            assert!(data[data.len() - 1][c].abs_diff(128) < 3);
+        }
+    }
 
     #[test]
     fn projected_shoot_keeps_the_original_outline_and_tint_in_each_mip() {

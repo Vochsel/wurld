@@ -11,12 +11,14 @@ struct WaterOut {
     @location(0) world: vec3<f32>,
     @location(1) current: vec4<f32>, // metres across and downstream, tangent
     @location(2) speed: f32,
+    @location(3) slope: vec2<f32>,
 }
 
 @vertex
-fn vs_main(@location(0) position: vec3<f32>, @location(1) stream: vec4<f32>) -> WaterOut {
+fn vs_main(@location(0) position: vec3<f32>, @location(1) stream: vec4<f32>, @location(2) slope: vec2<f32>) -> WaterOut {
     var out: WaterOut;
     out.world = position;
+    out.slope = slope;
     out.clip = frame.view_proj * vec4<f32>(position, 1.0);
     let speed = length(stream.zw);
     out.speed = speed;
@@ -198,17 +200,17 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
 //FINE depth = range * max(in.clip.z / max(raw, 1e-9) - 1.0, 0.0);
     let shore = smooth01(0.0, 0.045, depth);
     let waves = wave_slope(in.current, dx, dy, in.speed);
-    let slope = (waves.slope + ring_slope(in.world.xz, footprint)) * mix(0.5, 1.0, shore);
+    let slope = in.slope + (waves.slope + ring_slope(in.world.xz, footprint)) * mix(0.5, 1.0, shore);
     var n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     if dot(n, v) < 0.0 { n = reflect(n, v); }
     let nv = clamp(dot(n, v), 0.0, 1.0);
     let fresnel = water_fresnel(nv);
     var r = reflect(-v, n);
-    r.y = abs(r.y);
+    let up = normalize(vec3<f32>(-in.slope.x, 1.0, -in.slope.y));
+    r -= 2.0 * min(0.0, dot(r, up)) * up;
     let sun = frame.sun_dir.xyz;
-    let up = vec3<f32>(0.0, 1.0, 0.0);
     let forest = canopy_light(in.world);
-    let lit = (1.0 - forest.y) * sun_shadow(in.world, up, in.clip.xy) * cloud_shadow(in.world);
+    let lit = canopy_sun(in.world, sun_shadow(in.world, up, in.clip.xy), forest.y) * cloud_shadow(in.world);
     // GGX alpha is roughness squared. Widen the highlight by the lost slope variance,
     // with a finite solar disc and micro-ripples replacing unresolved sparkles.
     let variance = min(0.045, waves.variance * 0.58 + 0.0015 * frame.effects.z);
@@ -221,7 +223,19 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
 //FINE hit = reflect_scene(in, r, roughness, sqrt(variance), nv);
     var reflected = hit.rgb;
     if hit.a < 1.0 {
-        reflected += (1.0 - hit.a) * sky_mirrored(in.world, r);
+        var scene_sky = vec4<f32>(0.0);
+//FINE scene_sky = visible_sky(r);
+        var dome = scene_sky.rgb;
+        if scene_sky.a < 1.0 {
+            // Match the optical path to the horizon in the sky pass.
+            let mist = fog_amount(frame.camera.xyz + r * 30000.0);
+            dome += (1.0 - scene_sky.a) * mix(sky_mirrored(in.world, r), mist_light(30000.0), mist);
+        }
+        // Grazing misses in a wooded channel mostly see distant banks.
+        // Apply the landscape's horizon rolloff to unresolved sky alone.
+        let clear = smoothstep(0.018, 0.32, dot(r, up));
+        let opening = select(1.0, mix(0.25, 1.0, clear) * (0.78 + 0.22 * forest.x), frame.canopy.z > 0.0);
+        reflected += (1.0 - hit.a) * opening * dome;
     }
     let highlight = frame.sun_color.rgb * lit * PI * ggx_specular(n, v, sun, roughness, vec3<f32>(0.0204));
     // Only scattered light from the water column sees the overhanging

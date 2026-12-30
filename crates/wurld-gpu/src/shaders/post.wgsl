@@ -68,14 +68,14 @@ fn fs_main(in: ScreenOut) -> @location(0) vec4<f32> {
     var color: vec3<f32>;
     if frame.grade.w > 0.5 {
         let extent = frame.viewport.xy;
-        let offset = (2.0 * in.uv - 1.0) * extent;
-        let r2 = dot(offset, offset) / dot(extent, extent);
-        let falloff = 1.0 / (1.0 + r2 * frame.grade.z * 2.0);
+        // As in Explore, measure the lens radius in picture heights.
+        let offset = (in.uv - 0.5) * extent / extent.y;
+        let falloff = 1.0 - frame.grade.z * smoothstep(0.3, 1.3, length(offset));
         let y = dot(scene, vec3<f32>(0.2126, 0.7152, 0.0722));
         let green = (scene.gg - scene.rb) / max(y, 0.001);
         let turf = smoothstep(0.015, 0.245, green.x) * smoothstep(0.08, 0.62, green.y);
         let camera = mix(vec3<f32>(y), scene, 0.98 - frame.grade.y * turf)
-            * (frame.grade.x * falloff * falloff);
+            * (frame.grade.x * falloff);
         // tools/colour/aces.py bakes linear Rec.709 -> ACEScg -> SDR.
         // This is the inverse shaper. Map the end points to texel centres.
         let pos = clamp(log2(1.0 + 64.0 * camera) / 13.0, vec3<f32>(0.0), vec3<f32>(1.0));

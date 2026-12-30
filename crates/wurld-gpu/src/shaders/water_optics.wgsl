@@ -19,6 +19,28 @@ fn water_edge(uv: vec2<f32>) -> f32 {
     return min(d.x, d.y);
 }
 
+// A cloud lies far enough away for the real and reflected eyes to see
+// essentially the same column. Project the direction, never the water
+// pixel. Validate all four taps before using the bilinear scene colour
+// so even a single foreground leaf cannot bleed into the reflected sky.
+fn visible_sky(r: vec3<f32>) -> vec4<f32> {
+    let dir = water_ray(vec4<f32>(r, 0.0));
+    if dir.z <= 0.0 { return vec4<f32>(0.0); }
+    let uv = dir.xy / dir.z;
+    let edge = water_edge(uv);
+    let margin = max(frame.viewport.z, frame.viewport.w);
+    if edge <= margin { return vec4<f32>(0.0); }
+    // The GGX highlight already integrates the sun disc.
+    let sunlight = smooth01(0.995, 0.999, dot(r, frame.sun_dir.xyz));
+    let weight = (1.0 - sunlight) * smooth01(0.0, 0.07, edge - margin);
+    let p = vec2<i32>(uv * frame.viewport.xy - 0.5);
+    if weight <= 0.0 || water_depth(p) > 0.0 || water_depth(p + vec2<i32>(1, 0)) > 0.0
+        || water_depth(p + vec2<i32>(0, 1)) > 0.0 || water_depth(p + vec2<i32>(1, 1)) > 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(textureSampleLevel(scene_copy, screen_sampler, uv, 0.0).rgb, 1.0) * weight;
+}
+
 // Bracket a crossing before applying the thickness test. A long stride
 // can land well behind an overhang even when the ray hit its underside.
 // A true disocclusion (a foreground reed, for example) retains a large
@@ -174,7 +196,7 @@ fn reflect_scene(in: WaterOut, r: vec3<f32>, roughness: f32, spread: f32, incide
         let q = frame.reflected_view_proj * vec4<f32>(r, 0.0);
         let uv = q.xy / max(q.w, 1e-6) * vec2<f32>(0.5, -0.5) + 0.5;
         let weight = frame.mirror.y * smooth01(0.0, 0.06, water_edge(uv))
-            * (1.0 - smooth01(0.07, 0.52, abs(in.world.y - frame.mirror.x)));
+            * (1.0 - smooth01(0.07, 0.52, abs(above_mirror(in.world))));
         if weight > 0.0 && q.w > 0.0 {
             local = mirror_sample(uv, spread, incidence) * weight;
             if local.a >= 0.999 { return vec4<f32>(local.rgb, 1.0); }

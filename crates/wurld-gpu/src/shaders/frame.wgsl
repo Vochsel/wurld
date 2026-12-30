@@ -22,7 +22,7 @@ struct Frame {
     fog_color: vec4<f32>,   // radiance of thick fog
     clouds: vec4<f32>,      // coverage, base, top, density
     clouds_wind: vec4<f32>, // wind x, wind z, cloud seed low bits, seconds since the cloud field was baked
-    sh: array<vec4<f32>, 9>,
+    sh: array<vec4<f32>, 9>, // .rgb diffuse sky, first .w added daylight
     cascade_vp: array<mat4x4<f32>, 4>,
     cascade_far: vec4<f32>,   // view distance where each cascade ends
     cascade_texel: vec4<f32>, // metres per shadow texel
@@ -40,8 +40,8 @@ struct Frame {
     cloud_field: vec4<f32>, // min x, min z, 1 / extent of the baked cloud grid, 1 if there is one
     cloud_more: vec4<f32>,  // extinction per metre, then the drift of the fine detail (x, y, z)
     water_map: vec4<f32>,   // min x, min z, 1 / size x, 1 / size z of the map of water levels
-    water_base: vec4<f32>,  // height the map is relative to, 1 if there is water, unused
-    mirror: vec4<f32>,      // water level, reflection strength, pixels per radian, reserved
+    water_base: vec4<f32>,  // map height offset, 1 for water, X and Z of the mirror normal
+    mirror: vec4<f32>,      // plane offset, reflection strength, pixels per radian, Y of the mirror normal
     ripples: array<vec4<f32>, 8>, // x, z, time it began, strength
     reflected_view_proj: mat4x4<f32>,
     fog_sun: vec4<f32>,     // the part of the fog's light that comes straight from the sun
@@ -71,6 +71,7 @@ const PI: f32 = 3.14159265;
 @group(0) @binding(10) var grain_map: texture_2d<f32>;
 @group(0) @binding(11) var grain_sampler: sampler;
 @group(0) @binding(12) var sprig_map: texture_2d_array<f32>;
+@group(0) @binding(13) var mineral_map: texture_3d<f32>;
 
 // ---- depth -----------------------------------------------------------
 
@@ -119,10 +120,8 @@ fn stand_sample(uv: vec2<f32>, row: f32) -> vec4<f32> {
     return mix(detailed, textureSampleLevel(canopy_map, screen_sampler, outer, 0.0), smoothstep(0.083, 0.122, edge));
 }
 
-// x is sky visibility and y is the fraction of sunlight exchanged for
-// forest shade. A camera cut or a change of blade detail cannot move this
-// shade. Detailed casters dominate near the eye. The final cascade keeps
-// the same broad light distribution as it hands off to the whole forest.
+// x is sky visibility and y is the fraction of the solar beam obscured
+// by the whole stand. Keep the field separate from the cascade lookup.
 fn canopy_light(world: vec3<f32>) -> vec2<f32> {
     if frame.canopy.z == 0.0 {
         return vec2<f32>(1.0, 0.0);
@@ -138,12 +137,22 @@ fn canopy_light(world: vec3<f32>) -> vec2<f32> {
         let light = stand_sample(uv, 0.5);
         let penetration = (light.g - light.r * dot(frame.forest_sun[2], p)) / max(light.b, 0.001);
         let receiver = smoothstep(0.025, 0.46, penetration);
-        let end = frame.cascade_far[max(i32(frame.shadow.y) - 1, 0)];
-        let far = smoothstep(0.52 * end, end, distance);
-        let full = mix(0.52 * smoothstep(25.0, 225.0, distance), 0.97, far);
-        blocked = full * light.r * receiver;
+        blocked = light.r * receiver * smoothstep(25.0, 225.0, distance);
     }
     return vec2<f32>(open, blocked);
+}
+
+// Blend the two estimates of the same occlusion exactly once. Fading
+// the last cascade to white and multiplying by a second fade introduces
+// a bright band in a fully shaded forest. The handoff follows view depth,
+// even on a wide lens, in both the main and reflected views.
+fn canopy_sun(world: vec3<f32>, resolved: f32, cover: f32) -> f32 {
+    if frame.sun_color.w < 0.5 { return 1.0; }
+    let end = frame.cascade_far[max(i32(frame.shadow.y) - 1, 0)];
+    let depth = dot(world - frame.camera.xyz, frame.forward.xyz);
+    let far = smoothstep(0.78 * end, end, depth);
+    let near_light = resolved * (1.0 - 0.35 * cover);
+    return mix(near_light, 1.0 - 0.95 * cover, far);
 }
 
 // Fraction of sunlight that the clouds let through to a point under them.
@@ -162,6 +171,14 @@ fn cloud_shadow(world: vec3<f32>) -> f32 {
 }
 
 // ---- water's edge ----------------------------------------------------
+
+fn mirror_normal() -> vec3<f32> {
+    return vec3<f32>(frame.water_base.z, frame.mirror.w, frame.water_base.w);
+}
+
+fn above_mirror(world: vec3<f32>) -> f32 {
+    return dot(world, mirror_normal()) + frame.mirror.x;
+}
 
 // How wet a point is from the water beside it: 1 under water, fading out 0.28 m above it,
 // as `wurld_render` has it.
@@ -216,7 +233,11 @@ fn sky_light(n: vec3<f32>) -> SkyLight {
         + s[4].rgb * (n.x * n.y) + s[5].rgb * (n.y * n.z)
         + s[6].rgb * (3.0 * n.z * n.z - 1.0)
         + s[7].rgb * (n.x * n.z) + s[8].rgb * (n.x * n.x - n.y * n.y);
-    return SkyLight(max(even + odd, vec3<f32>(0.0)), max(even - odd, vec3<f32>(0.0)));
+    // Open sides collect the cooler light from the horizon. A horizontal
+    // surface sees less of that band. Both sides of a leaf share it.
+    let side = 1.0 - n.y * n.y;
+    let fill = 1.0 + s[0].w * (vec3<f32>(0.19, 0.20, 0.23) + vec3<f32>(0.66, 0.81, 0.99) * side);
+    return SkyLight(max(even + odd, vec3<f32>(0.0)) * fill, max(even - odd, vec3<f32>(0.0)) * fill);
 }
 
 // Radiance leaving a white diffuse surface that faces `n`, lit by the sky.
@@ -259,7 +280,7 @@ fn fog_amount(world: vec3<f32>) -> f32 {
 // The sky, reflections and solid surfaces meet at the same radiance.
 fn mist_light(distance_m: f32) -> vec3<f32> {
     let column = 0.48 * smoothstep(80.0, 1200.0, distance_m) + 0.52 * smoothstep(1100.0, 11000.0, distance_m);
-    return frame.fog_color.rgb * (1.0 + vec3<f32>(1.35, 1.43, 1.21) * (column * low_daylight()));
+    return frame.fog_color.rgb * (1.0 + vec3<f32>(1.42, 2.13, 2.86) * (column * low_daylight()));
 }
 
 // Fog, then the haze of clear air. A clear pane transmits a scene which already

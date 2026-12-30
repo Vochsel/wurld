@@ -1,3 +1,5 @@
+import { actorParams } from './teven-actors.mjs'
+
 // Use world-space poses, including the height of decks over the terrain.
 // Preserve the graph's user-facing names and lens settings. Replace just
 // the parameter objects to leave the hand-written layout intact.
@@ -6,8 +8,9 @@ const names = {
 }
 const vector = v => v.toArray().map(Math.fround)
 
-export function syncGraph(source, views, pond, forms, layers) {
+export function syncGraph(source, views, pond, forms, layers, sites) {
   const { nodes } = JSON.parse(source)
+  const actors = actorParams(nodes, sites)
   const cameras = new Map()
   for (const { key, pose } of views.places) cameras.set(names[key] ?? key, pose)
   for (const { key, pose } of views.stops) cameras.set('hole-' + key, pose)
@@ -25,9 +28,10 @@ export function syncGraph(source, views, pond, forms, layers) {
 
   let count = 0
   for (const [key, node] of Object.entries(nodes)) {
-    if (node.type !== 'scene_camera' && key !== 'pond_water') continue
+    if (node.type !== 'scene_camera' && key !== 'pond_water' && !actors[key]) continue
     const params = node.params
-    if (key === 'pond_water') params.level = Math.fround(pond.level)
+    if (actors[key]) Object.assign(params, actors[key])
+    else if (key === 'pond_water') params.level = Math.fround(pond.level)
     else {
       const pose = cameras.get(params.name)
       if (!pose) throw new Error('Missing camera ' + params.name)
@@ -38,10 +42,11 @@ export function syncGraph(source, views, pond, forms, layers) {
     const at = source.indexOf('"params": ', start) + 10
     const end = source.indexOf('}', at) + 1
     if (start < 0 || source[at] !== '{' || end <= at) throw new Error('Unexpected layout in ' + key)
-    const text = JSON.stringify(params).replace(/,/g, ', ').replace(/":/g, '": ')
+    // Spaces belong after JSON separators, never inside a point table or expression.
+    const text = JSON.stringify(params).replace(/"(?:\\.|[^"\\])*"|[:,]/g, token => token.length === 1 ? token + ' ' : token)
     source = source.slice(0, at) + text + source.slice(end)
   }
   if (JSON.stringify(JSON.parse(source).nodes) !== JSON.stringify(nodes)) throw new Error('Unexpected graph change')
-  console.log(count, 'shared camera poses')
+  console.log(count, 'shared camera poses and', sites.length, 'stationary players and visitors')
   return source
 }

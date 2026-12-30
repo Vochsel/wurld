@@ -151,6 +151,102 @@ impl CloudField {
     }
 }
 
+/// A broad, low crown and a narrow tuft at the top of a bare stem
+/// cast different shadows even when their roots and heights coincide.
+/// The field cache hashes both the placement and the fitted profile.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, bytemuck::Zeroable, bytemuck::Pod)]
+pub(crate) struct Crown {
+    pub root: [f32; 4],
+    // Height above the root, horizontal and vertical radii, in metres.
+    shape: [f32; 3],
+}
+
+impl Crown {
+    pub fn new(root: [f32; 4]) -> Self {
+        let h = root[3];
+        Self {
+            root,
+            shape: [0.69 * h, 0.285 * h, 0.285 * h],
+        }
+    }
+
+    // Fit the occupied part of the crown instead of the longest stray
+    // branch. Sample shoot origins, or flexible tips for single-mesh
+    // fronds. Two vertical standard deviations and the RMS radius of
+    // a filled disc give the dense core rather than the twig envelope.
+    fn measure(tree: &wurld_core::Geometry) -> Option<[f32; 3]> {
+        fn fit(points: impl Iterator<Item = Vec3>) -> Option<[f32; 3]> {
+            let (mut n, mut y, mut yy, mut rr) = (0u32, 0.0, 0.0, 0.0);
+            for p in points {
+                n += 1;
+                y += p.y;
+                yy += p.y * p.y;
+                rr += p.x * p.x + p.z * p.z;
+            }
+            let k = 1.0 / n.max(1) as f32;
+            let centre = y * k;
+            let shape = [
+                centre,
+                (2.0 * rr * k).sqrt(),
+                2.0 * (yy * k - centre * centre).max(0.0).sqrt(),
+            ];
+            (n >= 16 && centre > 0.0 && rr > 0.0 && shape.iter().all(|x| x.is_finite())).then_some(shape)
+        }
+        if tree.instances.len() >= 16 {
+            return fit(tree.instances.transforms().iter().map(|m| m.w_axis.truncate()));
+        }
+        let flex = tree.points().get::<f32>("flex")?;
+        if !tree.materials.values().any(|m| m.double_sided && m.subsurface > 0.0) {
+            return None;
+        }
+        fit(tree
+            .positions()
+            .iter()
+            .zip(flex)
+            .filter_map(|(&p, &f)| (f > 0.5).then_some(p)))
+    }
+
+    /// Flatten visits a plant's parts consecutively. Keep one root
+    /// whether placed whole or split into a trunk and thousands of leaves.
+    pub fn gather(flat: &crate::flat::Flat, capacity: usize) -> Vec<Self> {
+        let mut crowns = Vec::<Self>::with_capacity(capacity);
+        let mut forms = vec![None; flat.meshes.len() + flat.plants.len()];
+        for (&root, at) in flat.anchors.iter().zip(&flat.instances) {
+            let [x, y, z, h] = root;
+            if h < 2.5 || crowns.last().is_some_and(|c| c.root == root) || !root.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let mut crown = Self::new(root);
+            let m = at.transform;
+            // Only measure the tree itself, never a sub-mesh in branch
+            // space. All wind poses share the first form's footprint.
+            if m.w_axis.truncate() == Vec3::new(x, y, z) {
+                let i = at.mesh as usize;
+                let shape = forms[i].get_or_insert_with(|| {
+                    let tree = flat
+                        .meshes
+                        .get(i)
+                        .unwrap_or_else(|| &flat.plants[i - flat.meshes.len()].poses[0].geometry);
+                    Self::measure(tree)
+                });
+                if let Some([centre, width, height]) = *shape {
+                    let vertical = m.y_axis.truncate().length();
+                    let horizontal = 0.5 * (m.x_axis.truncate().length() + m.z_axis.truncate().length());
+                    let centre = (vertical * centre).clamp(0.40 * h, 0.90 * h);
+                    let wide = (horizontal * width).clamp(0.10 * h, 0.84 * h);
+                    let deep = (vertical * height).max(0.08 * h).min(h - centre);
+                    if wide.is_finite() && deep.is_finite() && centre.is_finite() {
+                        crown.shape = [centre, wide, deep];
+                    }
+                }
+            }
+            crowns.push(crown);
+        }
+        crowns
+    }
+}
+
 /// The forest outside the detailed cascades still intercepts sky and sun.
 /// Four quadrants share one binding. The top row looks down, the bottom
 /// looks along the light. Each pair covers the whole wood and its centre
@@ -163,7 +259,7 @@ pub(crate) struct CanopyField {
 }
 
 impl CanopyField {
-    pub fn bake(roots: &[[f32; 4]], light: Vec3) -> Option<Self> {
+    pub fn bake(roots: &[Crown], light: Vec3) -> Option<Self> {
         if roots.is_empty() {
             return None;
         }
@@ -178,11 +274,15 @@ impl CanopyField {
         let mut base = f32::MAX;
         let mut height = 0.;
         let mut mid = 0.;
-        for &[x, y, z, h] in roots {
+        for &Crown {
+            root: [x, y, z, h],
+            shape: [lift, ..],
+        } in roots
+        {
             let p = Vec2::new(x, z);
             low = low.min(p - h);
             high = high.max(p + h);
-            let centre = Vec3::new(x, y + h * 0.69, z);
+            let centre = Vec3::new(x, y + lift, z);
             let q = project(centre);
             near = near.min(q - h);
             far = far.max(q + h);
@@ -216,12 +316,17 @@ impl CanopyField {
             let rate = n as f32 * zoom / span;
             let centre = Vec2::splat((n - 1) as f32 * 0.5);
             cells.fill([0.; 4]);
-            for &[x, y, z, h] in roots {
+            for &Crown {
+                root: [x, y, z, h],
+                shape: [_, width, _],
+            } in roots
+            {
                 let p = (Vec2::new(x, z) - at) * rate + centre;
-                let r = 0.66 * h * rate;
+                // Oblique skylight reaches beyond the vertical footprint.
+                let r = (0.32 * h + 0.60 * width) * rate;
                 let radius = r.max(1.5);
                 let area = (r / radius) * (r / radius);
-                splat(&mut cells, n, p, Vec2::splat(radius), |cell, t| {
+                splat(&mut cells, n, p, Vec2::splat(radius), |cell, t, _| {
                     let w = area * t * t;
                     cell[0] += w;
                     cell[1] += w * (y - base + h);
@@ -244,17 +349,27 @@ impl CanopyField {
             // without increasing its integrated shaded area.
             cells.fill([0.; 4]);
             let density = n as f32 * zoom / size;
-            for &[x, y, z, h] in roots {
-                let top = Vec3::new(x, y + 0.69 * h, z);
+            for &Crown {
+                root: [x, y, z, h],
+                shape: [lift, width, height],
+            } in roots
+            {
+                let top = Vec3::new(x, y + lift, z);
                 let p = (project(top) - eye) * density + centre;
-                let r = density * (0.285 * h);
+                // Project a spheroid, preserving the slope of its sunward
+                // surface. At noon both radii are the horizontal spread.
+                // At dawn the second radius is the crown's vertical depth.
+                let span = Vec2::new(sun.y * width, v.y * height).length();
+                let half_chord = width * height / span;
+                let tilt = (height * height - width * width) * sun.y * v.y / span;
+                let r = density * Vec2::new(width, span);
                 let radius = r.max(Vec2::splat(1.3));
                 let area = (r.x * r.y) / (radius.x * radius.y);
                 let depth = top.dot(sun) - mid;
-                splat(&mut cells, n, p, radius, |cell, t| {
-                    let profile = t.sqrt();
-                    let through = 1.0 - 0.93 * area * profile;
-                    let front = depth + 0.265 * h * profile;
+                splat(&mut cells, n, p, radius, |cell, t, dy| {
+                    // Thin out towards the edges of the boughs.
+                    let through = 1.0 - 0.93 * area * t;
+                    let front = depth + tilt * dy + half_chord * t.sqrt();
                     if cell[0] == 0.0 || front > cell[1] {
                         cell[1] = front;
                         cell[2] = h;
@@ -285,20 +400,21 @@ impl CanopyField {
 
 /// Rasterise a soft elliptical footprint. Only covered texels enter the
 /// callback, including where the support straddles the local map boundary.
-fn splat(cells: &mut [[f32; 4]], n: usize, p: Vec2, r: Vec2, mut deposit: impl FnMut(&mut [f32; 4], f32)) {
+fn splat(cells: &mut [[f32; 4]], n: usize, p: Vec2, r: Vec2, mut deposit: impl FnMut(&mut [f32; 4], f32, f32)) {
     let first = (p - r).ceil().max(Vec2::ZERO);
     let last = (p + r).floor().min(Vec2::splat((n - 1) as f32));
     if first.cmpgt(last).any() {
         return;
     }
     let inv = (r * r).recip();
+    let scale = 1.0 / r.y;
     for j in first.y as usize..=last.y as usize {
         let dy = j as f32 - p.y;
         for i in first.x as usize..=last.x as usize {
             let dx = i as f32 - p.x;
             let t = 1.0 - (dx * dx * inv.x + dy * dy * inv.y);
             if t > 0.0 {
-                deposit(&mut cells[j * n + i], t);
+                deposit(&mut cells[j * n + i], t, dy * scale);
             }
         }
     }
@@ -340,10 +456,12 @@ impl WaterLevels {
         let n = LEVELS as usize;
         let base = 0.5 * (low.y + high.y);
         let mut levels = vec![NO_WATER; n * n];
+        let mut slopes = vec![Vec2::ZERO; n * n];
         let to_cell = |p: Vec3| Vec2::new((p.x - min.x) / size.x, (p.z - min.y) / size.y) * n as f32;
         for mesh in &meshes {
             for tri in &mesh.indices {
                 let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+                let slope = crate::reflection::water_slope(a, b, c);
                 let (pa, pb, pc) = (to_cell(a), to_cell(b), to_cell(c));
                 let area = (pb - pa).perp_dot(pc - pa);
                 if area.abs() < 1e-9 {
@@ -363,12 +481,16 @@ impl WaterLevels {
                             continue;
                         }
                         let y = (wa * a.y + wb * b.y + wc * c.y).clamp(low.y, high.y);
-                        levels[z * n + x] = levels[z * n + x].max(y - base);
+                        let i = z * n + x;
+                        if y - base > levels[i] {
+                            levels[i] = y - base;
+                            slopes[i] = slope;
+                        }
                     }
                 }
             }
         }
-        let surfaces = crate::reflection::Surfaces::from_grid(&levels, n, min, size, base, NO_WATER);
+        let surfaces = crate::reflection::Surfaces::from_grid(&levels, &slopes, n, min, size, base, NO_WATER);
         // Spread the level outwards a few metres, so the bank beside the water knows it.
         let reach = ((4.0 / (size.x.max(size.y) / n as f32)).ceil() as usize).clamp(2, 24);
         for _ in 0..reach {
@@ -412,13 +534,61 @@ impl WaterLevels {
 
 #[cfg(test)]
 mod canopy_tests {
-    use super::{CanopyField, Vec3, f16_bits};
+    use super::{CanopyField, Crown, Vec3, f16_bits};
+
+    #[test]
+    fn crown_width_follows_the_placement_without_moving_the_trunk() {
+        use std::sync::Arc;
+        use wurld_core::{FlatInstance, Geometry, Mat4};
+        let mut tree = Geometry::new();
+        let shoot = tree.instances.add_prototype(Arc::new(Geometry::new()));
+        for i in 0..32 {
+            let point = Vec3::new(if i % 2 == 0 { 3.0 } else { -3.0 }, if i < 16 { 5.0 } else { 7.0 }, 0.0);
+            tree.instances.push(shoot, Mat4::from_translation(point));
+        }
+        let mut flat = crate::flat::Flat::default();
+        flat.meshes.push(Arc::new(tree));
+        for (x, spread) in [(0., 1.0), (8., 1.5)] {
+            flat.instances.push(FlatInstance {
+                mesh: 0,
+                transform: Mat4::from_translation(Vec3::X * x) * Mat4::from_scale(Vec3::new(spread, 1.0, spread)),
+                tint: Vec3::ONE,
+                id: -1,
+            });
+            flat.anchors.push([x, 0.0, 0.0, 10.0]);
+        }
+        let crowns = Crown::gather(&flat, 0);
+        assert_eq!(crowns.len(), 2);
+        let [centre, width, half_height] = crowns[0].shape;
+        assert_eq!((centre, half_height), (6.0, 2.0));
+        assert_eq!(crowns[1].shape, [centre, 1.5 * width, half_height]);
+        assert_eq!(crowns[1].root, flat.anchors[1]);
+    }
+
+    #[test]
+    fn low_sun_sees_the_gap_below_a_high_tuft_and_noon_sees_its_width() {
+        let crown = Crown {
+            root: [0., 0., 0., 20.],
+            shape: [17., 9., 2.],
+        };
+        // Compare points separated by four metres in the projected
+        // vertical direction. Sample in the high-resolution tile.
+        let cover = |sun| {
+            let field = CanopyField::bake(&[crown], sun).unwrap();
+            let n = field.side as usize / 2;
+            let row = Vec3::from_slice(&field.sun[1]).length();
+            let y = ((0.5 + 4.0 * 4.0 * row) * n as f32) as usize;
+            field.texels[4 * ((n + y) * 2 * n + n + n / 2)]
+        };
+        assert_eq!(cover(Vec3::X), 0);
+        assert!(cover(Vec3::Y) > f16_bits(0.55));
+    }
 
     #[test]
     fn slant_light_shades_the_same_receiver_in_both_maps_and_turns_with_the_sun() {
         // A 20 m tree on a plateau. A ray from the western receiver
         // passes straight through the centre of its crown in morning light.
-        let trees = [[0.0, 80.0, 0.0, 20.0], [-100., 80., -160., 20.], [100., 80., 160., 20.]];
+        let trees = [[0.0, 80.0, 0.0, 20.0], [-100., 80., -160., 20.], [100., 80., 160., 20.]].map(Crown::new);
         let west = Vec3::new(-13.8, 80.0, 0.0);
         for sign in [1.0, -1.0] {
             let field = CanopyField::bake(&trees, Vec3::new(sign, 1.0, 0.0)).unwrap();
@@ -442,7 +612,7 @@ mod canopy_tests {
     #[test]
     fn crowns_leave_clearings_open_and_follow_the_ground_on_a_slope() {
         assert!(CanopyField::bake(&[], Vec3::Y).is_none());
-        let trees = [[-12.0, 120.0, 6.0, 10.0], [12.0, 135.0, 6.0, 10.0]];
+        let trees = [[-12.0, 120.0, 6.0, 10.0], [12.0, 135.0, 6.0, 10.0]].map(Crown::new);
         let field = CanopyField::bake(&trees, Vec3::Y).unwrap();
         let [west, north, scale, base] = field.map;
         assert_eq!(base, 120.0);

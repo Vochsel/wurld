@@ -28,6 +28,31 @@ fn finish(surface: &str, roughness: f32, metallic: f32, subsurface: f32) -> Mate
             material.roughness = 0.08;
         }
         "luminaire" => material.emission = Vec3::new(2.4, 1.92, 1.4),
+        "barkchips" | "bitumen" | "wornRoad" => {
+            // The survey carries the road and bank colour. Use the
+            // positive relief of the loose material above it for glancing
+            // light, retaining a finer aggregate on the sealed road.
+            let loose = surface == "barkchips";
+            material.roughness = roughness.clamp(0.87, 0.98);
+            material.pattern = Some(PatternLayer {
+                space: PatternSpace::Object,
+                pattern: Pattern::Noise {
+                    noise: NoiseSpec {
+                        frequency: if loose { 26.0 } else { 8.0 },
+                        octaves: 3,
+                        seed: 71,
+                        ..Default::default()
+                    },
+                },
+                color: if loose {
+                    Vec3::new(0.78, 0.66, 0.54)
+                } else {
+                    Vec3::splat(0.72)
+                },
+                roughness: 0.94,
+                bump: if loose { 0.009 } else { 0.0025 },
+            });
+        }
         "riverstone" | "stone" | "block" | "ledge" | "cobble" | "shingle" => {
             material.roughness = roughness.clamp(0.68, 0.91);
             material.pattern = Some(PatternLayer {

@@ -31,7 +31,7 @@ try {
   const { W, views, layers, forms } = await compile(JSON.parse(readFileSync(join(path, 'geo.json'))), Uint8Array.from(readFileSync(join(path, 'geo.bin'))).buffer)
   const graph = readFileSync(join(path, '../place.json'), 'utf8')
   const files = {
-    '../place.json': Buffer.from(syncGraph(graph, views, W.plan.ponds[0], forms, layers)),
+    '../place.json': Buffer.from(syncGraph(graph, views, W.plan.ponds[0], forms, layers, W.actorSites)),
     'trees.bin': generateTemplates(),
     'stands.bin': generatePlanting(W.trees.list, forms),
     'terrain.bin': generateGrade(W.ground),
