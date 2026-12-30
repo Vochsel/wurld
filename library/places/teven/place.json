@@ -99,22 +99,29 @@
       "inputs": {"in": "bank_normals"},
       "params": {"name": "teven/bank-soil", "base_color": [0.171, 0.074, 0.032], "roughness": 0.96, "pattern": "noise", "pattern_scale": 0.029, "pattern_color": [0.022, 0.012, 0.008], "pattern_bump": -0.009, "pattern_roughness": 0.89}
     },
-    "bank_lip_left": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": -1.79}},
-    "bank_lip_right": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": 1.76}},
+    "bank_lip_left": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": -1.57}},
+    "bank_lip_right": {"type": "curve_offset", "inputs": {"curve": "bank_runs"}, "params": {"distance": 1.53}},
     "bank_lips": {"type": "merge", "inputs": {"in": ["bank_lip_left", "bank_lip_right"]}},
-    "bank_lip_spots": {"type": "curve_resample", "inputs": {"curve": "bank_lips"}, "params": {"spacing": 1.03}},
+    "bank_lip_edges": {"type": "curve_resample", "inputs": {"curve": "bank_lips"}, "params": {"spacing": 0.09}},
+    "bank_lip_spots": {
+      "type": "street_points",
+      "inputs": {"roads": "bank_lip_edges"},
+      "params": {"half_width": 1, "offset": -1, "spacing": 1.12, "clear": 0, "side": "right", "face": "away"},
+      "note": "Seat the longest axis of each foundation stone along the bend of the burn. Shorter stones leave pockets for the rushes."
+    },
     "bank_lip_sizes": {
       "type": "wrangle",
       "inputs": {"in": "bank_lip_spots"},
       "params": {
-        "code": "k = @elemnum + 173; i@id = k; i@variant = floor(rand(k, 1) * 8); @P += vec3(0.43 * rand(k, 2) - 0.215, 0, 0.46 * rand(k, 3) - 0.23); @pscale = 0.75 + 0.72 * rand(k, 4); v@scale = vec3(0.97 + 0.47 * rand(k, 8), 0.72 + 0.39 * rand(k, 5), 0.6 + 0.46 * rand(k, 6)); ochre = lerp(vec3(0.53, 0.31, 0.21), vec3(1.27, 0.96, 0.62), rand(k, 7)); @Cd = rand(k, 9) < 0.17 ? vec3(0.44, 0.32, 0.22) : ochre;"
+        "code": "k = @elemnum + 173; i@id = k; i@variant = floor(rand(k, 1) * 8); @P += vec3(rand(k, 2) - 0.5, 0, rand(k, 3) - 0.5) * 0.27; worn = smoothstep(0.64, 0.89, rand(k, 4)); v@scale = vec3(1.11 + 0.51 * rand(k, 8), 1.09 + 0.25 * rand(k, 5) - 0.49 * worn, 0.83 + 0.37 * rand(k, 6)); ochre = lerp(vec3(0.53, 0.394, 0.297), vec3(1.07, 0.81, 0.623), rand(k, 7)); @Cd = rand(k, 9) < 0.22 ? vec3(0.53, 0.5, 0.46) : ochre;"
       }
     },
-    "bank_lip_feet": {"type": "hf_project", "inputs": {"points": "bank_lip_sizes", "terrain": "ground"}, "params": {"offset": -0.028, "sample": "linear", "normal": true}},
+    "bank_lip_feet": {"type": "hf_project", "inputs": {"points": "bank_lip_sizes", "terrain": "ground"}, "params": {"sample": "linear"}},
     "bank_settle": {
       "type": "wrangle",
       "inputs": {"in": "bank_lip_feet"},
-      "params": {"code": "@N = normalize(@N + vec3(0, 2.3, 0)); @P.y -= @pscale * (0.048 + 0.038 * rand(@id, 10));"}
+      "params": {"code": "@P.y -= 0.11 * @scale.y + 0.043 * rand(@id, 10) + 0.085 * smoothstep(1.04, 0.71, @scale.y);"},
+      "note": "Bury the bottom course in proportion to the height of each stone, with the toe below the waterline and the cap just above the soil."
     },
     "bank_footprint": {
       "type": "curve",
@@ -123,10 +130,12 @@
     "bank_outlines": {
       "type": "copy_to_points",
       "inputs": {"geometry": "bank_footprint", "points": "bank_settle"},
-      "params": {"pack": false, "random_yaw": true, "align_to_normal": true},
+      "params": {"pack": false},
       "note": "Use the same placements and rotations as the large stones so waterline rushes can take root in the gaps."
     },
-    "bank_boulders": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "bank_settle"}, "params": {"random_yaw": true, "align_to_normal": true}},
+    "bank_stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.67 + 0.14 * rand($ITER, 8)", "wear": "=0.11 + 0.16 * rand($ITER, 9)", "bedding": 0.97, "detail": 11}},
+    "bank_stone_kinds": {"type": "foreach", "inputs": {"body": "bank_stone"}, "params": {"count": 8, "mode": "pack"}},
+    "bank_boulders": {"type": "copy_to_points", "inputs": {"geometry": "bank_stone_kinds", "points": "bank_settle"}},
     "gravel_blank": {"type": "sphere", "params": {"kind": "ico", "subdivisions": 0}},
     "gravel_break": {
       "type": "wrangle",
@@ -152,11 +161,23 @@
       "type": "wrangle",
       "inputs": {"in": "toe_gravel_sites"},
       "params": {
-        "code": "k = @elemnum + 51212; i@id = k; @P += vec3(rand(k, 1) - 0.5, 0, rand(k, 2) - 0.5) * 0.87; r = rand(k, 4); @pscale = (0.05 + 0.28 * r * r) * (0.71 + noise(@P * 0.87, 156) * 0.68); @Cd = lerp(vec3(0.09, 0.12, 0.08), vec3(0.79, 0.64, 0.5), rand(k, 5));"
+        "code": "k = @elemnum + 51212; i@id = k; @P += vec3(rand(k, 1) - 0.5, 0, rand(k, 2) - 0.5) * 0.87; r = rand(k, 4); @pscale = (0.044 + 0.135 * r * r) * (0.71 + noise(@P * 0.87, 156) * 0.68); @Cd = lerp(vec3(0.09, 0.12, 0.08), vec3(0.79, 0.64, 0.5), rand(k, 5));"
       },
       "note": "Low seams of water-worn shingle break up the exposed soil below the slabs."
     },
-    "toe_gravel": {"type": "hf_project", "inputs": {"points": "toe_gravel_sizes", "terrain": "ground"}, "params": {"sample": "linear", "normal": true, "offset": -0.008}},
+    "toe_gravel": {"type": "hf_project", "inputs": {"points": "toe_gravel_sizes", "terrain": "ground"}, "params": {"sample": "linear", "normal": true, "offset": -0.016}},
+    "toe_cobble_sites": {"type": "curve_resample", "inputs": {"curve": "bank_toes"}, "params": {"spacing": 0.55}},
+    "toe_cobble_sizes": {
+      "type": "wrangle",
+      "inputs": {"in": "toe_cobble_sites"},
+      "params": {"code": "k = @elemnum + 596; i@id = k; @P += vec3(rand(k, 1) - 0.5, 0, rand(k, 2) - 0.5) * 0.42; patch = smoothstep(-0.39, 0.15, noise(@P * 0.85, 34)); @pscale = 0.25 + 0.18 * rand(k, 4) + 0.2 * patch; f@reach = 0.39 * @pscale; v@scale = vec3(1.12, 0.87 + 0.28 * rand(k, 6), 0.81); @Cd = lerp(vec3(0.28, 0.31, 0.17), vec3(0.73, 0.53, 0.31), rand(k, 5));"},
+      "note": "A broken toe of rounded, partly submerged stones holds silt and rushes below the larger slabs."
+    },
+    "toe_root_pad": {"type": "curve", "params": {"points": "-0.11 0, -0.06 -0.095, 0.06 -0.095, 0.11 0, 0.06 0.095, -0.06 0.095", "closed": true}},
+    "toe_root_zones": {"type": "copy_to_points", "inputs": {"geometry": "toe_root_pad", "points": "crossing_sedges"}, "params": {"pack": false}},
+    "toe_cobble_gaps": {"type": "scatter_exclude", "inputs": {"points": "toe_cobble_sizes", "shapes": "toe_root_zones"}, "params": {"margin_attribute": "reach"}},
+    "toe_cobble_feet": {"type": "hf_project", "inputs": {"points": "toe_cobble_gaps", "terrain": "ground"}, "params": {"sample": "linear", "normal": true, "offset": -0.042}},
+    "toe_cobbles": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "toe_cobble_feet"}, "params": {"random_yaw": true, "align_to_normal": true}},
     "all_gravel": {"type": "merge", "inputs": {"in": ["gravel_sizes", "toe_gravel"]}},
     "bank_gravel": {"type": "copy_to_points", "inputs": {"geometry": "gravel_kinds", "points": "all_gravel"}, "params": {"random_yaw": true, "align_to_normal": true}},
     "bank_pockets": {
@@ -202,7 +223,7 @@
       },
       "note": "Shorter, dark rushes root at the waterline among the foundation stones."
     },
-    "bank_toe_feet": {"type": "hf_project", "inputs": {"points": "bank_toe_sizes", "terrain": "ground"}, "params": {"offset": -0.002, "sample": "linear"}},
+    "bank_toe_feet": {"type": "hf_project", "inputs": {"points": "bank_toe_sizes", "terrain": "ground"}, "params": {"offset": -0.041, "sample": "linear"}},
     "sedge_roots": {"type": "merge", "inputs": {"in": ["sedge_feet", "bank_toe_feet"]}},
     "crossing_sedges": {"type": "scatter_exclude", "inputs": {"points": "sedge_roots", "shapes": "bank_outlines"}, "params": {"margin": 0.07}},
     "bank_sedges": {"type": "copy_to_points", "inputs": {"geometry": "sedge_kinds", "points": "crossing_sedges"}, "params": {"random_yaw": true}},
@@ -1050,7 +1071,7 @@
       "inputs": {"geometry": "stand_c_body", "skeleton": "stand_c_bones"},
       "params": {"shirt": [0.336, 0.057, 0.108], "bottom": [0.337, 0.299, 0.235], "headwear": "visor", "hat": [0.77, 0.765, 0.71]}
     },
-    "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.37 + 0.41 * rand($ITER, 8)", "wear": "=0.06 + 0.26 * rand($ITER, 9)", "bedding": 0.97, "detail": 6}},
+    "stone": {"type": "asset:rock/river-stone", "params": {"seed": "=$ITER", "flat": "=0.41 + 0.32 * rand($ITER, 8)", "wear": "=0.36 + 0.39 * rand($ITER, 9)", "bedding": 0.97, "detail": 5}},
     "stone_kinds": {"type": "foreach", "inputs": {"body": "stone"}, "params": {"count": 8, "mode": "pack"}},
     "bank_rock_sites": {
       "type": "scatter_exclude",
@@ -1062,7 +1083,7 @@
       "type": "wrangle",
       "inputs": {"in": "bank_rock_sites"},
       "params": {
-        "code": "r = rand(@id); big = @to_creek < 9 ? 1.55 : lerp(0.44, 0.84, smoothstep(0.66, 0.96, @N.y)); p = vec3(@P.x, 0, @P.z); apron = min(distance(p, vec3(68.06, 0, 142.35)), distance(p, vec3(-9.87, 0, 139.1))); rubble = lerp(0.43, 1, smoothstep(7, 12, apron)); i@variant = floor(rand(@id, 4) * 8); @pscale = (0.21 + 0.55 * r + 0.58 * r * r * r * r * r * r) * big * rubble; v@scale = vec3(0.84 + 0.46 * rand(@id, 5), 0.65 + 0.44 * rand(@id, 6), 0.54 + 0.62 * rand(@id, 7)); @P.y -= (@to_creek < 9 ? 0.086 : 0.143) * @pscale; @N = normalize(@N + vec3(0, 1.6, 0)); warm = lerp(vec3(0.47, 0.29, 0.17), vec3(1.56, 1.07, 0.69), rand(@id, 1)); grey = lerp(vec3(0.24, 0.22, 0.19), vec3(0.87, 0.8, 0.73), rand(@id, 2)); @Cd = rand(@id, 3) < 0.76 ? warm : grey;"
+        "code": "r = rand(@id); big = @to_creek < 9 ? 1.55 : lerp(0.44, 0.84, smoothstep(0.66, 0.96, @N.y)); p = vec3(@P.x, 0, @P.z); apron = min(distance(p, vec3(68.06, 0, 142.35)), distance(p, vec3(-9.87, 0, 139.1))); rubble = lerp(0.43, 1, smoothstep(7, 12, apron)); i@variant = floor(rand(@id, 4) * 8); @pscale = (0.21 + 0.55 * r + 0.58 * r * r * r * r * r * r) * big * rubble; v@scale = vec3(0.84 + 0.46 * rand(@id, 5), 0.65 + 0.44 * rand(@id, 6), 0.54 + 0.62 * rand(@id, 7)); @P.y -= (@to_creek < 9 ? 0.091 : 0.157) * @pscale; @N = normalize(@N + vec3(0, 1.6, 0)); warm = lerp(vec3(0.45, 0.31, 0.21), vec3(1.16, 0.87, 0.59), rand(@id, 1)); grey = lerp(vec3(0.24, 0.22, 0.19), vec3(0.87, 0.8, 0.73), rand(@id, 2)); @Cd = rand(@id, 3) < 0.76 ? warm : grey;"
       },
       "note": "Reduce loose rubble around the two planted crossings so it fills gaps beneath the larger stones instead of obscuring them."
     },
@@ -1072,7 +1093,7 @@
       "params": {"spacing": 0.55, "density": "rim", "density_scale": 0.8, "layers": "to_creek", "seed": 11}
     },
     "loose_stones": {"type": "copy_to_points", "inputs": {"geometry": "stone_kinds", "points": "stone_sizes"}, "params": {"random_yaw": true, "align_to_normal": true}},
-    "stones": {"type": "merge", "inputs": {"in": ["loose_stones", "bank_boulders", "bank_gravel", "bank_grit", "bank_earth", "terrace_stones"]}},
+    "stones": {"type": "merge", "inputs": {"in": ["loose_stones", "bank_boulders", "bank_gravel", "toe_cobbles", "bank_grit", "bank_earth", "terrace_stones"]}},
     "streams": {"type": "merge", "inputs": {"in": ["creek", "burn_a", "burn_b"]}},
     "tarmac": {
       "type": "surface",
@@ -1159,22 +1180,24 @@
     "terrace_slabs": {
       "type": "wrangle",
       "inputs": {"in": "terrace_joints"},
-      "params": {"code": "k = @id + 629; top = @road == 0 ? 27.34 + 0.14 * rand(k) - 1.27 * smoothstep(76.5, 80, @P.z) : 28.09 + 0.39 * rand(k); @P.y = top; v@scale = vec3(1.022 + 0.04 * rand(k, 1), 1, 0.97 + 0.23 * rand(k, 2)); @Cd = lerp(vec3(0.58, 0.39, 0.29), vec3(1.14, 1.08, 1.05), rand(k, 3));"}
+      "params": {"code": "k = @id + 629; top = @road == 0 ? 27.34 + 0.14 * rand(k) - 1.27 * smoothstep(76.5, 80, @P.z) : 28.09 + 0.39 * rand(k); @P.y = top; v@scale = vec3(1.009 + 0.052 * rand(k, 1), 1, 0.97 + 0.23 * rand(k, 2)); @Cd = lerp(vec3(0.59, 0.46, 0.37), vec3(1.18, 1.11, 0.98), rand(k, 3));"}
     },
-    "terrace_block": {"type": "box", "params": {"size": [1, 2.08, 0.86], "centre": [0, -1.04, 0], "divisions": 5}},
-    "terrace_break": {"type": "bevel", "inputs": {"in": "terrace_block"}, "params": {"width": 0.055}},
-    "terrace_batter": {"type": "wrangle", "inputs": {"in": "terrace_break"}, "params": {"code": "@P.z += @P.y * 0.133; @Cd = vec3(1, 1, 1) * (0.33 + 0.67 * smoothstep(-1.62, -0.62, @P.y)) * (1 - 0.45 * smoothstep(0.37, 0.5, abs(@P.x)));"}},
+    "terrace_block": {"type": "box", "params": {"size": [1, 2.08, 0.86], "centre": [0, -1.04, 0], "divisions": 7}},
+    "terrace_break": {"type": "bevel", "inputs": {"in": "terrace_block"}, "params": {"width": 0.048}},
+    "terrace_batter": {"type": "wrangle", "inputs": {"in": "terrace_break"}, "params": {"code": "@P.z += @P.y * 0.133; @Cd = vec3(1, 1, 1) * (0.22 + 0.78 * smoothstep(-1.62, -0.97, @P.y)) * (1 - 0.67 * smoothstep(0.39, 0.5, abs(@P.x)));"}},
     "terrace_quarry": {"type": "copy_to_points", "inputs": {"geometry": "terrace_batter", "points": "terrace_slabs"}, "params": {"pack": false}},
+    "terrace_heights": {"type": "wrangle", "inputs": {"in": "terrace_quarry"}, "params": {"code": "f@cut_y = @P.y;"}},
+    "terrace_soil": {"type": "hf_project", "inputs": {"points": "terrace_heights", "terrain": "ground"}, "params": {"sample": "linear"}},
     "terrace_split": {
       "type": "wrangle",
-      "inputs": {"in": "terrace_quarry"},
-      "params": {"code": "p = @P; stain = fbm(p * vec3(1.62, 4.9, 1.62), 3, 65); @P += vec3(noise(p * 2.5, 9), noise(p * 2.1, 16), noise(p * 2.35, 4)) * 0.128; @Cd *= 0.87 + 0.79 * stain;"},
-      "note": "Stain the sheltered feet and joints, tip the slabs back into the bank, then chip the exposed faces in world space to avoid repetition."
+      "inputs": {"in": "terrace_soil"},
+      "params": {"code": "rise = @cut_y - @P.y; @P.y = @cut_y; p = @P; stain = fbm(p * vec3(1.82, 7.6, 1.82), 3, 65); pit = noise(p * 5.3, 29); bed = smoothstep(0.18, 0.4, stain + 0.16 * pit); @P += vec3(noise(p * 2.5, 9), noise(p * 2.1, 16), noise(p * 2.35, 4)) * (0.085 + 0.073 * bed); @P.y -= 0.032 * bed; dry = lerp(vec3(1.03, 1.02, 0.97), vec3(0.46, 0.43, 0.36), bed); toe = smoothstep(0.37, 0.018, rise - 0.32 * pit - 0.24 * stain); moss = lerp(vec3(0.35, 0.35, 0.22), vec3(0.20, 0.44, 0.11), smoothstep(-0.21, 0.1, stain)); @Cd *= lerp(dry, moss, toe) * (1.03 + 0.42 * pit);"},
+      "note": "Measure each face above the adjoining soil before chipping it. Irregular damp patches follow the ground on both tiers, leaving the dry caps paler."
     },
     "terrace_ledge": {
       "type": "surface",
       "inputs": {"in": "terrace_split"},
-      "params": {"name": "teven/terrace-sandstone", "base_color": [0.48, 0.298, 0.147], "roughness": 0.98, "pattern": "noise", "pattern_space": "world", "pattern_scale": 0.095, "pattern_color": [0.225, 0.126, 0.056], "pattern_bump": 0.015}
+      "params": {"name": "teven/terrace-sandstone", "base_color": [0.53, 0.356, 0.231], "roughness": 0.91, "pattern": "noise", "pattern_scale": 0.135, "pattern_color": [0.167, 0.091, 0.052], "pattern_bump": -0.009, "pattern_roughness": 0.97}
     },
     "terrace_path": {
       "type": "curve",

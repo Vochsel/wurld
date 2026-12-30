@@ -3,10 +3,11 @@
 
 use crate::renderer::{DEPTH, texture};
 
-/// What a pass reads: a colour it may filter, or a depth buffer.
+/// What a pass reads: filtered colours, a 3D colour table or a depth buffer.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Reads {
     Colour,
+    Volume,
     Depth,
 }
 
@@ -19,10 +20,13 @@ pub(crate) fn reads_layout(device: &wgpu::Device, label: &str, kinds: &[Reads]) 
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: match kind {
-                    Reads::Colour => wgpu::TextureSampleType::Float { filterable: true },
+                    Reads::Colour | Reads::Volume => wgpu::TextureSampleType::Float { filterable: true },
                     Reads::Depth => wgpu::TextureSampleType::Depth,
                 },
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: match kind {
+                    Reads::Volume => wgpu::TextureViewDimension::D3,
+                    _ => wgpu::TextureViewDimension::D2,
+                },
                 multisampled: false,
             },
             count: None,
@@ -60,8 +64,8 @@ pub(crate) struct Layouts {
     pub one: wgpu::BindGroupLayout,
     /// Two colours.
     pub two: wgpu::BindGroupLayout,
-    /// Three colours.
-    pub three: wgpu::BindGroupLayout,
+    /// Scene, bloom, exposure and the display transform.
+    pub display: wgpu::BindGroupLayout,
     /// Whether depth is read from the motion target (WebGL2).
     pub packed: bool,
     /// The depth buffer.
@@ -83,7 +87,7 @@ impl Layouts {
             packed,
             one: reads_layout(device, "one colour", &[Colour]),
             two: reads_layout(device, "two colours", &[Colour, Colour]),
-            three: reads_layout(device, "three colours", &[Colour; 3]),
+            display: reads_layout(device, "display", &[Colour, Colour, Colour, Reads::Volume]),
             depth: reads_layout(device, "depth", &[depth()]),
             colour_depth: reads_layout(device, "colour and depth", &[Colour, depth()]),
             water: reads_layout(device, "water optics", &[Colour, depth(), Colour]),
@@ -156,6 +160,7 @@ impl Targets {
         fine: bool,
         old_depth_layout: Option<&wgpu::BindGroupLayout>,
         black: &wgpu::TextureView,
+        aces: &wgpu::TextureView,
     ) -> Self {
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let sampled = attachment | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -179,7 +184,7 @@ impl Targets {
         let depth = view(&texture(device, "depth", size, DEPTH, samples, depth_usage));
         let depth_group = old_depth_layout.map(|layout| reads_group(device, layout, &[&depth]));
         let meter = [colour("meter", (1, 1), hdr_format), colour("meter", (1, 1), hdr_format)];
-        let plain_post = [0, 1].map(|to| reads_group(device, &layouts.three, &[&hdr_view, black, &meter[to]]));
+        let plain_post = [0, 1].map(|to| reads_group(device, &layouts.display, &[&hdr_view, black, &meter[to], aces]));
         let fine = fine.then(|| {
             let half = (size.0.div_ceil(2), size.1.div_ceil(2));
             let motion = colour("motion", size, hdr_format);
@@ -221,7 +226,7 @@ impl Targets {
                 )
             };
             let post = |source: &wgpu::TextureView, to: usize| {
-                reads_group(device, &layouts.three, &[source, &glow[0].0, &meter[to]])
+                reads_group(device, &layouts.display, &[source, &glow[0].0, &meter[to], aces])
             };
             Fine {
                 ao_group: reads_group(device, &layouts.colour_depth, &[&motion, depth_read]),

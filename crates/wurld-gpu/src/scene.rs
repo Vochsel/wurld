@@ -11,7 +11,7 @@ use wurld_core::material::Fibre;
 use wurld_core::math::{exp, ln};
 use wurld_core::{
     Aabb, AttribClass, Environment, Geometry, Light, Mat4, Material, Pattern, PatternSpace, PrimKind, Scene, TriMesh,
-    Vec3, Vec4, names,
+    Vec2, Vec3, Vec4, names,
 };
 
 #[repr(C)]
@@ -217,6 +217,8 @@ pub(crate) struct GpuMesh {
     pub triangles: u32,
     /// Whether this is a plant that is placed whole.
     whole: bool,
+    /// This copy of the terrain carries the current trees' root contact shading.
+    root_shade: bool,
     /// Whether its buffers wait until a view wants them: see [`GpuScene::fetch`].
     later: bool,
     /// Simpler copies for when it is small on screen, each for a smaller size than the last.
@@ -506,7 +508,7 @@ impl GpuScene {
                 *mesh = GpuMesh {
                     later: true,
                     last_used,
-                    ..upload_mesh(device, &mesh.geometry.clone(), &crate::lod::WOOD)
+                    ..upload_mesh(device, &mesh.geometry.clone(), &crate::lod::WOOD, &[])
                 };
                 self.draws[d as usize].parts = draw_parts(&self.slots, mesh);
                 any = true;
@@ -588,12 +590,14 @@ impl GpuScene {
         let flat = crate::flat::flatten(&scene.root, instance_budget);
         // Flatten visits a plant's parts consecutively. Keep one root whether
         // it was placed whole or split into a trunk and thousands of leaves.
-        self.crowns.clear();
+        let mut crowns = Vec::with_capacity(self.crowns.len());
         for root in &flat.anchors {
-            if root[3] >= 2.5 && self.crowns.last() != Some(root) && root.iter().all(|v| v.is_finite()) {
-                self.crowns.push(*root);
+            if root[3] >= 2.5 && crowns.last() != Some(root) && root.iter().all(|v| v.is_finite()) {
+                crowns.push(*root);
             }
         }
+        let roots_changed = crowns != self.crowns;
+        self.crowns = crowns;
         stats.placed = flat.placed;
         let mut keys = Vec::with_capacity(flat.meshes.len());
         // Meshes that are gone leave before new ones arrive, so that changing from one large
@@ -612,8 +616,13 @@ impl GpuScene {
             let _ = device.poll(wgpu::PollType::Poll);
         }
         let mut placed = vec![0u32; flat.meshes.len() + flat.plants.len()];
+        let mut world_space = vec![false; placed.len()];
         for instance in &flat.instances {
-            placed[instance.mesh as usize] += 1;
+            let i = instance.mesh as usize;
+            if placed[i] == 0 {
+                world_space[i] = instance.transform == Mat4::IDENTITY;
+            }
+            placed[i] += 1;
         }
         // The parts of plants are drawn too, though none is placed on its own.
         let mut sizes: Vec<&[f32]> = vec![&[]; flat.meshes.len()];
@@ -625,7 +634,7 @@ impl GpuScene {
                 sizes[wood as usize] = &crate::lod::WOOD;
             }
         }
-        for ((geometry, placed), mut sizes) in flat.meshes.iter().zip(&placed).zip(sizes) {
+        for (i, ((geometry, placed), mut sizes)) in flat.meshes.iter().zip(&placed).zip(sizes).enumerate() {
             let key = Arc::as_ptr(geometry) as usize;
             let generation = self.generation;
             if *placed > 2
@@ -634,15 +643,27 @@ impl GpuScene {
                 sizes = &crate::lod::MESH;
             }
             let later = *placed == 0 && std::ptr::eq(sizes, &crate::lod::WOOD);
+            // Only the untransformed, uniquely placed ground can carry a
+            // world-space bake. Adding, moving or removing trees must also
+            // invalidate a cached copy of that ground, even if its Arc survived.
+            let shade = *placed == 1 && world_space[i] && !self.crowns.is_empty() && turf_grid(geometry);
+            if self
+                .meshes
+                .get(&key)
+                .is_some_and(|m| m.root_shade != shade || (shade && roots_changed))
+            {
+                self.meshes.remove(&key);
+            }
+            let roots = if shade { self.crowns.as_slice() } else { &[] };
             let mesh = self.meshes.entry(key).or_insert_with(|| {
                 if later {
                     return wood_for_later(geometry);
                 }
                 stats.meshes_uploaded += 1;
-                upload_mesh(device, geometry, sizes)
+                upload_mesh(device, geometry, sizes, roots)
             });
             if mesh.buffers.is_none() && !later && mesh.later {
-                *mesh = upload_mesh(device, geometry, sizes);
+                *mesh = upload_mesh(device, geometry, sizes, roots);
             }
             mesh.last_used = generation;
             keys.push(key);
@@ -1231,6 +1252,7 @@ fn wood_for_later(geometry: &Arc<Geometry>) -> GpuMesh {
         radius: 0.5 * bounds.size().length(),
         triangles: geometry.tri_mesh().indices.len() as u32,
         whole: false,
+        root_shade: false,
         later: true,
         levels: Vec::new(),
         sprites: Vec::new(),
@@ -1317,6 +1339,7 @@ fn upload_plant(device: &wgpu::Device, geometry: &Arc<Geometry>) -> GpuMesh {
         radius,
         triangles: levels.first().map_or(0, |l| l.triangles()),
         whole: true,
+        root_shade: false,
         later: false,
         levels,
         sprites: Vec::new(),
@@ -1333,8 +1356,115 @@ fn simplify_repeated(placements: u32, corners: usize, materials: usize) -> bool 
     placements > 8 || materials < 3 || corners.saturating_mul(placements as usize) > 96 * 1024
 }
 
+// Match a layered hf_mesh with a world-space turf material. Its first
+// cell runs NW, SW, SE, NE, with UV increasing east and south. Reject
+// coarse landscape grids, draped paths, props and mixed meshes.
+fn turf_grid(geo: &Geometry) -> bool {
+    let points = geo.points();
+    if geo.num_prims() < 16
+        || geo.prim_kind(0) != PrimKind::Polygon
+        || geo.materials.len() != 1
+        || points.has("inside")
+        || points.get::<Vec3>(names::CD).is_none()
+        || points.get::<Vec3>(names::N).is_none()
+        || !points.columns().any(|(_, c)| matches!(c, wurld_core::Column::F32(_)))
+    {
+        return false;
+    }
+    let Some(material) = geo.prims().strings(names::MATERIAL) else {
+        return false;
+    };
+    // Other faces could still use a material defined on the scene.
+    let [name] = material.table().0 else {
+        return false;
+    };
+    let Some(m) = geo.materials.get(name.as_ref()) else {
+        return false;
+    };
+    if m.roughness < 0.75
+        || m.sheen <= 0.0
+        || m.transmission + m.metallic + m.subsurface > 0.0
+        || !m.pattern.is_some_and(|layer| {
+            layer.space == PatternSpace::World
+                && matches!(layer.pattern, Pattern::Noise { .. } | Pattern::Stripes { .. })
+        })
+    {
+        return false;
+    }
+    let Some(uv) = points.get::<Vec2>(names::UV) else {
+        return false;
+    };
+    let [a, b, c, d] = geo.prim_points(0) else { return false };
+    let [a, b, c, d] = [a, b, c, d].map(|&i| i as usize);
+    let p = geo.positions();
+    let step = p[b].z - p[a].z;
+    step > 0.0
+        && step <= 1.5
+        && (p[d].x - p[a].x - step).abs() < step * 0.001
+        && p[a].x == p[b].x
+        && p[c].x == p[d].x
+        && p[a].z == p[d].z
+        && p[b].z == p[c].z
+        && uv[b].x == uv[a].x
+        && uv[d].y == uv[a].y
+        && uv[c].cmpgt(uv[a]).all()
+        && uv[a].min_element() >= 0.0
+        && uv[c].max_element() <= 1.0
+}
+
+// A root flare is smaller than a canopy-map texel on a large site.
+// Splat each root into the bins it touches and attenuate the ground's
+// diffuse return locally. No lookup or camera-dependent cost at draw time.
+fn shade_roots(vertices: &mut [Vertex], bounds: Aabb, roots: &[[f32; 4]]) {
+    let size = bounds.size();
+    let pitch = (size.x.max(size.z) / 255.0).max(6.0);
+    let cols = (size.x / pitch) as usize + 1;
+    let rows = (size.z / pitch) as usize + 1;
+    let mut bins = vec![Vec::new(); cols * rows];
+    let cell = |x: f32, z: f32| {
+        (
+            ((x - bounds.min.x) / pitch) as usize,
+            ((z - bounds.min.z) / pitch) as usize,
+        )
+    };
+    for &[x, y, z, height] in roots {
+        let radius = (0.65 + height * 0.13).min(3.5);
+        if x + radius < bounds.min.x
+            || x - radius > bounds.max.x
+            || z + radius < bounds.min.z
+            || z - radius > bounds.max.z
+        {
+            continue;
+        }
+        let (left, top) = cell(x - radius, z - radius);
+        let (right, bottom) = cell(x + radius, z + radius);
+        for j in top..=bottom.min(rows - 1) {
+            for i in left..=right.min(cols - 1) {
+                bins[j * cols + i].push((Vec3::new(x, y, z), 1.0 / (radius * radius)));
+            }
+        }
+    }
+    for v in vertices {
+        let [x, _, z] = v.position;
+        let (i, j) = cell(x, z);
+        let mut cover = 0.0f32;
+        for &(root, inv) in &bins[j * cols + i] {
+            let d = Vec3::from_array(v.position) - root;
+            // A root on another terrace should not stain the slope below.
+            let gap = d.dot(Vec3::from_array(v.normal));
+            cover = cover.max(1.0 - d.length_squared() * inv - 3.0 * gap * gap);
+        }
+        if cover > 0.0 {
+            // Neighbouring roots share the same foot shadow. A slightly
+            // warmer tone represents exposed soil between the buttresses.
+            let loss = Vec3::new(0.57, 0.72, 0.62) * (cover * cover);
+            v.color = (Vec3::from_array(v.color) * (Vec3::ONE - loss)).to_array();
+        }
+    }
+}
+
 /// `sizes` are the sizes on screen to make simpler copies for, in pixels.
-fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32]) -> GpuMesh {
+fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32], roots: &[[f32; 4]]) -> GpuMesh {
     let mesh = geometry.tri_mesh();
     let mut patches = Vec::new();
     let fixed = sizes.is_empty()
@@ -1347,6 +1477,9 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32]) -
         });
     let (mut vertices, mut indices, parts) = vertices_and_indices(&mesh, fixed.then_some(&mut patches));
     let bounds = Aabb::from_points(&mesh.positions);
+    if !roots.is_empty() {
+        shade_roots(&mut vertices, bounds, roots);
+    }
     let centre = if bounds.is_empty() { Vec3::ZERO } else { bounds.centre() };
     let radius = mesh
         .positions
@@ -1373,6 +1506,7 @@ fn upload_mesh(device: &wgpu::Device, geometry: &Arc<Geometry>, sizes: &[f32]) -
         radius,
         triangles,
         whole: false,
+        root_shade: !roots.is_empty(),
         later: false,
         levels,
         sprites,
@@ -1616,6 +1750,81 @@ fn add_curves_and_points<F: FnMut(&[RibbonVertex], &[u32])>(
 mod patch_tests {
     use super::*;
     use crate::cull::{Culling, Lens, Selection, Stock, select};
+
+    #[test]
+    fn root_shade_requires_a_layered_turf_grid() {
+        let uv: Vec<_> = (0..25)
+            .map(|i| Vec2::new((i % 5) as f32, (i / 5) as f32) / 4.0)
+            .collect();
+        let mut geo = Geometry::from_points(uv.iter().map(|p| Vec3::new(p.x, 0.0, p.y) * 4.0).collect());
+        for i in (0..20).filter(|i| i % 5 != 4) {
+            geo.add_polygon(&[i, i + 5, i + 6, i + 1]);
+        }
+        geo.points_mut().set(names::UV, uv).unwrap();
+        geo.points_mut().set(names::N, vec![Vec3::Y; 25]).unwrap();
+        geo.points_mut().set(names::CD, vec![Vec3::ONE; 25]).unwrap();
+        geo.prims_mut().set_constant_str(names::MATERIAL, "grass");
+        let mut turf = Material::named("grass");
+        turf.roughness = 0.95;
+        turf.sheen = 0.016;
+        turf.pattern = Some(wurld_core::material::PatternLayer {
+            pattern: Pattern::Stripes {
+                direction: Vec3::X,
+                width: 3.0,
+                duty: 0.5,
+            },
+            space: PatternSpace::World,
+            color: Vec3::ONE,
+            roughness: 0.95,
+            bump: 0.0,
+        });
+        geo.materials.insert("grass".into(), Arc::new(turf));
+        assert!(!turf_grid(&geo)); // A plain subdivided prop.
+        geo.points_mut().set("slope", vec![0.0f32; 25]).unwrap();
+        assert!(turf_grid(&geo));
+        let mut mixed = wurld_core::StrColumn::constant(geo.num_prims(), "grass");
+        mixed.set(8, "paving");
+        geo.prims_mut().insert(names::MATERIAL, mixed.into_column()).unwrap();
+        assert!(!turf_grid(&geo));
+        geo.prims_mut().set_constant_str(names::MATERIAL, "grass");
+        geo.points_mut().set("inside", vec![1.0f32; 25]).unwrap();
+        assert!(!turf_grid(&geo)); // Draped paths also have scalar attributes.
+        geo.points_mut().remove("inside");
+        geo.points_mut().get_mut::<Vec2>(names::UV).unwrap()[5].x = 0.1;
+        assert!(!turf_grid(&geo));
+    }
+
+    #[test]
+    fn root_shade_crosses_bins_but_not_terraces_and_does_not_stack() {
+        let at = |x, y| Vertex {
+            position: [x, y, 0.0],
+            normal: Vec3::Y.to_array(),
+            color: [1.0; 3],
+        };
+        let mut vertices = [
+            at(0.0, 0.0),
+            at(5.0, 0.0),
+            at(6.0, 0.0),
+            at(7.0, 0.0),
+            at(6.0, 1.0),
+            at(12.0, 0.0),
+        ];
+        let mut single = vertices;
+        let bounds = Aabb {
+            min: Vec3::ZERO,
+            max: Vec3::new(12.0, 1.0, 0.0),
+        };
+        let root = [6.0, 0.0, 0.0, 12.0];
+        shade_roots(&mut single, bounds, &[root]);
+        shade_roots(&mut vertices, bounds, &[root, root]);
+        assert_eq!(vertices.map(|v| v.color), single.map(|v| v.color));
+        assert_eq!(vertices[1].color, vertices[3].color);
+        assert!(vertices[2].color[1] < vertices[1].color[1] && vertices[1].color[1] < 1.0);
+        assert!(vertices[2].color[1] > 0.25 && vertices[2].color[1] < vertices[2].color[0]);
+        for i in [0, 4, 5] {
+            assert_eq!(vertices[i].color, [1.0; 3]);
+        }
+    }
 
     #[test]
     fn keep_the_seams_of_sparsely_placed_rigid_assemblies() {

@@ -301,7 +301,7 @@ impl Viewport {
         self.renderer.set_auto_exposure(on);
     }
 
-    /// Applies the same contrast and saturation as a still from the path tracer.
+    /// Use the viewer’s ACES SDR display transform and lens fall-off.
     #[wasm_bindgen(js_name = setPhotoGrade)]
     pub fn set_photo_grade(&mut self, on: bool) {
         self.renderer.set_photo_grade(on);

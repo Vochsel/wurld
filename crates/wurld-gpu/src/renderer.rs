@@ -301,6 +301,7 @@ pub(crate) struct Inner {
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     black: wgpu::TextureView,
+    aces: wgpu::TextureView,
     shadow_view: wgpu::TextureView,
     shadow_size: u32,
     shadow_buffer: wgpu::Buffer,
@@ -325,7 +326,7 @@ pub(crate) struct Inner {
     history_at: usize,
     /// Whether the last frame left a meter reading to go on from.
     metered: bool,
-    /// Contrast and saturation after tone mapping, independent of the light meter.
+    /// Camera calibration, chroma compression, corner fall-off and display transform.
     grade: [f32; 4],
     averaged: u32,
     still: Option<Still>,
@@ -857,6 +858,17 @@ impl Inner {
             fine,
             depth_readable,
         );
+        // One upload per device, shared by all cameras and render scales.
+        // The cube contains sRGB codes. Do not request automatic sRGB decoding.
+        const SDR: &[u8; 48 * 48 * 48 * 4] = include_bytes!("aces-sdr.rgba");
+        let aces = Self::volume(
+            &device,
+            &queue,
+            "ACES SDR",
+            (48, 48, 48),
+            wgpu::TextureFormat::Rgba8Unorm,
+            SDR,
+        );
         let targets = Targets::new(
             &device,
             &layouts.fx,
@@ -866,12 +878,20 @@ impl Inner {
             fine,
             (depth_readable && !fine).then_some(&layouts.old_depth),
             &black,
+            &aces,
         );
         let scene = GpuScene::new(&device, &layouts.material);
         let sky = SkyDome::new(&scene.environment);
         Self::upload_sky(&queue, &sky_texture, &sky);
         let timer = Timer::new(&device, &queue);
-        let one = Self::volume(&device, &queue, "no cloud", (1, 1, 1), &[0]);
+        let one = Self::volume(
+            &device,
+            &queue,
+            "no cloud",
+            (1, 1, 1),
+            wgpu::TextureFormat::R8Unorm,
+            &[0],
+        );
         let no_clouds = Self::volume_group(&device, &layouts.clouds, [&one, &one, &one]);
         Ok(Self {
             device,
@@ -892,6 +912,7 @@ impl Inner {
             frame_buffer,
             frame_bind_group,
             black,
+            aces,
             shadow_view,
             shadow_size,
             shadow_buffer,
@@ -968,12 +989,13 @@ impl Inner {
         texture.create_view(&Default::default())
     }
 
-    /// A volume of one byte a texel.
+    /// A filterable, uncompressed 3D texture.
     fn volume(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         label: &str,
         (width, height, depth): (u32, u32, u32),
+        format: wgpu::TextureFormat,
         texels: &[u8],
     ) -> wgpu::TextureView {
         let size = wgpu::Extent3d {
@@ -987,7 +1009,7 @@ impl Inner {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D3,
-            format: wgpu::TextureFormat::R8Unorm,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
@@ -997,7 +1019,7 @@ impl Inner {
             texels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width),
+                bytes_per_row: Some(width * format.block_copy_size(None).unwrap()),
                 rows_per_image: Some(height),
             },
             size,
@@ -1070,11 +1092,32 @@ impl Inner {
         self.clouds_stale = false;
         if wanted && let Some(field) = CloudField::bake(&environment, camera.position, time) {
             let (device, queue) = (&self.device, &self.queue);
-            let shape = Self::volume(device, queue, "cloud shape", (field.n, field.n, field.ny), &field.shape);
+            let shape = Self::volume(
+                device,
+                queue,
+                "cloud shape",
+                (field.n, field.n, field.ny),
+                wgpu::TextureFormat::R8Unorm,
+                &field.shape,
+            );
             let half = field.n / 2;
-            let light = Self::volume(device, queue, "cloud light", (half, half, field.ny), &field.light);
+            let light = Self::volume(
+                device,
+                queue,
+                "cloud light",
+                (half, half, field.ny),
+                wgpu::TextureFormat::R8Unorm,
+                &field.light,
+            );
             let side = field.puff;
-            let puffs = Self::volume(device, queue, "cloud puffs", (side, side, side), &field.puffs);
+            let puffs = Self::volume(
+                device,
+                queue,
+                "cloud puffs",
+                (side, side, side),
+                wgpu::TextureFormat::R8Unorm,
+                &field.puffs,
+            );
             self.frame_parts.cloud_map = self.map_texture("cloud map", crate::field::MAP, &field.map);
             let group = Self::volume_group(device, &self.layouts.clouds, [&shape, &light, &puffs]);
             self.clouds = Some(CloudGpu { field, group });
@@ -1157,6 +1200,7 @@ impl Inner {
             self.fine,
             (self.depth_readable && !self.fine).then_some(&self.layouts.old_depth),
             &self.black,
+            &self.aces,
         );
         self.still = None;
         self.frame_number = 0;
@@ -1505,7 +1549,7 @@ impl Inner {
             "post",
             include_str!("shaders/post.wgsl"),
             "fs_main",
-            &fx.three,
+            &fx.display,
             target_format,
             None,
         );
@@ -1672,17 +1716,11 @@ impl Inner {
     }
 
     pub fn set_photo_grade(&mut self, on: bool) {
-        let look = if on {
-            // A weaker version of the film lens keeps the corners visible
-            // while flying. Studio's neutral look has no light fall-off.
-            wurld_render::comp::Grade {
-                vignette: 0.055,
-                ..wurld_render::comp::Grade::still()
-            }
+        self.grade = if on {
+            [1.64, 0.19, 0.045, 1.0]
         } else {
-            Default::default()
+            [1.0, 1.0, 0.0, 0.0]
         };
-        self.grade = [look.contrast, look.saturation, look.vignette, 0.0];
     }
 
     pub fn set_shadows(&mut self, on: bool) {

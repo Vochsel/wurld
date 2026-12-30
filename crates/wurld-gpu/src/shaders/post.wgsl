@@ -1,8 +1,9 @@
-// Glow, exposure, the AgX filmic tone map and display encoding.
+// Glow, exposure, one display transform (AgX or ACES SDR) and dithering.
 
 @group(1) @binding(0) var hdr: texture_2d<f32>;
 @group(1) @binding(1) var glow: texture_2d<f32>;
 @group(1) @binding(2) var metered: texture_2d<f32>;
+@group(1) @binding(3) var aces_sdr: texture_3d<f32>;
 
 // AgX (Troy Sobotka) by the polynomial fit of Benjamin Wrensch, as in
 // `wurld_render::comp`: scene-linear in, display-linear out.
@@ -63,24 +64,36 @@ fn fs_main(in: ScreenOut) -> @location(0) vec4<f32> {
     // The scene may have been drawn smaller than the display.
     var scene = max(lens_colour(in.uv), vec3<f32>(0.0));
     scene += textureSampleLevel(glow, screen_sampler, in.uv, 0.0).rgb * frame.lens.w;
-    var color = agx(scene * exposure(metered));
-    // Match Grade::apply in wurld_render, in display-linear light, before sRGB.
-    if frame.grade.x != 1.0 {
-        color = min(vec3<f32>(1.0), 0.18 * pow(color / 0.18, vec3<f32>(frame.grade.x)));
-    }
-    if frame.grade.y != 1.0 {
-        let y = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-        color = clamp(mix(vec3<f32>(y), color, frame.grade.y), vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-    if frame.grade.z > 0.0 {
+    scene *= exposure(metered);
+    var color: vec3<f32>;
+    if frame.grade.w > 0.5 {
         let extent = frame.viewport.xy;
         let offset = (2.0 * in.uv - 1.0) * extent;
         let r2 = dot(offset, offset) / dot(extent, extent);
         let falloff = 1.0 / (1.0 + r2 * frame.grade.z * 2.0);
-        color *= falloff * falloff;
+        let y = dot(scene, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let green = (scene.gg - scene.rb) / max(y, 0.001);
+        let turf = smoothstep(0.015, 0.245, green.x) * smoothstep(0.08, 0.62, green.y);
+        let camera = mix(vec3<f32>(y), scene, 0.98 - frame.grade.y * turf)
+            * (frame.grade.x * falloff * falloff);
+        // tools/colour/aces.py bakes linear Rec.709 -> ACEScg -> SDR.
+        // This is the inverse shaper. Map the end points to texel centres.
+        let pos = clamp(log2(1.0 + 64.0 * camera) / 13.0, vec3<f32>(0.0), vec3<f32>(1.0));
+        let dim = vec3<f32>(textureDimensions(aces_sdr));
+        color = textureSampleLevel(aces_sdr, screen_sampler, (pos * (dim - 1.0) + 0.5) / dim, 0.0).rgb;
+        // The table is already encoded. An sRGB attachment encodes its
+        // input on write, so feed only that target display-linear values.
+        if frame.forward.w < 0.5 {
+            let hi = pow((color + 0.055) / 1.055, vec3<f32>(2.4));
+            color = select(hi, color / 12.92, color <= vec3<f32>(0.04045));
+        }
+    } else {
+        color = agx(scene);
+        if frame.forward.w > 0.5 {
+            color = encode_srgb(color);
+        }
     }
     if frame.forward.w > 0.5 {
-        color = encode_srgb(color);
         // Break up banding in smooth skies.
         color += (fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
     }

@@ -27,33 +27,33 @@
       "type": "wrangle",
       "inputs": {"in": "block"},
       "params": {
-        "code": "q = @P; f@bed_height = q.y; k = ch('../seed'); a = ch('../bedding'); rolled = vec3(q.x * sqrt(1 - 2 * q.z * q.z), q.y * (1 - 0.39 * (q.x * q.x + q.z * q.z)), q.z * sqrt(1 - 2 * q.x * q.x)); p = lerp(q, rolled, a * (0.36 + 0.52 * rand(k, 21))); turn = (rand(k, 22) - 0.5) * 0.54 * q.y; lobes = noise(q * vec3(2.27, 1.19, 2.27), k + 73); taper = 0.28 * lobes + (rand(k, 23) - 0.5) * 0.56 * q.x - 0.13 * q.y; p += a * vec3(taper * p.x + turn * p.z, 0, taper * p.z - turn * p.x); @P = lerp(p * 0.82, normalize(p) * 0.5, ch('../wear')) * ch('../size');"
+        "code": "q = @P; f@bed_height = q.y; k = ch('../seed'); a = ch('../bedding'); wear = ch('../wear'); corner = q.x * q.x + q.z * q.z; rolled = vec3(q.x * sqrt(1 - 2 * q.z * q.z), q.y * (1 - 0.34 * corner), q.z * sqrt(1 - 2 * q.x * q.x)); p = lerp(q, rolled, a * (0.25 + 0.4 * wear + 0.34 * rand(k, 21))); lean = (rand(k, 22) - 0.5) * 0.25; lobes = noise(q * vec3(2.42, 1.03, 2.42), k + 73); taper = 0.17 * lobes + (rand(k, 23) - 0.5) * 0.34 * q.x - 0.12 * q.y; p += a * vec3(taper * p.x + lean * q.y, 0, taper * p.z - lean * q.x); @P = lerp(p * 0.82, normalize(p) * 0.5, wear) * ch('../size');"
       },
-      "note": "Erode the upright edges of bedded rock before cutting the seams. Taper and turn each layer slightly so the stone has an asymmetric footprint and a narrower crown."
+      "note": "Erode the upright edges of bedded rock before cutting the seams. Taper and shear each face slightly so the stone has an asymmetric footprint and a narrower crown."
     },
     "planes": {
       "type": "noise_displace",
       "inputs": {"in": "round"},
-      "params": {"amplitude": "=ch(\"../size\") * (0.11 + 0.125 * ch(\"../wear\"))", "frequency": "=0.9 / ch(\"../size\")", "octaves": 2, "kind": "worley", "seed": "=ch(\"../seed\")"}
+      "params": {"amplitude": "=ch('../size') * (0.11 + 0.125 * ch('../wear')) * lerp(1, min(0.44, 3.3 / ch('../detail')), ch('../bedding'))", "frequency": "=0.9 / ch('../size')", "octaves": 2, "kind": "worley", "seed": "=ch('../seed')"}
     },
     "pits": {
       "type": "noise_displace",
       "inputs": {"in": "planes"},
-      "params": {"amplitude": "=ch(\"../size\") * (0.035 + 0.036 * ch(\"../bedding\"))", "frequency": "=5 / ch(\"../size\")", "octaves": 3, "seed": "=ch(\"../seed\") + 17"}
+      "params": {"amplitude": "=ch('../size') * 0.035 * lerp(1, min(1.45, 8.5 / ch('../detail')), ch('../bedding'))", "frequency": "=5 / ch('../size')", "octaves": 3, "seed": "=ch('../seed') + 17"}
     },
     "cleavage": {
       "type": "wrangle",
       "inputs": {"in": "pits"},
       "params": {
-        "code": "k = ch(\"../seed\"); a = ch(\"../bedding\"); s = ch(\"../size\"); q = @P / s; rows = ch(\"../detail\"); offset = vec3(11 * rand(k, 1), 7 * rand(k, 2), 13 * rand(k, 3)); grit = fbm(q * 5.8 + offset, 3); row = round((@bed_height + 0.5) * rows) - round(rows * (0.49 + rand(k, 6) * 0.25)); joint = smoothstep(1, 0, abs(row)); soft = joint * smoothstep(-0.39, 0.24, grit + 0.12); pinch = sign(row) * (1 - smoothstep(1, 2, abs(row))) * (1 - smoothstep(0.34, 0.5, abs(@bed_height))); tilt = q.x * (rand(k, 4) - 0.5) * 0.56 + q.z * (rand(k, 5) - 0.5) * 0.38; shear = (rand(k, 8) - 0.5) * 0.092 * smoothstep(-1, 1, row); cut = normalize(vec3(rand(k, 9) < 0.5 ? -0.84 : 0.84, 0.22 + 0.52 * rand(k, 10), rand(k, 11) < 0.5 ? -1 : 1)); flake = clamp(dot(q, cut) - 0.39 + 0.073 * grit, 0, 0.24); chip = clamp(abs(q.x) + abs(q.z) + 0.44 * abs(q.y) - 0.8 + 0.15 * grit, 0, 0.18); recess = soft * min(0.14, 0.98 / rows); @P += a * s * (vec3(shear - q.x * recess, tilt - 0.24 * pinch / rows, -q.z * recess) - cut * (0.86 * flake) - q * (0.54 * chip)); f@joint = soft; f@flake = flake;"
+        "code": "k = ch('../seed'); a = ch('../bedding'); s = ch('../size'); p = @P / s; grain = fbm(p * 5.8, 3, k + 81); joint = rand(k, 6) * 0.28 - 0.09; height = @bed_height - joint + 0.038 * grain; soft = smoothstep(0.135, 0, abs(height)) * smoothstep(-0.08, 0.31, grain); tilt = p.x * (rand(k, 4) - 0.5) * 0.27 + p.z * (rand(k, 5) - 0.5) * 0.21; shear = (rand(k, 8) - 0.5) * 0.047 * smoothstep(-0.08, 0.1, height); cut = normalize(vec3(rand(k, 9) < 0.5 ? -0.84 : 0.84, 0.35 + 0.87 * rand(k, 10), rand(k, 11) < 0.5 ? -1 : 1)); flake = max(dot(p, cut) - 0.39 + 0.042 * grain, 0); foot = smoothstep(0.16, -0.39, p.y); recess = 0.07 * soft - foot * 0.057; @P += a * s * (vec3(shear - p.x * recess, tilt, -p.z * recess) - p * (0.79 * flake / max(dot(p, cut), 0.31))); f@joint = soft; f@flake = flake;"
       },
-      "note": "Place the soft bed on an actual row of the block before pitching it. Bring the adjacent rows closer to form a recessed seam, shift the cap along it and split off one corner."
+      "note": "Pitch the bed and split a single corner on an oblique plane, drawing each point towards the centre to prevent a fold. Recess the friable parts of the seam and leave a broader foot in the soil."
     },
     "cap": {
       "type": "wrangle",
       "inputs": {"in": "cleavage"},
       "params": {
-        "code": "q = @P / ch('../size'); seed = ch('../seed'); crown = smoothstep(0.23, 0.5, @bed_height); rim = smoothstep(0.21, 0.445, sqrt(q.x * q.x + q.z * q.z)); grit = noise(q * 6.7, seed + 32); broken = smoothstep(-0.21, 0.34, noise(q * 2.76, seed + 11) + grit * 0.4); wear = crown * ch('../size') * ch('../bedding') * min(1, 6 / ch('../detail')); inset = rim * (0.015 + 0.109 * broken); @P += wear * vec3(-q.x * inset, 0.084 * grit - rim * (0.011 + 0.073 * broken), -q.z * inset); f@scour = rim * broken * crown;"
+        "code": "q = @P / ch('../size'); seed = ch('../seed'); crown = smoothstep(0.23, 0.5, @bed_height); rim = smoothstep(0.21, 0.445, sqrt(q.x * q.x + q.z * q.z)); grit = noise(q * 6.7, seed + 32); broken = smoothstep(-0.21, 0.34, noise(q * 2.76, seed + 11) + grit * 0.4); wear = crown * ch('../size') * ch('../bedding') * min(1, 6 / ch('../detail')); inset = rim * (0.021 + 0.092 * broken); @P += wear * vec3(-q.x * inset, 0.063 * grit - rim * (0.025 + 0.083 * broken), -q.z * inset); f@scour = rim * broken * crown;"
       },
       "note": "Weather the brittle lip back in patches, with a pitted central face. Bound the cut by the spacing of the original grid."
     },
@@ -61,7 +61,7 @@
       "type": "wrangle",
       "inputs": {"in": "cap"},
       "params": {
-        "code": "q = @P / ch('../size'); k = ch('../seed'); rock = fbm(q * vec3(2.7, 5.4, 2.7), 3, k + 17); grain = noise(q * 9.7, k + 75); iron = smoothstep(-0.23, 0.26, rock + 0.44 * grain); oxide = lerp(vec3(0.34, 0.19, 0.095), vec3(1.51, 1.45, 1.31), iron); fresh = max(@scour, smoothstep(0.028, 0.13, @flake) * smoothstep(-0.11, 0.27, q.y)); stain = smoothstep(0.31, -0.18, q.y) * smoothstep(-0.18, 0.22, fbm(q * 3.7, 2, k + 4)); lichen = smoothstep(0.19, 0.48, grain) * smoothstep(0.06, 0.36, q.y); shade = lerp(oxide, vec3(1.78, 1.6, 1.31), 0.64 * fresh); patina = lerp(lerp(shade, vec3(0.14, 0.18, 0.08), stain), vec3(0.41, 0.57, 0.28), lichen); @Cd = lerp(vec3(1, 1, 1), patina * (1 - 0.72 * @joint), ch('../bedding'));"
+        "code": "q = @P / ch('../size'); k = ch('../seed'); rock = fbm(q * vec3(2.7, 5.4, 2.7), 3, k + 17); grain = noise(q * 9.7, k + 75); iron = smoothstep(-0.23, 0.26, rock + 0.44 * grain); oxide = lerp(vec3(0.41, 0.36, 0.31), vec3(1.26, 1.23, 1.16), iron); fresh = max(@scour, smoothstep(0.028, 0.13, @flake) * smoothstep(-0.11, 0.27, q.y)); stain = smoothstep(0.32, -0.14, q.y + 0.19 * grain) * smoothstep(-0.32, 0.16, fbm(q * vec3(4.2, 1.3, 4.2), 2, k + 4)); lichen = smoothstep(0.12, 0.43, grain) * smoothstep(0.06, 0.36, q.y); shade = lerp(oxide, vec3(1.39, 1.35, 1.3), 0.59 * fresh); patina = lerp(lerp(shade, vec3(0.16, 0.28, 0.14), stain), vec3(0.57, 0.83, 0.48), lichen); @Cd = lerp(vec3(1, 1, 1), patina * (1 - 0.47 * @joint) * (0.45 + 0.55 * smoothstep(-0.15, 0.16, q.y + 0.15 * rock)), ch('../bedding'));"
       },
       "note": "Paler newly exposed faces contrast with iron stains and lichen. Damp recesses collect darker material."
     },
@@ -70,18 +70,18 @@
       "inputs": {"in": "weathering"},
       "params": {"scale": [1, "=ch(\"../flat\")", "=0.78 + 0.3 * rand(ch(\"../seed\"))"], "translate": [0, "=ch(\"../size\") * ch(\"../flat\") * 0.14", 0]}
     },
-    "edges": {"type": "normals", "inputs": {"in": "squash"}, "params": {"crease": "=lerp(28 + 150 * ch('../wear'), 26 + 62 * ch('../wear'), ch('../bedding'))"}},
+    "edges": {"type": "normals", "inputs": {"in": "squash"}, "params": {"crease": "=ch('../bedding') > 0 ? 180 : 28 + 150 * ch('../wear')"}},
     "stone": {
       "type": "material",
       "params": {
         "name": "=ch(\"../bedding\") > 0 ? 'rock/river-stone*' : 'rock/river-stone'",
-        "base_color": "=lerp(vec3(0.34, 0.31, 0.27), vec3(0.45, 0.42, 0.37), ch(\"../bedding\"))",
+        "base_color": "=lerp(vec3(0.34, 0.31, 0.27), vec3(0.345, 0.318, 0.294), ch(\"../bedding\"))",
         "roughness": 0.88,
         "pattern": "noise",
-        "pattern_scale": "=0.07 - 0.027 * ch(\"../bedding\")",
-        "pattern_color": "=lerp(vec3(0.17, 0.15, 0.13), vec3(0.056, 0.037, 0.021), ch(\"../bedding\"))",
+        "pattern_scale": "=0.07 - 0.012 * ch(\"../bedding\")",
+        "pattern_color": "=lerp(vec3(0.17, 0.15, 0.13), vec3(0.039, 0.033, 0.029), ch(\"../bedding\"))",
         "pattern_roughness": 0.97,
-        "pattern_bump": "=0.006 - 0.023 * ch(\"../bedding\")"
+        "pattern_bump": "=0.006 - 0.0105 * ch(\"../bedding\")"
       }
     },
     "out": {"type": "material_assign", "inputs": {"in": "edges", "material": "stone"}}

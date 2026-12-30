@@ -39,7 +39,7 @@ struct VertexOut {
     @location(7) @interpolate(flat) lod_fade: f32,
     @location(8) @interpolate(flat) plant_height: f32,
     @location(9) sprig_uv: vec2<f32>,
-    // Relative sky and sun visibility within this crown, then layer phase.
+    // Sky and sun visibility, then sprig phase or bark height above the root.
     @location(10) crown: vec3<f32>,
 }
 
@@ -118,6 +118,7 @@ fn mesh_vertex(in: VertexIn, reflected: bool) -> VertexOut {
         let sun = smoothstep(-0.77, 0.68, dot(facing, frame.sun_dir.xyz));
         out.crown.x = (0.48 + 0.52 * shell) * (0.67 + 0.33 * sky);
         out.crown.y = (0.73 + 0.27 * shell) * (0.55 + 0.56 * sun);
+        out.crown.z = rest.y - in.anchor.y;
         if corner > 0.0 {
             let shelter = clamp(4.0 * (magnitude - corner), 0.0, 1.0);
             out.crown.x *= 1.06 - 0.48 * shelter;
@@ -162,6 +163,38 @@ fn detail_at(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, scale: f32) -> vec4<f32
     return textureSampleGrad(grain_map, grain_sampler, p * scale, dx * scale, dy * scale) - vec4<f32>(0.51, 0.5, 0.5, 0.5);
 }
 
+// Interpolate two decorrelated slices of the mineral tile as a volume.
+// The third axis has a continuous gradient too, so a cap and an upright
+// face have the same grain size without a triplanar seam. The two filtered
+// channels are independent sand colours and pore depths.
+fn stone_grit(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, scale: f32, width: f32) -> vec2<f32> {
+    let span = width * scale;
+    if span >= 1.6 { return vec2<f32>(0.0); }
+    let slice = vec2<f32>(37.0, 61.0);
+    let q = p * scale;
+    let uv = q.xy + floor(q.z) * slice;
+    let texel = 1.0 / f32(textureDimensions(grain_map, 0).x);
+    let a = detail_at(uv, dx.xy * scale, dy.xy * scale, texel).ba;
+    let b = detail_at(uv + slice, dx.xy * scale, dy.xy * scale, texel).ba;
+    return mix(a, b, smooth01(0.0, 1.0, fract(q.z))) * (1.0 - smooth01(0.53, 1.6, span));
+}
+
+// Keep dark pores in the albedo. Only broad changes in relief affect
+// the normal so a wet face does not sparkle at individual grain edges.
+fn mineral_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, width: f32) -> vec3<f32> {
+    let grit = stone_grit(p, dx, dy, 152.0, width);
+    let chip = stone_grit(p.yzx, dx.yzx, dy.yzx, 36.0, width);
+    let stain = (value3(p * 5.4, 13u) - 0.5) * (1.0 - smooth01(0.04, 0.18, width));
+    let up = p.y + 0.062 * stain + 0.013 * chip.y;
+    let bed = grain_band(vec2<f32>(p.x * 4.3 + p.z * 3.8, up * 26.0), width * 26.0, 71u);
+    let cleft = smooth01(0.17, 0.42, bed) * (0.65 - stain);
+    let pit = smooth01(0.13, 0.38, -grit.x - 0.38 * chip.y);
+    let oxide = smooth01(0.11, 0.4, chip.y - 0.41 * stain);
+    let value = 0.21 * stain + 0.52 * chip.x + 0.92 * grit.y - 0.52 * pit - 0.23 * oxide - 0.32 * cleft;
+    let height = 0.004 * stain + 0.0016 * chip.x - 0.0015 * cleft;
+    return vec3<f32>(value, height, 0.12 * stain + 0.13 * bed + 0.18 * oxide);
+}
+
 // Relative brightness, height in metres and the warm fraction of the cut.
 // Relief shares the authored pattern's surface-gradient calculation.
 fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32) -> vec3<f32> {
@@ -180,6 +213,10 @@ fn surface_grain(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, plant_height: f32) 
         return vec3<f32>(0.6 * stain - 0.53 * furrow + 0.52 * bark.x, 0.011 * stain - 0.007 * furrow + 0.004 * bark.y, 0.0);
     }
     if kind == 2u || kind == 7u || (kind == 1u && material.pattern_b.z < 0.5) {
+        // Only matt, pitted noise surfaces with a rougher recessed layer.
+        if kind == 1u && material.pattern_b.x < 0.0 && material.pattern_b.y > material.params.x {
+            return mineral_grain(p, dx, dy, width);
+        }
         let q = p.xy + p.z * vec2<f32>(-0.71, 0.81);
         let stain = grain_band(q * 4.3, width * 4.3, 13u);
         let qx = dx.xy + dx.z * vec2<f32>(-0.71, 0.81);
@@ -314,6 +351,22 @@ fn canopy_light(world: vec3<f32>) -> vec2<f32> {
         blocked = 0.91 * shade * smoothstep(0.85 * end, end, depth);
     }
     return vec2<f32>(1.0 - 0.58 * here.x, blocked);
+}
+
+// The bole sees the canopy from below, even where individual leaves
+// are too small to resolve in the shadow map. Match the canopy field's
+// minimum height and the rough, opaque, single-sided bark of grown trees.
+fn crown_visibility(in: VertexOut) -> vec2<f32> {
+    if material.emission.w > 0.0 { return in.crown.xy; }
+    if in.plant_height >= 2.5 && in.sprig_uv.x < 0.0 && material.params.x >= 0.88
+        && material.params.y + material.params.z + material.subsurface_color.w == 0.0 {
+        // Soil and adjacent roots enclose the flared base. Evaluate in
+        // metres per fragment so a long trunk triangle cannot stretch the band.
+        let clear = smoothstep(0.015, 0.26, in.crown.z);
+        let foot = mix(vec2<f32>(0.26, 0.42), vec2<f32>(0.84, 1.0), clear);
+        return min(in.crown.xy, vec2<f32>(1.0)) * foot;
+    }
+    return vec2<f32>(1.0);
 }
 
 // A thin clear shell, such as a cornea, shows only what it reflects.
@@ -524,10 +577,11 @@ fn shade(in: VertexOut, paint: Finish) -> Shaded {
     let spread = select(0.0, in.rougher, subsurface > 0.0);
     // Only a small fraction of the waxy surfaces in a crown see the same
     // reflection. The rest face another leaf, especially below the canopy.
-    let sun_open = select(1.0, in.crown.y, leaf);
-    let sky_open = select(1.0, in.crown.x, leaf);
-    let sun_gloss = select(1.0 - 0.48 * turf, mix(0.37, 0.095, spray) * sky_open, leaf);
-    let sky_gloss = select(1.0 - 0.42 * turf, mix(0.21, 0.075, spray) * sky_open, leaf);
+    let open = crown_visibility(in);
+    let sun_open = open.y;
+    let sky_open = open.x;
+    let sun_gloss = select(1.0 - 0.48 * turf, mix(0.37, 0.095, spray), leaf) * sky_open;
+    let sky_gloss = select((1.0 - 0.42 * turf) * sky_open, mix(0.21, 0.075, spray), leaf) * sky_open;
     let sheen = under * (1.0 - 0.39 * turf);
     let s = Surface(albedo, through, f0, compensate * under * sun_gloss, a2, coat_a2, sheen, spread);
     let canopy = canopy_light(in.world);
@@ -591,11 +645,16 @@ fn fs_reflected(in: VertexOut, @builtin(front_facing) front: bool) -> @location(
     if in.lod_fade != 0.0 && (noise < abs(in.lod_fade)) != (in.lod_fade > 0.0) { discard; }
     let n = normalize(select(in.normal, -in.normal, front));
     let nl = dot(n, frame.sun_dir.xyz);
-    let cosine = max(nl, 0.0) + material.emission.w * max(-nl, 0.0);
+    // Divide the leaf energy between reflection and transmission as in
+    // the main pass. Counting both at full strength makes trees glow in water.
+    let reflected = 1.0 - material.emission.w;
+    let transmitted = material.emission.w * material.subsurface_color.rgb;
+    let cosine = vec3<f32>(reflected * max(nl, 0.0)) + transmitted * max(-nl, 0.0);
     let sunlight = frame.sun_color.rgb * (cosine * sun_shadow_one(in.world) * cloud_shadow(in.world));
-    let ambient = sky_irradiance(n) * canopy_light(in.world).x;
+    let sky = sky_light(n);
+    let ambient = (sky.front * reflected + sky.back * transmitted) * canopy_light(in.world).x;
     let base = in.color * material.base_color.rgb;
-    let open = select(vec2<f32>(1.0), in.crown.xy, material.emission.w > 0.0);
+    let open = crown_visibility(in);
     let lit = base * (sunlight * open.y + ambient * open.x) + material.emission.rgb;
     return vec4<f32>(apply_fog(lit, in.world), 1.0);
 }

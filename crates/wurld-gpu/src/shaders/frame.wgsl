@@ -46,7 +46,7 @@ struct Frame {
     reflected_view_proj: mat4x4<f32>,
     fog_sun: vec4<f32>,     // the part of the fog's light that comes straight from the sun
     canopy: vec4<f32>,      // min x, min z, inverse width (zero without trees), reference elevation
-    grade: vec4<f32>,       // contrast, saturation and radial light fall-off after AgX
+    grade: vec4<f32>,       // exposure scale, green chroma compression, lens fall-off, ACES SDR
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -165,13 +165,9 @@ struct SkyLight {
 fn sky_light(n: vec3<f32>) -> SkyLight {
     let s = frame.sh;
     let odd = s[1].rgb * n.y + s[2].rgb * n.z + s[3].rgb * n.x;
-    // The first bounce from the surrounding landscape is diffuse. It
-    // fills the unlit side of the canopy and reaches both sides of a leaf.
-    // Use the constant SH band so a black environment stays black.
-    // The blue shift of clear skylight is already in the SH bands. A
-    // ground bounce is warmer, particularly over grass and bare soil.
-    let bounce = s[0].rgb * vec3<f32>(0.56, 0.53, 0.44) * low_daylight();
-    let even = s[0].rgb + bounce
+    // The ground hemisphere in SkyDome already includes the diffuse
+    // bounce from terrain. The even SH bands illuminate both sides.
+    let even = s[0].rgb
         + s[4].rgb * (n.x * n.y) + s[5].rgb * (n.y * n.z)
         + s[6].rgb * (3.0 * n.z * n.z - 1.0)
         + s[7].rgb * (n.x * n.z) + s[8].rgb * (n.x * n.x - n.y * n.y);

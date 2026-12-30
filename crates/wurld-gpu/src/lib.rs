@@ -302,7 +302,7 @@ impl Renderer {
         self.inner.set_auto_exposure(on);
     }
 
-    /// Applies the contrast and saturation of the path tracer's still grade.
+    /// Use the viewer’s ACES SDR display transform and lens fall-off.
     /// Off by default. Changing the grade keeps the accumulated linear image.
     pub fn set_photo_grade(&mut self, on: bool) {
         self.inner.set_photo_grade(on);
