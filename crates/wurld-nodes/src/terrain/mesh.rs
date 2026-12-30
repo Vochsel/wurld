@@ -258,7 +258,7 @@ fn mesh(c: &mut Cook) -> CookResult {
     Ok(geo.into())
 }
 
-/// Greatest height of the ground above a ribbon triangle. Both meshes are
+/// Greatest height of the ground above a draped triangle. Both meshes are
 /// piecewise planar, so a maximum is at a vertex of either mesh or where
 /// their edges cross. Work in cell coordinates, with elevation in z.
 fn penetration(height: &Field, triangle: [Vec3; 3]) -> f32 {
@@ -320,7 +320,6 @@ fn drape(c: &mut Cook) -> CookResult {
     let mut inside: Vec<f32> = Vec::new();
     let mut uvs: Vec<Vec2> = Vec::new();
     let mut triangles: Vec<[u32; 3]> = Vec::new();
-    let mut ribbons = Vec::new();
     for shape in shapes(&input) {
         let first = flat.len() as u32;
         if shape.closed {
@@ -383,7 +382,6 @@ fn drape(c: &mut Cook) -> CookResult {
                 }
             }
             let row = across as u32 + 1;
-            let start = triangles.len();
             for i in 0..line.len() as u32 - 1 {
                 for k in 0..across as u32 {
                     let (a, b) = (first + i * row + k, first + i * row + k + 1);
@@ -392,9 +390,6 @@ fn drape(c: &mut Cook) -> CookResult {
                     triangles.push([b, d, e]);
                 }
             }
-            if offset > 0.0 && crown >= 0.0 {
-                ribbons.push(start..triangles.len());
-            }
         }
     }
     let mut geo = Geometry::new();
@@ -402,17 +397,16 @@ fn drape(c: &mut Cook) -> CookResult {
         let lift = crown * wurld_core::math::smoothstep(0.0, crown_width, d);
         Vec3::new(p.x, height.linear(p.x, p.y) + offset + lift, p.y)
     }));
-    if !ribbons.is_empty() {
-        // Reserve a quarter of the lift between samples. Share each
-        // correction across neighbours without adding any triangles.
+    if offset > 0.0 && crown >= 0.0 && !triangles.is_empty() {
+        // Bilinear samples can lie below the ground mesh's diagonals,
+        // even on finely divided outlines. Reserve a quarter of the lift
+        // between samples without adding triangles or moving the outline.
         let mut raise = vec![0.0f32; flat.len()];
-        for range in ribbons {
-            for &tri in &triangles[range] {
-                let points = tri.map(|i| geo.positions()[i as usize]);
-                let correction = penetration(height, points) + offset * 0.25;
-                for i in tri {
-                    raise[i as usize] = raise[i as usize].max(correction);
-                }
+        for &tri in &triangles {
+            let points = tri.map(|i| geo.positions()[i as usize]);
+            let correction = penetration(height, points) + offset * 0.25;
+            for i in tri {
+                raise[i as usize] = raise[i as usize].max(correction);
             }
         }
         for (p, dy) in geo.positions_mut().iter_mut().zip(raise) {

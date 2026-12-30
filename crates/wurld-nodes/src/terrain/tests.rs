@@ -508,6 +508,40 @@ fn drape_fills_outlines_and_ribbons_on_the_ground() {
 }
 
 #[test]
+fn closed_outlines_clear_the_diagonal_under_their_interior() {
+    // At the centre of the cell the bilinear height is 0.5, while the
+    // shared diagonal of the two ground triangles is at 1.
+    let patch = |offset: f32| {
+        cook_geometry(&format!(
+            r#"{{
+                "flat": {{ "type": "hf_create", "params": {{ "size": [9, 0, 9], "cell": 1 }} }},
+                "hill": {{ "type": "hf_wrangle", "inputs": {{ "in": "flat" }}, "params": {{ "code": "@height = max(0, 1 - abs(@P.x - @P.z));" }} }},
+                "outline": {{ "type": "curve", "params": {{ "points": "0.25 0.25, 0.25 0.75, 0.75 0.75, 0.75 0.25", "closed": true }} }},
+                "out": {{ "type": "hf_drape", "inputs": {{ "shapes": "outline", "terrain": "hill" }}, "params": {{ "spacing": 0.25, "offset": {offset} }} }}
+            }}"#
+        ))
+    };
+    let raised = patch(0.04);
+    let flush = patch(0.0);
+    assert_eq!(raised.vertex_points(), flush.vertex_points());
+    assert!(
+        flush
+            .positions()
+            .iter()
+            .any(|p| (*p - Vec3::splat(0.5)).length() < 1e-5)
+    );
+    for i in 0..raised.num_prims() {
+        let [a, b, c] = std::array::from_fn(|k| raised.positions()[raised.prim_points(i)[k] as usize]);
+        for u in 0..=8 {
+            for v in 0..=8 - u {
+                let p = a + (b - a) * (u as f32 / 8.0) + (c - a) * (v as f32 / 8.0);
+                assert!(p.y >= 1.0099 - (p.x - p.z).abs(), "ground breaks through at {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn paved_ribbons_clear_grid_peaks_and_diagonal_ridges() {
     use crate::curve::shapes::xz;
 
