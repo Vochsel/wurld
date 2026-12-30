@@ -37,12 +37,14 @@ function run(cmd, args) {
   if (job.error || job.status !== 0) throw job.error || Error(cmd + ' failed')
   return job.stdout
 }
-function check(path, frames) {
+function check(path, frames, master = false) {
   const { streams } = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', path]))
   const vid = streams.find(s => s.codec_type === 'video')
   if (vid?.codec_name !== 'h264' || +vid.nb_frames !== frames || vid.avg_frame_rate !== fps + '/1' ||
       vid.pix_fmt !== 'yuv420p' || vid.color_space !== 'bt709' || Math.abs(vid.duration * fps - frames) > .01)
     throw Error('Unexpected frame format or duration: ' + path)
+  if (master && (vid.color_primaries !== 'bt709' || vid.color_transfer !== 'bt709' || vid.color_range !== 'tv'))
+    throw Error('Expected limited-range BT.709 output: ' + path)
   return { size: vid.width + 'x' + vid.height, sound: streams.find(s => s.codec_type === 'audio') }
 }
 
@@ -69,8 +71,7 @@ function shareVideo(intervals) {
   // leaves the muxer free to report a variable rate at the end.
   return ['-vf', filters.join(','), '-r', String(fps), '-fps_mode', 'cfr', '-video_track_timescale', '90000',
     '-c:v', 'libx264', '-threads', '3', '-profile:v', 'high',
-    '-level:v', '4.1', '-preset', 'fast', '-crf', '17', '-maxrate', '25M', '-bufsize', '42M',
-    '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+    '-level:v', '4.1', '-preset', 'fast', '-crf', '17', '-maxrate', '25M', '-bufsize', '42M']
 }
 
 let bytes = 0, frames = 0
@@ -96,9 +97,13 @@ const duration = frames / fps
 const audio = last ? 'afade=t=out:st=' + (duration - .6) + ':d=0.6' : 'anull'
 run('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-threads', '2', '-filter_threads', '2', '-f', 'concat', '-safe', '1', '-i', 'takes.ffconcat',
   '-i', track, '-t', String(duration), '-map', '0:v:0', '-map', '1:a:0', ...video, '-af', audio,
-  '-c:a', 'aac', '-ar', '48000', '-b:a', '256k', '-movflags', '+faststart', '-metadata', 'artist=WURLD',
+  // A raw RGBA input can leave the H.264 headers with only the matrix
+  // tagged. Write the same SDR signal description to the stream and MP4.
+  '-bsf:v', 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0',
+  '-color_primaries:v', 'bt709', '-color_trc:v', 'bt709', '-colorspace:v', 'bt709',
+  '-c:a', 'aac', '-ar', '48000', '-b:a', '256k', '-movflags', '+faststart+write_colr', '-metadata', 'artist=WURLD',
   '-metadata', 'title=Teven Golf Course', '-metadata', 'comment=' + notes, tmp])
-const { size, sound } = check(tmp, frames)
+const { size, sound } = check(tmp, frames, true)
 if (sound?.codec_name !== 'aac' || +sound.sample_rate !== 48000 || sound.channels !== 2 ||
     Math.abs(sound.duration - duration) > 1 / fps) throw Error('Check soundtrack')
 if (short && (size !== '1920x1080' || statSync(tmp).size >= 512_000_000)) throw Error('Check share format')
