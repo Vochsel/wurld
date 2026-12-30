@@ -62,6 +62,7 @@ export interface Template {
   places: PlaceLink[]
   /** A link to another seed, for places grown from one. */
   shuffle: string | null
+  explore: string | null
   studio: string
   weathers: [string, string][]
   hasClock: boolean
@@ -153,6 +154,7 @@ export function build(ui: HTMLElement, t: Template) {
         `${places}
         ${t.shuffle ? `<a id="shuffle" class="option shuffle" href="${esc(t.shuffle)}">New landscape ${icon('shuffle')}</a>` : ''}
         <button id="share" class="option shuffle">Copy a link to this view ${icon('link')}</button>
+        ${t.explore ? `<a class="option" href="${esc(t.explore)}">View in Three.js ${icon('next')}</a>` : ''}
         <a id="studio" class="option shuffle" href="${esc(t.studio)}">Open in Studio ${icon('code')}</a>`,
       )}
       ${panel(

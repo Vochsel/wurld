@@ -1,4 +1,4 @@
-// The landing page: one oak in a meadow, drawn by the engine in this page.
+// The landing page's interactive oak, loaded as its stage comes into view.
 // The poster is a path-traced still of the same script and camera; the live
 // view fades in over it when its first frame is up. The numbers in the code
 // are the script's promoted parameters, set with `setOverride`.

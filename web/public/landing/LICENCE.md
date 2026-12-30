@@ -1,6 +1,10 @@
-# Pictures on the landing page
+# WURLD renders and the landing page
 
-These pictures were made with WURLD from scripts and graphs in `library/`. The Teven image
+The five JPEGs in `explore/stills/` come from `legacy/docs/`. WURLD’s Three.js renderer
+made the three panoramas, the poinciana and the view of the ninth in rain. The scenes
+use the data listed in [the Three.js viewer credits](../explore/credits.html).
+
+The WebP files in this folder were made from scripts and graphs in `library/`. The Teven image
 uses the survey data credited below. The other pictures are released under CC0 1.0.
 
 | File | Source |

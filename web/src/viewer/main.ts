@@ -405,6 +405,7 @@ async function start() {
     name: entry.name,
     places: index.places.map((p) => ({ id: p.id, name: p.name, region: region(p), href: link(p), current: p.id === entry.id })),
     shuffle: state.seed != null ? link(entry, Math.floor(Math.random() * 2147483647)) : null,
+    explore: ['teven', 'fernwater', 'warrenview'].includes(entry.id) ? `explore/index.html?world=${entry.id}` : null,
     studio: `studio.html?open=${encodeURIComponent(entry.id)}`,
     weathers: (params.get('weather')?.choices ?? []).map((key) => [key, WEATHER[key] ?? title(key)]),
     hasClock: has('hour'),

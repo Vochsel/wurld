@@ -5,7 +5,8 @@
   "type": "module",
   "description": "WURLD Studio: the code editor, realtime viewport and graph inspector, in the browser.",
   "scripts": {
-    "prepare-engine": "node scripts/build-wasm.mjs && node scripts/build-library.mjs && node scripts/build-media.mjs",
+    "prepare-engine": "node scripts/build-wasm.mjs && node scripts/build-library.mjs && node scripts/build-media.mjs && node scripts/build-explore.mjs",
+    "explore": "node scripts/build-explore.mjs",
     "wasm": "node scripts/build-wasm.mjs",
     "library": "node scripts/build-library.mjs",
     "media": "node scripts/build-media.mjs",
@@ -26,6 +27,9 @@
     "@codemirror/view": "^6.44.5",
     "@lezer/highlight": "^1.2.5",
     "codemirror": "^6.0.2",
+    "n8ao": "2.1.2",
+    "postprocessing": "6.39.6",
+    "three": "0.180.0",
     "typescript": "^5.9.0",
     "vite": "^7.0.0"
   }

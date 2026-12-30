@@ -2,9 +2,9 @@
 
 WURLD makes 3D places, trees and films from code. You write a short script, the engine grows a scene from it, and you look at it in realtime or path trace it for film. It is written in Rust and runs natively and in the browser through WebAssembly.
 
-![A stony creek between a meadow and rainforest](web/public/landing/fernwater.webp)
+[![Morning sun through the trees over Teven’s second green and stone bridge](legacy/docs/teven.jpg)](https://wurld-kappa.vercel.app/explore/index.html?world=teven)
 
-*Fernwater, a valley invented from a seed. Every stone, tree and blade of grass comes from [one file](library/places/fernwater/place.json).*
+*[Explore Teven in Three.js](https://wurld-kappa.vercel.app/explore/index.html?world=teven), [fly all nine holes](https://wurld-kappa.vercel.app/explore/index.html?world=teven&fly) or [visit the course in Rust](https://wurld-kappa.vercel.app/viewer.html?world=teven). The renderers have separate scene recipes. [Survey sources and credits](legacy/public/credits.html).*
 
 ```js
 import { asset, params } from "wurld"
@@ -25,7 +25,8 @@ npm run dev        # needs Rust with the wasm32 target and wasm-bindgen 0.2.131
 
 | Page | What it is |
 | --- | --- |
-| [localhost:5173](http://localhost:5173/) | The landing page. The oak at the top is the engine running, and its numbers can be changed. |
+| [localhost:5173](http://localhost:5173/) | Choose a world or scroll down to grow the interactive oak. |
+| [/explore/index.html?world=teven](http://localhost:5173/explore/index.html?world=teven) | The original Three.js scenes for Teven, Fernwater and the Warren View Hotel. |
 | [/studio.html](http://localhost:5173/studio.html) | WURLD Studio: a code editor beside a live view |
 | [/viewer.html?world=fernwater](http://localhost:5173/viewer.html?world=fernwater) | The viewer: walk, fly along routes, change the hour and the weather. Press `?` for the keys. |
 
@@ -60,9 +61,9 @@ wurld make tiny && wurld review tiny         # a whole film in a few seconds, th
 - **Films** built with `wurld make`, from the brief and story through layout, animation, effects, lighting, render, grade, edit, sound and checks.
 - **[Skills](.agents/skills)** that teach an agent each job: story, place, asset, animation, effects, camera, render and review.
 
-![A stone bridge and its reflection at Teven Golf Course](web/public/landing/teven.webp)
+![A winding creek through Fernwater in the original Three.js renderer](legacy/docs/fernwater.jpg)
 
-*The [Teven course](library/places/teven/place.json) in the realtime renderer. [Map and survey credits](web/public/credits.html#teven).*
+*[Fernwater](https://wurld-kappa.vercel.app/explore/index.html?world=fernwater), a valley grown from one seed in Three.js. The [Rust scene](library/places/fernwater/place.json) is available in Studio.*
 
 ## Where it is going
 

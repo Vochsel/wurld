@@ -3,70 +3,117 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#3f6ea8" />
-    <meta name="description" content="Grow trees, build 3D places and make films from short scripts. Try WURLD’s Rust and WebAssembly engine in your browser." />
-    <title>WURLD: places, trees and films from code</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f4f7e4' stroke-width='1.4'%3E%3Crect width='24' height='24' rx='5' fill='%23152721' stroke='none'/%3E%3Cg transform='rotate(-24 12 12)'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Cellipse cx='12' cy='12' rx='3.8' ry='8'/%3E%3Cellipse cx='12' cy='12' rx='8' ry='2.9'/%3E%3C/g%3E%3C/svg%3E" />
-    <link rel="preload" as="image" href="landing/oak-poster.webp" />
+    <meta name="theme-color" content="#14241d" />
+    <meta name="description" content="Fly over all nine holes at Teven, follow a rainforest creek and walk through an Enmore pub. Explore WURLD’s procedural environments or build your own in Studio." />
+    <title>WURLD · Procedural landscapes and films</title>
+    <link rel="icon" href="explore/wurld.svg" type="image/svg+xml" />
+    <link rel="preload" as="image" href="explore/stills/teven.jpg" />
     <link rel="stylesheet" href="/src/landing/landing.css" />
   </head>
   <body>
-    <a class="skip" href="#what">Skip the live picture</a>
-    <header class="hero" id="hero">
-      <div class="stage" id="stage">
-        <img class="poster" id="poster" src="landing/oak-poster.webp" width="1600" height="900" alt="An English oak standing alone in a meadow under a clear morning sky." />
-        <canvas id="live" tabindex="0" aria-label="The same oak, drawn live. Drag sideways or use the left and right arrow keys to walk round it."></canvas>
-        <canvas id="traced" hidden aria-hidden="true"></canvas>
+    <a class="skip" href="#what">Skip to the project</a>
+    <header class="hero" id="hero" aria-label="Featured worlds">
+      <div class="panorama">
+        <img fetchpriority="high" src="explore/stills/teven.jpg" width="1520" height="855" alt="Morning light falls across the creek, footbridge and second green at Teven." />
+        <img fetchpriority="low" src="explore/stills/fernwater.jpg" width="1520" height="855" alt="A creek winding through a rainforest valley at Fernwater." aria-hidden="true" />
+        <img fetchpriority="low" src="explore/stills/warrenview.jpg" width="1520" height="855" alt="Streetlights come on outside the Warren View Hotel at dusk." aria-hidden="true" />
       </div>
       <nav class="top" aria-label="Site">
-        <a class="word" href="./" aria-current="page">WURLD</a>
+        <a class="word" href="./" aria-current="page" aria-label="WURLD home">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><g transform="rotate(-22 16 16)">
+            <circle cx="16" cy="16" r="14"/><ellipse cx="16" cy="16" rx="7" ry="14"/><ellipse cx="16" cy="16" rx="14" ry="5"/>
+          </g></svg>wurld
+        </a>
         <ul>
+          <li><a href="#what">About</a></li>
+          <li><a href="viewer.html?world=teven" id="rust-view">Rust viewer</a></li>
           <li><a href="studio.html">Studio</a></li>
-          <li><a href="viewer.html">Viewer</a></li>
-          <li><a href="https://github.com/Vochsel/wurld/blob/main/docs/ARCHITECTURE.md">Docs</a></li>
-          <li><a href="https://github.com/Vochsel/wurld">GitHub</a></li>
+          <li><a href="https://github.com/Vochsel/wurld">GitHub <span aria-hidden="true">↗</span></a></li>
         </ul>
       </nav>
-      <div class="lede">
-        <h1>A world, written as&nbsp;code.</h1>
-        <p>WURLD turns short scripts into landscapes, buildings and films. Its Rust engine runs in your browser through WebAssembly. Change the numbers below to grow this oak in real time.</p>
+      <div class="scene-info">
+        <div aria-live="polite" aria-atomic="true">
+          <p class="kicker" id="region">Northern Rivers, NSW</p>
+          <h1 id="scene-title">Teven</h1>
+        </div>
+        <div class="enter">
+          <a class="visit" id="visit" href="explore/index.html?world=teven">Explore in 3D
+            <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg>
+          </a>
+          <a id="tour" href="explore/index.html?world=teven&amp;fly"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 1.8v12.4L14 8Z"/></svg><span>Fly all nine holes</span></a>
+        </div>
       </div>
-      <section class="script" aria-labelledby="script-name">
-        <p class="file" id="script-name"><span>library/places/landing-oak/place.js</span> <a href="studio.html?open=landing-oak">Open in the studio</a></p>
-        <pre class="code" id="code" aria-live="off"><code>// The script is loading.</code></pre>
-        <p class="hint">Change a number. The tree is grown again from the first year.</p>
-        <p class="status" id="status" role="status">A path-traced still of the same script. The live view is starting.</p>
-        <p class="actions">
-          <button type="button" id="trace" hidden>Path trace this view</button>
-          <button type="button" id="reset" hidden>Reset</button>
-        </p>
-      </section>
+      <div class="worlds" role="group" aria-label="Select a world" hidden>
+        <button type="button" aria-pressed="true" data-world="teven" data-region="Northern Rivers, NSW" data-tour="Fly all nine holes">
+          <img src="explore/stills/teven.jpg" width="112" height="68" alt="" />Teven
+        </button>
+        <button type="button" aria-pressed="false" data-world="fernwater" data-region="Generated valley · Seed 7921" data-tour="Follow the creek">
+          <img src="explore/stills/fernwater.jpg" width="112" height="68" alt="" />Fernwater
+        </button>
+        <button type="button" aria-pressed="false" data-world="warrenview" data-region="Enmore, Sydney" data-view="corner" data-hour="20.1" data-tour="Fly round the hotel">
+          <img src="explore/stills/warrenview.jpg" width="112" height="68" alt="" />Warren View
+        </button>
+      </div>
+      <div class="edge">
+        <span>Three.js <span aria-hidden="true">·</span> <a href="explore/credits.html">Sources and credits</a></span>
+        <a href="#what">Inside Wurld <span aria-hidden="true">↓</span></a>
+      </div>
     </header>
 
     <main>
       <section class="band" id="what" aria-labelledby="what-h">
         <div class="intro">
-          <h2 id="what-h">What it makes</h2>
-          <p>Everything here was made by scripts in the library and drawn by the engine's own renderers.</p>
+          <h2 id="what-h">A world, written as code.</h2>
+          <p>Wurld grows trees, shapes land and moves a camera through it. Explore the original Three.js scenes above, or use the <a href="viewer.html?world=teven">Rust viewer</a> and <a href="studio.html">Studio</a> to build and film your own places.</p>
         </div>
         <div class="stills">
-          <figure class="s-a"><a href="viewer.html?world=fernwater"><img loading="lazy" src="landing/fernwater.webp" width="960" height="540" alt="A stony creek running between a grassy bank and rainforest." /></a><figcaption><b>Fernwater.</b> A creek and a forest grown from one seed. <a href="viewer.html?world=fernwater">Visit it</a></figcaption></figure>
-          <figure class="s-b"><img loading="lazy" src="landing/oak-crown.webp" width="800" height="800" alt="The crown of an oak against the sky, seen from below." /><figcaption><b>A grown oak.</b> Each year, branches compete for light.</figcaption></figure>
-          <figure class="s-c"><img loading="lazy" src="landing/teddys.webp" width="960" height="540" alt="A bar interior with brick walls, timber tables and green stools." /><figcaption><b>An interior.</b> Walls, joinery, furniture and lamps, all from parts.</figcaption></figure>
-          <figure class="s-d"><a href="viewer.html?world=teven&amp;view=bridge"><img loading="lazy" src="landing/teven.webp" width="1280" height="720" alt="A stone footbridge arches over a rocky creek at Teven Golf Course." /></a><figcaption><b>Teven.</b> A golf course in NSW, rebuilt from survey data. <a href="viewer.html?world=teven&amp;view=bridge">Visit it</a> · <a href="credits.html#teven">Data credits</a></figcaption></figure>
-          <figure class="s-e"><a href="viewer.html?world=warrenview"><img loading="lazy" src="landing/warrenview.webp" width="960" height="540" alt="A two-storey corner hotel at dusk with a red car passing." /></a><figcaption><b>Warren View.</b> A real street corner rebuilt from survey and map data. <a href="viewer.html?world=warrenview">Visit it</a></figcaption></figure>
-          <figure class="s-f"><a href="viewer.html?world=redwall"><img loading="lazy" src="landing/redwall.webp" width="960" height="540" alt="A desert canyon with banded red cliffs and a sandy floor." /></a><figcaption><b>Redwall.</b> A canyon of banded rock over a sand floor. <a href="viewer.html?world=redwall">Visit it</a></figcaption></figure>
+          <figure>
+            <a href="explore/index.html?world=teven&amp;view=canopy&amp;hour=9.65">
+              <img loading="lazy" src="explore/stills/canopy.jpg" width="1520" height="855" alt="Scarlet flowers among the fine leaves of a poinciana." />
+              <span class="caption">Inside the poinciana <span aria-hidden="true">↗</span></span>
+            </a>
+          </figure>
+          <figure>
+            <a href="explore/index.html?world=teven&amp;view=terrace&amp;hour=12.56&amp;weather=passing&amp;at=42">
+              <img loading="lazy" src="explore/stills/terrace.jpg" width="1320" height="743" alt="A passing shower over the ninth green, seen from the clubhouse terrace." />
+              <span class="caption">Rain on the ninth <span aria-hidden="true">↗</span></span>
+            </a>
+          </figure>
+        </div>
+      </section>
+
+      <section class="band" id="oak" aria-labelledby="oak-h">
+        <div class="intro">
+          <h2 id="oak-h">Grow an oak.</h2>
+          <p>Change its age or try a new seed. The Rust engine rebuilds the tree in your browser. Drag to look around it, or open the script in Studio.</p>
+        </div>
+        <div class="demo">
+          <div class="stage" id="stage">
+            <img class="poster" id="poster" loading="lazy" src="landing/oak-poster.webp" width="1600" height="900" alt="An English oak standing alone in a meadow under a clear morning sky." />
+            <canvas id="live" tabindex="0" aria-label="The same oak, drawn live. Drag sideways or use the left and right arrow keys to walk round it."></canvas>
+            <canvas id="traced" hidden aria-hidden="true"></canvas>
+          </div>
+          <section class="script" aria-labelledby="script-name">
+            <p class="file" id="script-name"><span>library/places/landing-oak/place.js</span> <a href="studio.html?open=landing-oak">Open in Studio</a></p>
+            <pre class="code" id="code" aria-live="off"><code>// The script is loading.</code></pre>
+            <p class="hint">Edit the highlighted values to change the tree, light and wind.</p>
+            <p class="status" id="status" role="status">A path-traced still of the same script. Scroll here to start the live view.</p>
+            <p class="actions">
+              <button type="button" id="trace" hidden>Path trace this view</button>
+              <button type="button" id="reset" hidden>Reset</button>
+            </p>
+          </section>
         </div>
       </section>
 
       <section class="band film" id="film" aria-labelledby="film-h">
         <div class="intro">
-          <h2 id="film-h">How a film is made</h2>
-          <p>A production is a folder of small text files. One command takes it to a finished film with sound, then checks its own work.</p>
+          <h2 id="film-h">From script to film.</h2>
+          <p>Write the brief and choose the shots. One command renders the frames, mixes sound, assembles the film and checks the result.</p>
         </div>
         <ol class="steps">
           <li><h3>Brief</h3><p><code>production.json</code> holds the brief, the format, the look and what to deliver.</p></li>
-          <li><h3>Story</h3><p><code>story.json</code> lists beats and shots: place, timing, camera, captions. Templates such as <i>establishing</i>, <i>reveal</i> and <i>follow</i> do the framing.</p></li>
+          <li><h3>Story</h3><p><code>story.json</code> sets the place, timing, camera and captions for each shot. Templates such as <i>establishing</i>, <i>reveal</i> and <i>follow</i> do the framing.</p></li>
           <li><h3>Shots</h3><p>Each shot cooks its place at its own hour and weather, with walkers, wind and effects. Departments adjust shots through small override files.</p></li>
           <li><h3>Render</h3><p>Frames are path traced on the CPU or the GPU, graded and cut. Stages are cached by hash, so an edit renders only what it touches.</p></li>
           <li><h3>Sound</h3><p>Voices, footsteps, weather and a generated tune are laid under the cut and mixed to a loudness target.</p></li>
@@ -77,8 +124,8 @@ wurld review tiny    <span># framing, feet on the ground, continuity, pacing</sp
 
       <section class="band" id="state" aria-labelledby="state-h">
         <div class="intro">
-          <h2 id="state-h">Where it is going, and where it is</h2>
-          <p>The aim is a fully automated pipeline for film, animation and visual effects. It is procedural and code first, so every result has a source that can be read and changed. It is deterministic: the same graph, seed and frame give the same bits on every machine. It runs on the CPU or the GPU, natively or in a browser.</p>
+          <h2 id="state-h">The Rust engine</h2>
+          <p>Every place starts with a script. The same graph, seed and frame reproduce the same scene in Studio and on the command line. The Rust renderer is still catching up with the original Three.js scenes.</p>
         </div>
         <div class="ledger">
           <div>
@@ -87,7 +134,7 @@ wurld review tiny    <span># framing, feet on the ground, continuity, pacing</sp
               <li>Places and assets as scripts that compile to node graphs, with a cache that recooks only what changed.</li>
               <li>Trees grown from thirteen species presets, with a rig that bends them limb by limb in the wind.</li>
               <li>A CPU path tracer as the reference, a GPU path tracer, and a realtime renderer on WebGPU and WebGL&nbsp;2.</li>
-              <li>The studio: a code editor beside a live viewport, in the browser. The viewer: places to walk through and fly over, with a clock and weather.</li>
+              <li>Edit code beside a live viewport in <a href="studio.html">Studio</a>. Walk or fly through places and change the weather in the <a href="viewer.html">viewer</a>.</li>
               <li><code>wurld make</code>: story, layout, animation, effects, lighting, render, grade, edit, sound and checks.</li>
             </ul>
           </div>
@@ -106,8 +153,8 @@ wurld review tiny    <span># framing, feet on the ground, continuity, pacing</sp
 
       <section class="band start" id="start" aria-labelledby="start-h">
         <div class="intro">
-          <h2 id="start-h">Start</h2>
-          <p>It needs Rust. The film pipeline also needs ffmpeg, and the studio needs Node.</p>
+          <h2 id="start-h">Build locally.</h2>
+          <p>Use Rust for the engine, FFmpeg for film and Node for the site. The <a href="https://github.com/Vochsel/wurld#readme">setup guide</a> lists the WebAssembly tools for Studio.</p>
         </div>
         <pre class="shell" tabindex="0"><code>git clone https://github.com/Vochsel/wurld &amp;&amp; cd wurld
 cargo build --release -p wurld-cli            <span># target/release/wurld</span>
@@ -130,8 +177,8 @@ cd web &amp;&amp; npm install &amp;&amp; npm run dev          <span># the site, 
         <li><a href="https://github.com/Vochsel/wurld/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
         <li><a href="credits.html">Credits</a></li>
       </ul>
-      <p>The oak, its meadow and every picture on this page are made with WURLD.</p>
+      <p>The landscapes, building and oak on this page were rendered with Wurld.</p>
     </footer>
-    <script type="module" src="/src/landing/main.ts"></script>
+    <script type="module" src="/src/landing/worlds.ts"></script>
   </body>
 </html>

@@ -4,7 +4,8 @@
 //   npm run build && node test/landing.mjs       serves dist/ under /wurld/ and tests it
 //   node test/landing.mjs --shots /tmp/landing   also writes full-page pictures there
 //
-// It checks that the poster shows at once, that the live view replaces it,
+// It checks the Three.js world picker and that only scrolling to the oak
+// starts the Rust demo. It checks that the live view replaces the poster,
 // that changing a value in the code changes the picture, that the wind moves
 // and stops off screen, that reduced motion holds still, that a browser with
 // no WebGL keeps the poster and says so, that the path trace button works,
@@ -20,7 +21,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const dist = resolve(here, '../dist')
 const args = process.argv.slice(2)
 const out = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : join(here, 'out')
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.webp': 'image/webp', '.png': 'image/png' }
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.png': 'image/png' }
 
 let chromium
 try {
@@ -76,6 +77,7 @@ const L = (page, expression) => page.evaluate(`(() => { const v = window.wurldLa
 const live = (page) => page.waitForFunction(() => window.wurldLanding?.live || window.wurldLanding?.error, null, { timeout: 300_000 })
 const difference = (a, b) => a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length
 const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+const showOak = (page) => page.evaluate(() => document.getElementById('stage').scrollIntoView({ behavior: 'instant', block: 'center' }))
 /** Waits for the cook that a changed number asks for, then for three new frames to be drawn and shown. */
 async function settle(page, cook = false) {
   const from = await L(page, '({ cooks: v.cooks, frames: v.stats.frames })')
@@ -95,9 +97,28 @@ try {
   ]) {
     console.log(`${name} ${viewport.width}x${viewport.height}`)
     const { page, load } = await open(viewport)
+    await page.waitForSelector('.worlds button')
+    const hero = page.locator('.panorama img')
+    await hero.evaluateAll((imgs) => Promise.all(imgs.map((img) => img.decode())))
+    check(!(await L(page, 'v')) && !(await page.evaluate(() => performance.getEntriesByType('resource').some((r) => r.name.endsWith('.wasm')))), 'the world picker starts without the 3D engine')
+    await page.screenshot({ path: join(out, `landing-${name}-worlds.png`) })
+    for (const world of ['teven', 'fernwater', 'warrenview']) {
+      await page.click(`[data-world="${world}"]`)
+      const link = new URL(await page.getAttribute('#visit', 'href'), base)
+      const tour = new URL(await page.getAttribute('#tour', 'href'), base)
+      const rust = new URL(await page.getAttribute('#rust-view', 'href'), base)
+      check(link.pathname === '/wurld/explore/index.html' && !link.searchParams.has('fly') && tour.searchParams.has('fly')
+        && [link, tour, rust].every((u) => u.searchParams.get('world') === world)
+        && await page.locator('.panorama img:not([aria-hidden="true"])').getAttribute('src') === `explore/stills/${world}.jpg`
+        && (await sideways(page)) <= 0, `${world} selects the matching panorama, 3D view, flight and Rust viewer`)
+    }
+    await page.keyboard.press('ArrowRight')
+    check((await page.textContent('#scene-title')) === 'Teven', 'the arrow key wraps the last choice to the first')
+    check((await page.request.get(base + 'explore/index.html?world=teven')).ok(), 'the Three.js viewer is deployed under the same sub-path')
+    await showOak(page)
     await page.waitForSelector('#poster')
     const poster = await page.locator('#poster').evaluate((img) => img.decode().then(() => img.naturalWidth))
-    check(poster === 1600 && !(await L(page, 'v.live')), 'the poster shows before the engine is ready')
+    check(poster === 1600 && !(await L(page, 'v?.live')), 'the poster shows before the engine is ready')
     await page.screenshot({ path: join(out, `landing-${name}-poster.png`) })
     await live(page)
     const state = await L(page, '({ error: v.error, first: v.firstFrameMs, cook: v.cookMs, triangles: v.stats?.triangles })')
@@ -134,9 +155,12 @@ try {
     if (name === 'desktop') {
       // Drag to orbit; arrow keys too.
       const before = await L(page, 'v.snapshot()')
-      await page.mouse.move(900, 300)
+      const box = await page.locator('#live').boundingBox()
+      const x = box.x + box.width * 0.35
+      const y = box.y + box.height * 0.5
+      await page.mouse.move(x, y)
       await page.mouse.down()
-      await page.mouse.move(1100, 300, { steps: 5 })
+      await page.mouse.move(x + 170, y, { steps: 5 })
       await page.mouse.up()
       const turned = await settle(page)
       check(difference(before, turned) > 0.5, `a drag orbits the tree (difference ${difference(before, turned).toFixed(1)})`)
@@ -146,12 +170,12 @@ try {
       check(difference(turned, await settle(page)) > 0.2, 'the arrow keys orbit it')
       // Wheel events are asynchronous. Check the actual distance scrolled
       // from the canvas, including on a slow software compositor.
-      await page.mouse.move(900, 300)
+      await page.mouse.move(x, y)
       const from = await page.evaluate(() => scrollY)
       await page.mouse.wheel(0, 500)
       const scrolled = await page.waitForFunction((y) => scrollY - y > 300, from, { timeout: 5000 }).then(() => true, () => false)
       check(scrolled, 'the wheel over the picture scrolls the page')
-      await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
+      await showOak(page)
 
       // Path trace this view.
       if (await page.locator('#trace').isVisible()) {
@@ -173,12 +197,13 @@ try {
     const rested = await L(page, 'v.cooks + v.frames')
     await page.waitForTimeout(2000)
     check((await L(page, 'v.cooks + v.frames')) === rested, 'off screen it stops cooking and drawing')
-    const bridge = page.locator('.stills a[href="viewer.html?world=teven&view=bridge"] img')
-    await bridge.scrollIntoViewIfNeeded()
-    check(await bridge.evaluate(async (image) => {
-      await image.decode()
-      return image.naturalWidth === 1280 && image.naturalHeight === 720
-    }), 'the course still loads and links to its bridge camera')
+    const stills = page.locator('.stills img')
+    await stills.first().scrollIntoViewIfNeeded()
+    check(await stills.evaluateAll(async (imgs) => {
+      await Promise.all(imgs.map((img) => img.decode()))
+      return imgs.length === 2 && imgs.every((img, i) => img.naturalWidth >= 1280 &&
+        new URL(img.closest('a').href).searchParams.get('view') === ['canopy', 'terrace'][i])
+    }), 'poinciana and rainfall stills open their Teven cameras')
     check(await page.locator('a[href*="world=the-cast"], img[src$="/cast.webp"]').count() === 0, 'the gallery has no cast preview or link')
     const links = await page.locator('a[href^="studio.html"], a[href^="viewer.html"]').count()
     check(links >= 8 && (await page.locator('a[href^="/"]').count()) === 0, `links to the studio and viewer are relative (${links})`)
@@ -188,6 +213,7 @@ try {
   // Reduced motion: no sway, no wind clock.
   {
     const { page } = await open({ width: 1000, height: 700 }, '', { reducedMotion: 'reduce' })
+    await showOak(page)
     await live(page)
     await page.waitForTimeout(2500)
     const [cooks, frames] = await L(page, '[v.cooks, v.frames]')
@@ -199,6 +225,7 @@ try {
   // Neither WebGPU nor WebGL 2: the poster stays and the page says so.
   {
     const { page } = await open({ width: 1000, height: 700 }, '?nogl')
+    await showOak(page)
     await page.waitForFunction(() => window.wurldLanding?.error)
     const text = await page.textContent('#status')
     check(/neither WebGPU nor WebGL 2/.test(text) && (await page.locator('#live').evaluate((c) => getComputedStyle(c).opacity)) === '0', 'without WebGPU or WebGL 2 the poster stays and the page says why')
