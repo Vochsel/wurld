@@ -11,7 +11,7 @@ pub(crate) mod shapes;
 use shapes::{Shape, chaikin, ear_clip, parse_shapes, rebuild, resample, resample_count, signed_area2, xz};
 use std::f32::consts::TAU;
 use wurld_core::hash::rand01;
-use wurld_core::math::{cos, exp, ln, sin, smoothstep};
+use wurld_core::math::{atan2, cos, exp, ln, sin, smoothstep};
 use wurld_core::noise::perlin2;
 use wurld_core::{AttribClass, Geometry, PrimKind, Vec2, Vec3, names};
 use wurld_graph::{Cook, CookResult, NodeDef, ParamDef, Registry, ValueType};
@@ -262,7 +262,8 @@ pub fn register(registry: &mut Registry) {
                 .range(3.0, 64.0)
                 .doc("Segments around the tube. Ignored with a profile."),
         )
-        .param(ParamDef::bool("caps", true).doc("Close both ends with a polygon. Open profiles have no caps."))
+        .param(ParamDef::bool("caps", true).doc("Close both ends with a polygon. Open profiles and closed paths have no caps."))
+        .param(ParamDef::bool("outlines", false).doc("Also sweep around the closed outline of each polygon in the path."))
         .param(ParamDef::bool("upright", false).doc(
             "Keep the section upright: its x runs to the right of travel on the ground plane and its y is up. Off carries the section along the curve without twisting.",
         ))
@@ -348,6 +349,7 @@ fn catenary(span: f32, rise: f32, sag: f32) -> impl Fn(f32) -> f32 {
 
 fn sweep(c: &mut Cook) -> CookResult {
     let curve = c.geometry("curve")?;
+    let outlines = c.bool("outlines");
     let profile = c.opt::<std::sync::Arc<Geometry>>("profile")?;
     let (radius, sides, caps, upright) = (
         c.f32("radius"),
@@ -383,16 +385,26 @@ fn sweep(c: &mut Cook) -> CookResult {
     let positions = curve.positions();
     let mut geo = Geometry::new();
     let mut uvs: Vec<Vec2> = Vec::new();
-    for prim in (0..curve.num_prims()).filter(|&p| curve.prim_kind(p) == PrimKind::Polyline) {
-        let line = curve.prim_points(prim);
-        if line.len() < 2 {
+    for prim in 0..curve.num_prims() {
+        let looped = curve.prim_kind(prim) == PrimKind::Polygon;
+        if looped && !outlines {
             continue;
         }
-        let frames = if upright {
-            upright_frames(line, positions)
-        } else {
-            sweep_rings(line, positions)
-        };
+        let mut line = curve.prim_points(prim);
+        // Some imported outlines repeat the first point at the end.
+        while looped && line.len() > 1 && positions[line[0] as usize] == positions[line[line.len() - 1] as usize] {
+            line = &line[..line.len() - 1];
+        }
+        let n = line.len();
+        if n < 2 + usize::from(looped) {
+            continue;
+        }
+        // The closing span ends on ring zero but has its own end V on the corners.
+        let mut lengths = vec![0.0; n + usize::from(looped)];
+        for k in 1..lengths.len() {
+            lengths[k] = lengths[k - 1] + positions[line[k - 1] as usize].distance(positions[line[k % n] as usize]);
+        }
+        let frames = sweep_frames(line, positions, upright, looped, &lengths);
         for (section, closed) in &sections {
             let m = section.len();
             let girth: f32 = match profile {
@@ -402,24 +414,19 @@ fn sweep(c: &mut Cook) -> CookResult {
                 None => TAU * radius,
             };
             let first = geo.num_points() as u32;
-            let mut distance = 0.0;
-            for (k, (&point, (side, up))) in line.iter().zip(&frames).enumerate() {
+            for (&point, (side, up)) in line.iter().zip(&frames) {
                 let centre = positions[point as usize];
-                let before = distance;
-                if k > 0 {
-                    distance += centre.distance(positions[line[k - 1] as usize]);
-                }
                 let scale = scales.map_or(1.0, |s| s[point as usize]);
                 geo.add_points(section.iter().map(|o| centre + (*side * o.x + *up * o.y) * scale));
-                if k == 0 {
-                    continue;
-                }
+            }
+            let ring = |k: usize, j: usize| first + (k * m + j % m) as u32;
+            let spans = if *closed { m } else { m - 1 };
+            for (k, span) in lengths.windows(2).enumerate() {
                 // One unit of v is one turn of u, so textures keep their shape.
-                let (v0, v1) = (before / girth, distance / girth);
-                let ring = |k: usize, j: usize| first + (k * m + j % m) as u32;
-                let spans = if *closed { m } else { m - 1 };
+                let (v0, v1) = (span[0] / girth, span[1] / girth);
+                let next = (k + 1) % n;
                 for j in 0..spans {
-                    geo.add_polygon(&[ring(k - 1, j), ring(k - 1, j + 1), ring(k, j + 1), ring(k, j)]);
+                    geo.add_polygon(&[ring(k, j), ring(k, j + 1), ring(next, j + 1), ring(next, j)]);
                     let (u0, u1) = (j as f32 / spans as f32, (j + 1) as f32 / spans as f32);
                     uvs.extend([
                         Vec2::new(u0, v0),
@@ -429,7 +436,7 @@ fn sweep(c: &mut Cook) -> CookResult {
                     ]);
                 }
             }
-            if caps && *closed {
+            if caps && *closed && !looped {
                 let last = first + ((line.len() - 1) * m) as u32;
                 geo.add_polygon(&(first..first + m as u32).rev().collect::<Vec<_>>());
                 geo.add_polygon(&(last..last + m as u32).collect::<Vec<_>>());
@@ -441,30 +448,31 @@ fn sweep(c: &mut Cook) -> CookResult {
     Ok(geo.into())
 }
 
-/// A (side, up) pair at each point of a polyline that keeps sections
-/// upright: side is to the right of travel on the ground plane.
-fn upright_frames(line: &[u32], positions: &[Vec3]) -> Vec<(Vec3, Vec3)> {
+/// A (side, up) pair at each point, with up = side × tangent.
+fn sweep_frames(line: &[u32], positions: &[Vec3], upright: bool, looped: bool, lengths: &[f32]) -> Vec<(Vec3, Vec3)> {
     let at = |i: usize| positions[line[i] as usize];
-    let mut side_before = Vec3::X;
-    (0..line.len())
-        .map(|i| {
-            let t = (at((i + 1).min(line.len() - 1)) - at(i.saturating_sub(1))).normalize_or(Vec3::NEG_Z);
-            let side = t.cross(Vec3::Y).normalize_or(side_before);
-            side_before = side;
-            (side, side.cross(t).normalize_or(Vec3::Y))
-        })
-        .collect()
-}
+    let n = line.len();
+    let tangent = |i: usize| {
+        let before = if looped && i == 0 { n - 1 } else { i.saturating_sub(1) };
+        let after = if looped && i + 1 == n { 0 } else { (i + 1).min(n - 1) };
+        (at(after) - at(before)).normalize_or(if upright { Vec3::NEG_Z } else { Vec3::Y })
+    };
+    if upright {
+        // Side is to the right of travel on the ground plane.
+        let mut side = Vec3::X;
+        return (0..n)
+            .map(|i| {
+                let t = tangent(i);
+                side = t.cross(Vec3::Y).normalize_or(side);
+                (side, side.cross(t).normalize_or(Vec3::Y))
+            })
+            .collect();
+    }
 
-/// A (side, up) pair at each point of a polyline: the frame's normal and
-/// `normal × tangent`. The frame is carried along the curve without twisting
-/// (parallel transport).
-fn sweep_rings(line: &[u32], positions: &[Vec3]) -> Vec<(Vec3, Vec3)> {
-    let at = |i: usize| positions[line[i] as usize];
-    let tangent = |i: usize| (at((i + 1).min(line.len() - 1)) - at(i.saturating_sub(1))).normalize_or(Vec3::Y);
+    // Parallel transport carries the section through each bend.
     let mut tangent_before = tangent(0);
     let mut normal = tangent_before.any_orthonormal_vector();
-    (0..line.len())
+    let mut frames: Vec<_> = (0..n)
         .map(|i| {
             let t = tangent(i);
             // Rotate the normal by the turn of the tangent, then square it up.
@@ -475,7 +483,19 @@ fn sweep_rings(line: &[u32], positions: &[Vec3]) -> Vec<(Vec3, Vec3)> {
             tangent_before = t;
             (normal, normal.cross(t))
         })
-        .collect()
+        .collect();
+    if looped && lengths[n] > 0.0 {
+        // A non-planar loop can return with a rotated frame. Spread the
+        // opposite roll by arc length, including the last span across the seam.
+        let end = wurld_core::Quat::from_rotation_arc(tangent_before, tangent(0)) * normal;
+        let roll = atan2(end.dot(frames[0].1), end.dot(frames[0].0));
+        for ((side, up), &distance) in frames.iter_mut().zip(lengths) {
+            let angle = roll * (distance / lengths[n]);
+            let (s, c) = (sin(angle), cos(angle));
+            (*side, *up) = (*side * c - *up * s, *up * c + *side * s);
+        }
+    }
+    frames
 }
 
 #[cfg(test)]
@@ -532,6 +552,69 @@ mod tests {
         let radius_at = |ring: usize, centre: Vec3| geo.positions()[ring * 8].distance(centre);
         assert!((radius_at(0, Vec3::ZERO) - 0.2).abs() < 1e-5);
         assert!((radius_at(3, Vec3::new(3.0, 2.7, 0.0)) - 0.1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sweep_outlines_are_opt_in_and_share_the_seam_ring() {
+        let sweep = |params: &str| {
+            cook_geometry(&format!(
+                r#"{{ "rail": {{ "type": "curve", "params": {{ "closed": true, "points": "0 0, 0 3, 4 3, 4 0, 0 0" }} }},
+                      "out": {{ "type": "sweep", "inputs": {{ "curve": "rail" }}, "params": {{ {params} }} }} }}"#
+            ))
+        };
+        assert_eq!(sweep("").num_points(), 0);
+        let geo = sweep(r#""outlines": true, "radius": 0.5, "sides": 6"#);
+        // Four rings of six, with no duplicate closing ring or end caps.
+        assert_eq!((geo.num_points(), geo.num_prims()), (24, 24));
+        assert_eq!(geo.prim_points(18), &[18, 19, 1, 0]);
+        assert_eq!(geo.prim_points(23), &[23, 18, 0, 5]);
+        let uv = geo.attribs(AttribClass::Vertex).get::<Vec2>("uv").unwrap();
+        assert_eq!(uv[0], Vec2::ZERO);
+        assert_eq!(uv[18 * 4], uv[12 * 4 + 3]);
+        assert!((uv[18 * 4 + 3].y - 14.0 / std::f32::consts::PI).abs() < 1e-5);
+        assert_eq!(uv[23 * 4 + 2].x, 1.0);
+    }
+
+    #[test]
+    fn upright_outline_uses_both_neighbours_at_the_seam() {
+        let geo = cook_geometry(
+            r#"{ "rail": { "type": "curve", "params": { "closed": true, "points": "0 0, 0 2, 2 2, 2 0" } },
+                 "ribbon": { "type": "curve", "params": { "components": "xyz", "points": "-1 0 0, 1 0 0" } },
+                 "out": { "type": "sweep", "inputs": { "curve": "rail", "profile": "ribbon" },
+                          "params": { "outlines": true, "upright": true } } }"#,
+        );
+        assert_eq!((geo.num_points(), geo.num_prims()), (8, 4));
+        assert!((0..4).all(|p| geo.prim_area_normal(p).y > 0.0));
+        let side = (geo.positions()[1] - geo.positions()[0]).normalize();
+        assert!(side.dot(Vec3::new(-1.0, 0.0, -1.0).normalize()) > 0.99999);
+    }
+
+    #[test]
+    fn non_planar_outline_spreads_frame_roll_over_the_whole_loop() {
+        let points = [
+            Vec3::ZERO,
+            Vec3::new(0.0, 4.0, 3.0),
+            Vec3::new(2.0, 1.0, 5.0),
+            Vec3::new(4.0, -4.0, 2.0),
+            Vec3::new(3.0, 2.0, 0.0),
+        ];
+        let mut lengths = [0.0; 6];
+        for i in 0..5 {
+            lengths[i + 1] = lengths[i] + points[i].distance(points[(i + 1) % 5]);
+        }
+        let frames = super::sweep_frames(&[0, 1, 2, 3, 4], &points, false, true, &lengths);
+        let tangent = |i: usize| (points[(i + 1) % 5] - points[(i + 4) % 5]).normalize();
+        let roll_per_metre = |i: usize| {
+            let next = (i + 1) % 5;
+            let side = wurld_core::Quat::from_rotation_arc(tangent(i), tangent(next)) * frames[i].0;
+            let roll = super::atan2(side.dot(frames[next].1), side.dot(frames[next].0));
+            roll / (lengths[i + 1] - lengths[i])
+        };
+        let rate = roll_per_metre(0);
+        assert!(rate.abs() > 1e-3);
+        for i in 1..5 {
+            assert!((roll_per_metre(i) - rate).abs() < 1e-5);
+        }
     }
 }
 

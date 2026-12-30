@@ -26,7 +26,10 @@
     "round": {
       "type": "wrangle",
       "inputs": {"in": "block"},
-      "params": {"code": "f@bed_height = @P.y; n = normalize(@P); @P = lerp(@P * 0.82, n * 0.5, ch(\"../wear\")) * ch(\"../size\");"}
+      "params": {
+        "code": "q = @P; f@bed_height = q.y; k = ch('../seed'); a = ch('../bedding'); rolled = vec3(q.x * sqrt(1 - 2 * q.z * q.z), q.y * (1 - 0.39 * (q.x * q.x + q.z * q.z)), q.z * sqrt(1 - 2 * q.x * q.x)); p = lerp(q, rolled, a * (0.36 + 0.52 * rand(k, 21))); turn = (rand(k, 22) - 0.5) * 0.54 * q.y; lobes = noise(q * vec3(2.27, 1.19, 2.27), k + 73); taper = 0.28 * lobes + (rand(k, 23) - 0.5) * 0.56 * q.x - 0.13 * q.y; p += a * vec3(taper * p.x + turn * p.z, 0, taper * p.z - turn * p.x); @P = lerp(p * 0.82, normalize(p) * 0.5, ch('../wear')) * ch('../size');"
+      },
+      "note": "Erode the upright edges of bedded rock before cutting the seams. Taper and turn each layer slightly so the stone has an asymmetric footprint and a narrower crown."
     },
     "planes": {
       "type": "noise_displace",
@@ -50,7 +53,7 @@
       "type": "wrangle",
       "inputs": {"in": "cleavage"},
       "params": {
-        "code": "q = @P / ch(\"../size\"); seed = ch(\"../seed\"); crown = smoothstep(0.27, 0.5, @bed_height); rim = smoothstep(0.22, 0.43, max(abs(q.x), abs(q.z))); grit = noise(q * 6.7, seed + 32); broken = smoothstep(-0.21, 0.34, noise(q * 2.76, seed + 11) + grit * 0.4); wear = crown * ch(\"../size\") * ch(\"../bedding\") * min(1, 6 / ch(\"../detail\")); inset = rim * (0.036 + 0.109 * broken); @P += wear * vec3(-q.x * inset, 0.068 * grit - rim * (0.019 + 0.051 * broken), -q.z * inset);"
+        "code": "q = @P / ch('../size'); seed = ch('../seed'); crown = smoothstep(0.23, 0.5, @bed_height); rim = smoothstep(0.21, 0.445, sqrt(q.x * q.x + q.z * q.z)); grit = noise(q * 6.7, seed + 32); broken = smoothstep(-0.21, 0.34, noise(q * 2.76, seed + 11) + grit * 0.4); wear = crown * ch('../size') * ch('../bedding') * min(1, 6 / ch('../detail')); inset = rim * (0.015 + 0.109 * broken); @P += wear * vec3(-q.x * inset, 0.084 * grit - rim * (0.011 + 0.073 * broken), -q.z * inset); f@scour = rim * broken * crown;"
       },
       "note": "Weather the brittle lip back in patches, with a pitted central face. Bound the cut by the spacing of the original grid."
     },
@@ -58,7 +61,7 @@
       "type": "wrangle",
       "inputs": {"in": "cap"},
       "params": {
-        "code": "q = @P / ch(\"../size\"); k = ch(\"../seed\"); rock = fbm(q * vec3(2.7, 5.4, 2.7), 3, k + 17); grain = noise(q * 9.7, k + 75); iron = smoothstep(-0.27, 0.26, rock + 0.33 * grain); oxide = lerp(vec3(0.43, 0.27, 0.16), vec3(1.52, 1.49, 1.41), iron); fresh = smoothstep(0.028, 0.13, @flake) * smoothstep(-0.11, 0.27, q.y); stain = smoothstep(0.33, -0.23, q.y) * smoothstep(-0.15, 0.23, fbm(q * 3.7, 2, k + 4)); lichen = smoothstep(0.19, 0.48, grain) * smoothstep(0.06, 0.36, q.y); shade = lerp(oxide, vec3(1.78, 1.6, 1.31), 0.69 * fresh); patina = lerp(lerp(shade, vec3(0.19, 0.25, 0.11), stain), vec3(0.53, 0.65, 0.34), lichen); @Cd = lerp(vec3(1, 1, 1), patina * (1 - 0.62 * @joint), ch(\"../bedding\"));"
+        "code": "q = @P / ch('../size'); k = ch('../seed'); rock = fbm(q * vec3(2.7, 5.4, 2.7), 3, k + 17); grain = noise(q * 9.7, k + 75); iron = smoothstep(-0.23, 0.26, rock + 0.44 * grain); oxide = lerp(vec3(0.34, 0.19, 0.095), vec3(1.51, 1.45, 1.31), iron); fresh = max(@scour, smoothstep(0.028, 0.13, @flake) * smoothstep(-0.11, 0.27, q.y)); stain = smoothstep(0.31, -0.18, q.y) * smoothstep(-0.18, 0.22, fbm(q * 3.7, 2, k + 4)); lichen = smoothstep(0.19, 0.48, grain) * smoothstep(0.06, 0.36, q.y); shade = lerp(oxide, vec3(1.78, 1.6, 1.31), 0.64 * fresh); patina = lerp(lerp(shade, vec3(0.14, 0.18, 0.08), stain), vec3(0.41, 0.57, 0.28), lichen); @Cd = lerp(vec3(1, 1, 1), patina * (1 - 0.72 * @joint), ch('../bedding'));"
       },
       "note": "Paler newly exposed faces contrast with iron stains and lichen. Damp recesses collect darker material."
     },
@@ -67,7 +70,7 @@
       "inputs": {"in": "weathering"},
       "params": {"scale": [1, "=ch(\"../flat\")", "=0.78 + 0.3 * rand(ch(\"../seed\"))"], "translate": [0, "=ch(\"../size\") * ch(\"../flat\") * 0.14", 0]}
     },
-    "edges": {"type": "normals", "inputs": {"in": "squash"}, "params": {"crease": "=(28 + 150 * ch(\"../wear\")) * (1 - 0.52 * ch(\"../bedding\"))"}},
+    "edges": {"type": "normals", "inputs": {"in": "squash"}, "params": {"crease": "=lerp(28 + 150 * ch('../wear'), 26 + 62 * ch('../wear'), ch('../bedding'))"}},
     "stone": {
       "type": "material",
       "params": {

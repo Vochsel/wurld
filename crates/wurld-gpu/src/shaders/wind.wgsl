@@ -83,6 +83,15 @@ fn tree_fade(end: f32, anchor: vec4<f32>, eye: vec3<f32>) -> f32 {
 // same rule as `scene::keep`, which leaves out whole runs before they get here. An instance
 // shrinks away as its turn comes, so nothing pops.
 fn detail_scale(detail: vec2<f32>, origin: vec3<f32>, eye: vec3<f32>, pixels: f32, plant_height: f32) -> vec3<f32> {
+    if detail.x < 0.0 {
+        // Only grass carries the end of its own transition in metres.
+        // Lower the blades first, then close the footprint so that leaning
+        // blades never survive as flat flakes. The same continuous range
+        // applies in motion, at rest and in the shadow atlas.
+        let tuft = 1.0 - smoothstep(0.26, 1.0, distance(origin, eye) / detail.y);
+        let width = sqrt(tuft);
+        return vec3<f32>(width, tuft, width);
+    }
     if detail.y == 0.0 || pixels <= 0.0 {
         return vec3<f32>(1.0);
     }

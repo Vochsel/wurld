@@ -3965,8 +3965,10 @@ export interface SweepParams {
   radius?: Num
   /** Segments around the tube. Ignored with a profile. Default 8. Range 3 to 64. */
   sides?: Num
-  /** Close both ends with a polygon. Open profiles have no caps. Default true. */
+  /** Close both ends with a polygon. Open profiles and closed paths have no caps. Default true. */
   caps?: Bool
+  /** Also sweep around the closed outline of each polygon in the path. Default false. */
+  outlines?: Bool
   /** Keep the section upright: its x runs to the right of travel on the ground plane and its y is up. Off carries the section along the curve without twisting. Default false. */
   upright?: Bool
 }

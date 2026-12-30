@@ -12,7 +12,7 @@
     "description": "Nine holes beside Maguires Creek in northern New South Wales. Surveyed ground and canopy extend 4.8 km around the course. Follow a measured drone route from each tee, visit the stone crossings and planted banks, or explore the clubhouse from the glazed pro shop through the bar to the open terrace. The green contours, tee markers, planting and public interiors are approximate. Watch a drive on the first, walk the second with a pair of golfers or see a putt on the ninth. Flight paths clear the ground and can pass through tree crowns."
   },
   "params": [
-    {"name": "hour", "type": "float", "default": 9.4, "min": 0, "max": 24, "doc": "Local hour of day on 28 December. Sets where the sun stands."},
+    {"name": "hour", "type": "float", "default": 8.8, "min": 0, "max": 24, "doc": "Local hour of day on 28 December. Sets where the sun stands."},
     {"name": "weather", "type": "enum", "default": "clear", "choices": ["clear", "coastal", "mist", "overcast", "rain", "golden_hour", "night"], "doc": "The sky: clear, scattered coastal cloud, valley mist, overcast, rain, a low evening sun, or moonlight."},
     {"name": "tree_lod", "type": "int", "default": 2, "min": 0, "max": 3, "doc": "Level of detail of the trees: 0 hero, 1 mid, 2 far, 3 distant stand-ins."},
     {"name": "wind", "type": "string", "default": "2.5", "doc": "Wind speed in metres per second: a number, or keys over the shot as `seconds:value` (`0:3 2:14 5:6` is a gust rising and passing). 3 is a light breeze, 8 fresh, 14 a gale."},
@@ -185,11 +185,20 @@
         "materials": "teven/bridge"
       }
     },
+    "bridge_tint": {"type": "attribute_promote", "inputs": {"in": "bridge"}, "params": {"name": "Cd", "to": "point"}},
+    "bridge_weathering": {
+      "type": "wrangle",
+      "inputs": {"in": "bridge_tint"},
+      "params": {
+        "code": "h = ch('../bridge/span') * 0.5; rise = ch('../bridge/rise'); crown = ch('../bridge/springing') + rise; deck = crown + ch('../bridge/deck'); radius = (h * h + rise * rise) / (2 * rise); reach = h + ch('../bridge/abutment'); u = @P.x / reach; fall = min(0.62 * rise, 0.13 * reach) * u * u; soffit = (crown - radius + sqrt(max(0, radius * radius - @P.x * @P.x))) * (1 - fall / deck); lip = deck + ch('../bridge/parapet') - fall - @P.y; side = abs(@P.z) - 0.5 * ch('../bridge/width'); drip = noise(@P * vec3(4.8, 0.89, 2.7), 81); grit = noise(@P * 12.8, 37); runoff = smoothstep(0.04, 0.47, drip + 0.36 * grit); damp = max(smoothstep(0.86, 0.39, @P.y - 0.43 * drip), smoothstep(0.158, -0.025, @P.y - soffit - 0.133 * drip + 0.06 * grit)); crust = smoothstep(0.11, 0, abs(lip - 0.045)); dry = lerp(vec3(0.96, 0.94, 0.91), vec3(0.53, 0.36, 0.22), runoff); patina = lerp(dry, vec3(0.19, 0.23, 0.14), damp * (0.84 + 0.14 * runoff)); @Cd *= patina * (1 + 0.42 * grit) * (1 - 0.32 * crust); @P.z += sign(@P.z) * smoothstep(0, 0.02, side) * (0.009 * drip + 0.012 * grit);"
+      },
+      "note": "Follow the arch and the fall of the deck. Water darkens the underside, stains the lower blocks and leaves streaks below the kerb. The outer split faces stand slightly unevenly in the mortar bed."
+    },
     "bridge_at": {"type": "points", "params": {"points": "-9.87 139.1 111.54, 68.06 142.35 135", "columns": "x z yaw"}},
     "bridge_feet": {"type": "hf_project", "inputs": {"points": "bridge_at", "terrain": "ground"}, "params": {"offset": -0.15}},
     "bridges": {
       "type": "copy_to_points",
-      "inputs": {"geometry": "bridge", "points": "bridge_feet"},
+      "inputs": {"geometry": "bridge_weathering", "points": "bridge_feet"},
       "note": "The arches on the second and third holes stand square to the burn at the sites in legacy/worlds/teven/crossing.js. Low kerbs, pale fieldstone and a curved deck follow the club's course footage."
     },
     "buildings": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "building", "shape": "outlines"}},
@@ -234,7 +243,7 @@
       }
     },
     "burns": {"type": "merge", "inputs": {"in": ["burn_a", "burn_b"]}},
-    "camphor": {"type": "asset:plant/camphor", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")", "age": 22}},
+    "camphor": {"type": "asset:plant/camphor", "params": {"seed": "=$ITER == 1 ? 6 : $ITER + 1", "lod": "=ch(\"../tree_lod\")", "age": 22}},
     "camphors": {"type": "foreach", "inputs": {"body": "camphor"}, "params": {"count": 3, "mode": "pack"}},
     "car_0": {"type": "asset:vehicle/car", "params": {"color": "#8a8d92", "style": "sedan"}},
     "car_1": {"type": "asset:vehicle/car", "params": {"color": "#14161a", "style": "wagon"}},
@@ -312,7 +321,7 @@
       "type": "wrangle",
       "inputs": {"in": "cover_patch"},
       "params": {
-        "code": "edge = max(max(max(max(max(max(24 - length(vec3(@P.x - (-90), 0, @P.z - (78))), 27 - length(vec3(@P.x - (-58), 0, @P.z - (52)))), 22 - length(vec3(@P.x - (70), 0, @P.z - (146)))), 22 - length(vec3(@P.x - (46), 0, @P.z - (157)))), 20 - length(vec3(@P.x - (42), 0, @P.z - (18)))), 14 - length(vec3(@P.x - (-37), 0, @P.z - (55)))), 15.5 - length(vec3(@P.x - (-29), 0, @P.z - (-123)))); soft = smoothstep(-0.75, 14.9, edge + 3.1 * noise(@P * 0.33) + 1.6 * noise(@P * 0.81)); soft *= soft; soft *= soft; dx = @P.x + 78; dz = @P.z - 58.4; across = abs(0.309017 * dx + 0.951057 * dz); front = 0.951057 * dx - 0.309017 * dz; house = smoothstep(0, 0.75, max(across - 16, abs(front - 0.55) - 7.4)); wet = max(@mud, @pond); hard = max(max(@road, @path), max(@bunker, max(@green, @tee))); allow = soft * house * (1 - smoothstep(0.05, 0.67, wet)) * (1 - smoothstep(0.01, 0.33, hard)); mown = max(max(@fairway, @semi), smoothstep(8, 6, length(vec3(@P.x + 88.2, 0, @P.z - 78.66)))); first_cut = @semi * (1 - @fairway); @cover_height = lerp(0.055, 1, soft) * (1 + 0.46 * first_cut + 0.12 * noise(@P * 0.87)); @m_turf = mown * allow; @m_rough = (1 - mown) * allow;"
+        "code": "edge = max(max(max(max(max(max(24 - length(vec3(@P.x - (-90), 0, @P.z - (78))), 27 - length(vec3(@P.x - (-58), 0, @P.z - (52)))), 22 - length(vec3(@P.x - (70), 0, @P.z - (146)))), 22 - length(vec3(@P.x - (46), 0, @P.z - (157)))), 20 - length(vec3(@P.x - (42), 0, @P.z - (18)))), 14 - length(vec3(@P.x - (-37), 0, @P.z - (55)))), 15.5 - length(vec3(@P.x - (-29), 0, @P.z - (-123)))); soft = smoothstep(-0.75, 14.9, edge + 3.1 * noise(@P * 0.33) + 1.6 * noise(@P * 0.81)); soft *= soft; soft *= soft; dx = @P.x + 78; dz = @P.z - 58.4; across = abs(0.309017 * dx + 0.951057 * dz); front = 0.951057 * dx - 0.309017 * dz; house = smoothstep(0, 0.75, max(across - 16, abs(front - 0.55) - 7.4)); wet = max(@mud, @pond); hard = max(max(@road, @path), max(@bunker, max(@green, @tee))); allow = soft * house * (1 - smoothstep(0.05, 0.67, wet)) * (1 - smoothstep(0.01, 0.33, hard)); mown = max(max(@fairway, @semi), smoothstep(8, 6, length(vec3(@P.x + 88.2, 0, @P.z - 78.66)))); first_cut = @semi * (1 - @fairway); @cover_height = lerp(0.055, 1, soft) * (1 + 0.46 * first_cut + 0.12 * noise(@P * 0.87)) * (1 - smoothstep(0, 0.27, hard)); @m_turf = mown * allow; @m_rough = (1 - mown) * allow;"
       },
       "note": "The first cut grows taller than the fairway. Taper the blade height and density together over the last fifteen metres. A long tail breaks up the boundary at grazing angles. Leave the clubhouse, paving, sand, water and deck clear."
     },
@@ -332,7 +341,7 @@
     },
     "cover_tee": {
       "type": "ground_cover",
-      "inputs": {"surface": "teeing_lay"},
+      "inputs": {"surface": "teeing_wear"},
       "params": {"kind": "turf", "lod": 1, "limit": 200000, "height": 0.018, "tint": [2.27, 1.97, 1.2], "materials": "teven/tee-turf", "seed": 5}
     },
     "cover_turf": {
@@ -398,7 +407,7 @@
       "type": "wrangle",
       "inputs": {"in": "far_only"},
       "params": {
-        "code": "k = rand(@id) < 0.6 ? 0 : 1; i@variant = k; @pscale = 1.5 * max(@canopy, 8) / (k == 0 ? 22 : 15); @Cd = lerp(vec3(0.82, 0.86, 0.8), vec3(1.08, 1.05, 0.95), rand(@id, 3));"
+        "code": "k = rand(@id) < 0.6 ? 0 : 1; i@variant = k; @pscale = 1.5 * max(@canopy, 8) / (k == 0 ? 22 : 15); tone = clamp(0.46 + 0.45 * fbm(@P * 0.038, 2, 41) + 0.71 * (rand(@id, 3) - 0.5), 0, 1); @Cd = lerp(vec3(0.52, 0.63, 0.56), vec3(1.25, 1.12, 0.68), tone);"
       },
       "note": "The survey lists single trees only on the course. Beyond 780 m stand-ins grow where its canopy layer says forest, drawn larger to close the crowns."
     },
@@ -592,11 +601,11 @@
       "type": "wrangle",
       "inputs": {"in": "ground_mesh"},
       "params": {
-        "code": "n = fbm(@P * 0.052, 3); n2 = fbm(@P * 0.32 + vec3(17, 0, 5), 2); n3 = fbm(@P * 1.25 + vec3(3, 0, 41), 2); dry = smoothstep(-0.28, 0.44, n + 0.35 * n2); rough = lerp(vec3(0.056, 0.126, 0.024), vec3(0.19, 0.225, 0.053), dry) * (1 + 0.34 * n2 + 0.31 * n3); semi = lerp(vec3(0.074, 0.158, 0.023), vec3(0.15, 0.218, 0.043), dry) * (1 + 0.24 * n3); stripe = 0.83 + 0.32 * smoothstep(-0.47, 0.47, sin((@P.x * 0.6 + @P.z * 0.8) * 1.0472 + n * 0.32 + 0.12 * n2)); c = lerp(rough, semi, @semi); c = lerp(c, lerp(vec3(0.092, 0.209, 0.032), vec3(0.165, 0.275, 0.049), dry) * stripe * (1 + 0.22 * n2 + 0.14 * n3), @fairway); c = lerp(c, vec3(0.095, 0.205, 0.026), @collar); c = lerp(c, vec3(0.155, 0.315, 0.047), @tee); c = lerp(c, vec3(0.158, 0.3, 0.067), @green); c = lerp(c, vec3(0.51, 0.417, 0.265), @bunker); c = lerp(c, vec3(0.089, 0.077, 0.066), 0.85 * @road); c = lerp(c, vec3(0.146, 0.133, 0.107), 0.84 * @path); c = lerp(c, lerp(vec3(0.033, 0.022, 0.013), vec3(0.119, 0.071, 0.04), 0.5 + 0.8 * n2), max(@mud, @pond)); @Cd = c;"
+        "code": "n = fbm(@P * 0.052, 3); n2 = fbm(@P * 0.32 + vec3(17, 0, 5), 2); n3 = fbm(@P * 1.25 + vec3(3, 0, 41), 2); dry = smoothstep(-0.28, 0.44, n + 0.35 * n2); rough = lerp(vec3(0.036, 0.099, 0.012), vec3(0.199, 0.235, 0.033), dry) * (1 + 0.34 * n2 + 0.31 * n3); semi = lerp(vec3(0.068, 0.15, 0.012), vec3(0.155, 0.231, 0.027), dry) * (1 + 0.24 * n3); stripe = 0.868 + 0.259 * smoothstep(-0.47, 0.47, sin((@P.x * 0.6 + @P.z * 0.8) * 1.0472 + n * 0.32 + 0.12 * n2)); c = lerp(rough, semi, @semi); c = lerp(c, lerp(vec3(0.093, 0.196, 0.013), vec3(0.182, 0.289, 0.029), dry) * stripe * (1 + 0.22 * n2 + 0.14 * n3), @fairway); c = lerp(c, vec3(0.078, 0.154, 0.016) * (1 + 0.27 * n2 + 0.22 * n3), @collar); c = lerp(c, vec3(0.121, 0.219, 0.026) * (1 + 0.23 * n2), @tee); c = lerp(c, vec3(0.119, 0.194, 0.029) * (1 + 0.15 * n3), @green); c = lerp(c, vec3(0.123, 0.136, 0.041) * (1 + 0.36 * n3), @bunker); c = lerp(c, vec3(0.089, 0.077, 0.066), 0.85 * @road); c = lerp(c, vec3(0.146, 0.133, 0.107), 0.84 * @path); c = lerp(c, lerp(vec3(0.033, 0.022, 0.013), vec3(0.119, 0.071, 0.04), 0.5 + 0.8 * n2), max(@mud, @pond)); @Cd = c;"
       },
       "note": "Colours by layer: mottled rough, the first cut, fairways mown in 6 m stripes, mud at the water, a dusty verge beside roads. Greens, tees, sand, roads and paths are laid over this as their own meshes."
     },
-    "gum": {"type": "asset:plant/gum", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "gum": {"type": "asset:plant/gum", "params": {"seed": "=$ITER == 1 ? 6 : $ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
     "gums": {"type": "foreach", "inputs": {"body": "gum"}, "params": {"count": 3, "mode": "pack"}},
     "hand_camphor": {"type": "wrangle", "inputs": {"in": "hand_camphor_at"}, "params": {"code": "i@variant = 1; @pscale = @P.y / 15; i@id = 1 * 100 + @elemnum;"}},
     "hand_camphor_at": {"type": "curve", "params": {"points": "-56.8 10.1 114.2, -139.1 21.85 164.7, 23 11.4 177.2, -183 6.15 149", "components": "xyz"}},
@@ -619,7 +628,7 @@
     "hand_gum_tree": {"type": "asset:plant/gum", "params": {"seed": 5, "lod": "=ch(\"../tree_lod\")"}},
     "hand_poinciana": {"type": "wrangle", "inputs": {"in": "hand_poinciana_at"}, "params": {"code": "i@variant = 4; @pscale = @P.y / 9; i@id = 4 * 100 + @elemnum;"}},
     "hand_poinciana_at": {"type": "curve", "params": {"points": "52.8 10.64 143.3, -104.4 15.1 3.6", "components": "xyz"}},
-    "hand_poinciana_tree": {"type": "asset:plant/poinciana", "params": {"seed": 5, "lod": "=ch(\"../tree_lod\")", "age": 35, "height": 9, "bloom": 0.7}, "note": "The poinciana by the third tee in its summer flush: a short bole and a wide flat crown, scarlet where the sun reaches it."},
+    "hand_poinciana_tree": {"type": "asset:plant/poinciana", "params": {"seed": 5, "lod": "=ch(\"../tree_lod\")", "age": 35, "height": 9, "bloom": 0.19}, "note": "The poinciana by the third tee has a short bole with scarlet flowers scattered across its summer crown."},
     "hand_points": {"type": "merge", "inputs": {"in": ["hand_gum", "hand_camphor", "hand_rain", "hand_fig", "hand_poinciana", "hand_fan_palm"]}},
     "hand_rain": {"type": "wrangle", "inputs": {"in": "hand_rain_at"}, "params": {"code": "i@variant = 2; @pscale = @P.y / 24; i@id = 2 * 100 + @elemnum;"}},
     "hand_rain_at": {"type": "curve", "params": {"points": "-22.4 6.34 103.22, -93.8 8.1 107.4, -129.7 8.3 129.8, 60.55 8.46 130.36", "components": "xyz"}},
@@ -653,20 +662,28 @@
       "params": {"path": "places/teven/survey", "span": 800, "cell": 1, "blend": 90},
       "note": "The course itself at 1 m cells. The survey measures every 4 m; the finer cells are for the edges of greens, bunkers and paths."
     },
-    "lip_ground": {"type": "hf_project", "inputs": {"points": "lip_line", "terrain": "ground"}, "params": {"offset": 0.0, "sample": "linear"}},
-    "lip_line": {"type": "curve_resample", "inputs": {"curve": "bunkers_smooth"}, "params": {"spacing": 0.5}},
-    "lip_roll": {"type": "sweep", "inputs": {"curve": "lip_ground"}, "params": {"radius": 0.11, "sides": 6}},
+    "lip_edge": {"type": "curve_resample", "inputs": {"curve": "bunkers_smooth"}, "params": {"spacing": 0.24}},
+    "lip_line": {"type": "wrangle", "inputs": {"in": "lip_edge"}, "params": {"code": "@P.y = 0; @pscale = 0.94 + 0.32 * noise(@P * 0.64, 64);"}},
+    "lip_section": {"type": "curve", "params": {"points": "-0.11 -0.04 0, -0.078 0.045 0, -0.061 0.074 0, -0.024 0.09 0, 0.043 0.087 0, 0.132 0.058 0, 0.285 0.028 0, 0.42 -0.042 0", "components": "xyz"}},
+    "lip_roll": {"type": "sweep", "inputs": {"curve": "lip_line", "profile": "lip_section"}, "params": {"radius": 1, "outlines": true, "upright": true}},
+    "lip_wear": {
+      "type": "wrangle",
+      "inputs": {"in": "lip_roll"},
+      "params": {"code": "n = fbm(@P * 2.43, 2, 71); @Cd = lerp(vec3(1.43, 1.26, 0.82), vec3(0.8, 0.82, 0.64), smoothstep(0.012, 0.088, @P.y + n * 0.04)) * (0.98 + 0.49 * n); @P.y += 0.026 * n;"},
+      "note": "A cut bank at the sand with a longer, shallow shoulder blending into the lawn. Project the whole section back onto the slope."
+    },
+    "lip_ground": {"type": "hf_project", "inputs": {"points": "lip_wear", "terrain": "ground"}, "params": {"mode": "offset", "sample": "linear"}},
     "lips": {
       "type": "surface",
-      "inputs": {"in": "lip_roll"},
+      "inputs": {"in": "lip_ground"},
       "params": {
         "name": "teven/lip",
-        "base_color": [0.13, 0.23, 0.055],
+        "base_color": [0.051, 0.119, 0.019],
         "roughness": 0.95,
         "pattern": "noise",
         "pattern_space": "world",
         "pattern_scale": 0.04,
-        "pattern_color": [0.19, 0.3, 0.08],
+        "pattern_color": [0.129, 0.194, 0.036],
         "pattern_bump": 0.01
       },
       "note": "A roll of turf around each bunker: the crisp lip that shades the sand."
@@ -769,24 +786,32 @@
     },
     "putting": {
       "type": "surface",
-      "inputs": {"in": "putting_lay"},
+      "inputs": {"in": "putting_wear"},
       "params": {
         "name": "teven/green",
-        "sheen": 0.025,
+        "sheen": 0.019,
         "sheen_roughness": 0.82,
         "ior": 1.32,
         "pattern_roughness": 0.94,
         "roughness": 0.95,
-        "base_color": [0.146, 0.263, 0.051],
+        "base_color": [0.132, 0.206, 0.029],
         "pattern": "stripes",
         "pattern_space": "world",
         "pattern_scale": 2.4,
-        "pattern_color": [0.173, 0.306, 0.063],
+        "pattern_color": [0.165, 0.244, 0.045],
         "pattern_direction": [0.8, 0, -0.6]
       }
     },
-    "putting_lay": {"type": "hf_drape", "inputs": {"shapes": "greens_smooth", "terrain": "ground"}, "params": {"spacing": 1, "offset": 0.03}},
-    "rain": {"type": "asset:plant/rainforest-tree", "params": {"seed": "=$ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
+    "putting_wear": {
+      "type": "wrangle",
+      "inputs": {"in": "putting_lay"},
+      "params": {
+        "code": "n = fbm(@P * 0.57, 3, 27); n2 = fbm(@P * 1.33, 2, 91); edge = smoothstep(0.07, 1.25, @inside + 0.21 * n2); nap = cos((@P.x * 0.64 + @P.z * 0.77) * 1.17 + n * 0.22); @Cd = lerp(vec3(0.69, 0.77, 0.58), vec3(1.03, 1, 0.92), edge) * (0.95 + n * 0.18 + n2 * 0.16 + nap * 0.036);"
+      },
+      "note": "The last turn of the mower leaves a slightly darker collar. Fine colour changes follow the contours across the cut."
+    },
+    "putting_lay": {"type": "hf_drape", "inputs": {"shapes": "greens_smooth", "terrain": "ground"}, "params": {"spacing": 0.64, "offset": 0.03}},
+    "rain": {"type": "asset:plant/rainforest-tree", "params": {"seed": "=$ITER == 1 ? 6 : $ITER + 1", "lod": "=ch(\"../tree_lod\")"}},
     "rains": {"type": "foreach", "inputs": {"body": "rain"}, "params": {"count": 3, "mode": "pack"}},
     "reach": {"type": "curve", "params": {"points": "-392 -392, 392 -392, 392 392, -392 392", "closed": true}},
     "reed": {"type": "asset:plant/reed", "params": {"seed": "=$ITER", "height": 1.13, "lod": 1}},
@@ -851,28 +876,36 @@
     },
     "sand": {
       "type": "surface",
-      "inputs": {"in": "sand_lay"},
+      "inputs": {"in": "sand_wear"},
       "params": {
         "name": "teven/sand",
         "roughness": 0.95,
-        "base_color": [0.8, 0.73, 0.56],
-        "pattern": "stripes",
+        "base_color": [0.708, 0.61, 0.43],
+        "pattern": "noise",
         "pattern_space": "world",
-        "pattern_scale": 0.16,
-        "pattern_color": [0.74, 0.67, 0.5],
-        "pattern_bump": 0.01,
-        "pattern_direction": [0.8, 0, 0.6]
+        "pattern_scale": 0.066,
+        "pattern_color": [0.42, 0.31, 0.188],
+        "pattern_bump": 0.0023,
+        "pattern_roughness": 0.97
       }
     },
-    "sand_lay": {"type": "hf_drape", "inputs": {"shapes": "bunkers_smooth", "terrain": "ground"}, "params": {"spacing": 0.6, "offset": 0.03}},
+    "sand_wear": {
+      "type": "wrangle",
+      "inputs": {"in": "sand_lay"},
+      "params": {
+        "code": "d = fbm(@P * 0.48, 3, 31); grit = fbm(@P * 1.85, 2, 71); rim = @inside + 0.47 * d + 0.13 * grit; damp = smoothstep(1.16, 0.01, rim); sweep = sin(3.7 * (rim + 0.21 * sin(@P.x + 0.5 * @P.z))); @Cd = lerp(vec3(1.02, 1, 0.98), vec3(0.57, 0.5, 0.41), damp) * (1 + 0.22 * d + 0.19 * grit + 0.043 * sweep);"
+      },
+      "note": "Damp sand clings to the shaded rim. Faint raked sweeps follow its varying curvature."
+    },
+    "sand_lay": {"type": "hf_drape", "inputs": {"shapes": "bunkers_smooth", "terrain": "ground"}, "params": {"spacing": 0.39, "offset": 0.047}},
     "sky": {
       "type": "scene_environment",
       "inputs": {"scene": "assembled"},
       "params": {
         "weather": "=ch(\"../weather\")", "hour": "=ch(\"../hour\")", "fog_scale": 0.23,
-        "seed": "=ch(\"../weather\") == \"clear\" ? 35 : 0",
+        "seed": "=ch(\"../weather\") == \"clear\" ? 1485 : 0",
         "cloud_scale": "=ch(\"../weather\") == \"clear\" ? 0.44 : 1",
-        "sun_scale": "=ch(\"../weather\") == \"clear\" ? 1.32 : 1",
+        "sun_scale": "=ch(\"../weather\") == \"clear\" ? 1.54 : 1",
         "exposure": "=ch(\"../weather\") == \"clear\" ? 0.21 : 0",
         "latitude": -28.80635, "longitude": 153.4839, "month": 12, "day": 28, "utc_offset": 11
       },
@@ -1022,23 +1055,31 @@
     "tee_pads": {"type": "hf_flatten", "inputs": {"in": "path_bed", "shapes": "tees_smooth"}, "params": {"level": "mean", "lift": 0.3, "falloff": 2.2}},
     "teeing": {
       "type": "surface",
-      "inputs": {"in": "teeing_lay"},
+      "inputs": {"in": "teeing_wear"},
       "params": {
         "name": "teven/tee",
-        "sheen": 0.029,
+        "sheen": 0.025,
         "sheen_roughness": 0.82,
         "roughness": 0.95,
         "ior": 1.27,
-        "base_color": [0.092, 0.195, 0.032],
+        "base_color": [0.105, 0.193, 0.015],
         "pattern": "stripes",
         "pattern_space": "world",
         "pattern_scale": 1.6,
-        "pattern_color": [0.12, 0.233, 0.043],
+        "pattern_color": [0.142, 0.241, 0.031],
         "pattern_roughness": 0.95,
         "pattern_direction": [0.6, 0, 0.8]
       }
     },
-    "teeing_lay": {"type": "hf_drape", "inputs": {"shapes": "tees_smooth", "terrain": "ground"}, "params": {"spacing": 1, "offset": 0.03}},
+    "teeing_wear": {
+      "type": "wrangle",
+      "inputs": {"in": "teeing_lay"},
+      "params": {
+        "code": "n = fbm(@P * 0.42, 3, 22); divot = smoothstep(0.21, 0.51, fbm(@P * 1.28, 2, 71) + 0.49 * n); @Cd = lerp(vec3(1.06, 1, 0.89), vec3(1.22, 0.79, 0.57), divot) * (0.82 + 0.18 * smoothstep(0.07, 0.62, @inside) + 0.24 * n);"
+      },
+      "note": "Worn turf and small dry scars on the level tee pad."
+    },
+    "teeing_lay": {"type": "hf_drape", "inputs": {"shapes": "tees_smooth", "terrain": "ground"}, "params": {"spacing": 0.56, "offset": 0.03}},
     "tees": {"type": "survey_features", "params": {"path": "places/teven/survey", "where": "golf=tee", "shape": "outlines"}},
     "tees_smooth": {"type": "curve_chaikin", "inputs": {"curve": "tees"}, "params": {"iterations": 2}},
     "tree_feet": {
@@ -1062,7 +1103,7 @@
       "type": "wrangle",
       "inputs": {"in": "trees_off_fairway"},
       "params": {
-        "code": "course = min(@P.x, @P.z) >= -399.5 && max(@P.x, @P.z) <= 398.5; wide = max(abs(@P.x), abs(@P.z)) >= 388; @P.y = course ? (wide ? max(@P.y, @wide_y) : @P.y) : @wide_y; r = rand(@id); h = @height; wet = @to_water < 14 && course; k = wet ? (r < 0.3 ? 3 : r < 0.62 ? 2 : r < 0.82 ? 4 : 1) : (h > 13 ? (r < 0.78 ? 0 : 3) : (r < 0.3 ? 0 : r < 0.8 ? 3 : 4)); base = k == 0 ? 22 : k == 1 ? 12 : k == 2 ? 24 : k == 3 ? 15 : 19; i@variant = k * 3 + floor(rand(@id, 1) * 3); @pscale = h / base; radius = 1.5 + 0.27 * h; width = clamp(0.5 + 0.5 * @crown / radius, 0.88, 1.12); v@scale = vec3(width, 1, width); @Cd = lerp(vec3(0.82, 0.86, 0.8), vec3(1.08, 1.05, 0.95), rand(@id, 3));"
+        "code": "course = min(@P.x, @P.z) >= -399.5 && max(@P.x, @P.z) <= 398.5; wide = max(abs(@P.x), abs(@P.z)) >= 388; @P.y = course ? (wide ? max(@P.y, @wide_y) : @P.y) : @wide_y; r = rand(@id); h = @height; wet = @to_water < 14 && course; k = wet ? (r < 0.3 ? 3 : r < 0.62 ? 2 : r < 0.82 ? 4 : 1) : (h > 13 ? (r < 0.78 ? 0 : 3) : (r < 0.3 ? 0 : r < 0.8 ? 3 : 4)); base = k == 0 ? 22 : k == 1 ? 12 : k == 2 ? 24 : k == 3 ? 15 : 19; i@variant = k * 3 + floor(rand(@id, 1) * 3); @pscale = h / base; radius = 1.5 + 0.27 * h; width = clamp(0.5 + 0.5 * @crown / radius, 0.88, 1.12); v@scale = vec3(width, 1, width); tone = clamp(0.46 + 0.45 * fbm(@P * 0.038, 2, 41) + 0.71 * (rand(@id, 3) - 0.5), 0, 1); @Cd = lerp(vec3(0.52, 0.63, 0.56), vec3(1.25, 1.12, 0.68), tone);"
       },
       "note": "The outer two-metre ring of ground_mesh runs from -399.5 to 398.5 m. The first retained quads in wide_cut start at 388 m. Seat trees on the higher surface where the two overlap. Rainforest kinds grow within 14 m of water on the course. Typical crown radius in the survey is about 1.5 m plus 27% of height. Use half the relative deviation to adjust width by up to 12% either way and keep the stand dense."
     },
@@ -1083,7 +1124,7 @@
       "type": "material",
       "params": {
         "name": "teven/ground",
-        "sheen": 0.022,
+        "sheen": 0.016,
         "sheen_roughness": 0.82,
         "base_color": [1, 1, 1],
         "roughness": 0.95,
@@ -1091,9 +1132,9 @@
         "pattern": "noise",
         "pattern_space": "world",
         "pattern_scale": 0.215,
-        "pattern_color": [0.51, 0.63, 0.46],
+        "pattern_color": [0.52, 0.62, 0.395],
         "pattern_roughness": 0.93,
-        "pattern_bump": 0.016
+        "pattern_bump": 0.013
       }
     },
     "tussock": {"type": "asset:plant/tussock", "params": {"seed": "=$ITER", "lod": 1}},

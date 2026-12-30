@@ -249,6 +249,12 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
             let chunk = &stock.draw.chunks[c as usize];
             let (centre, radius) = (chunk.sphere.truncate(), chunk.sphere.w);
             let from = culling.eye.distance(centre);
+            // The distance test in the vertex shader is from each root. Allow
+            // for the offset from that root and all travel in a cached view.
+            let grass = stock.draw.grass_end > 0.0;
+            if grass && from > stock.draw.grass_end + radius + chunk.instance_reach + culling.margin[0] {
+                continue;
+            }
             // What thins also grows.
             let grown = if chunk.thin != 0.0 { chunk.instance_radius } else { 0.0 };
             let margin = culling.margin[0] + culling.margin[1] * from;
@@ -275,7 +281,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
             // Use the hierarchy to reject a forest, but choose each remaining tree by its
             // own radius and distance. Switching a whole Morton cell is visible for miles.
             let tree = stock.draw.plant.is_some();
-            if !chunk.children.is_empty() && (tree || radius > 0.4 * from) {
+            if !chunk.children.is_empty() && (tree || grass || radius > 0.4 * from) {
                 stack.extend(chunk.children.clone().rev());
                 continue;
             }
@@ -480,11 +486,15 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 0.0 => 1.0,
                 thin => keep(thin, culling.pixels * detail / distance),
             };
-            if chunk.count > 1 && chunk.sphere.w > 0.12 * s.from {
+            if stock.draw.grass_end > 0.0 || (chunk.count > 1 && chunk.sphere.w > 0.12 * s.from) {
                 // Each by its own distance, as the shader will see it.
                 for (instance, &[x, y, z, turn]) in numbered {
                     let distance = Vec3::new(x, y, z).distance(culling.eye).max(1e-3);
-                    if culling.pixels * detail < turn * distance {
+                    if stock.draw.grass_end > 0.0 {
+                        if distance > turn + culling.margin[0] {
+                            continue;
+                        }
+                    } else if culling.pixels * detail < turn * distance {
                         continue;
                     }
                     let share = share_at(distance);
@@ -567,6 +577,11 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 let mut raw = *raw_of(draw, &listed, p.instance);
                 // The pose number is only needed while enumerating a plant on the CPU.
                 raw.tint[3] = p.fade;
+                if draw.grass_end > 0.0 {
+                    // Mark the grass only after the triangle budget has used
+                    // the ordinary rank, including rank zero.
+                    raw.detail[0] = -1.0 - raw.detail[0];
+                }
                 raw
             }));
             let spans = &coverage[run.draw as usize].spans;

@@ -554,6 +554,15 @@ fn clumps(p: &CoverParams, kind: &str, material: &Material, out: &mut Vec<(Arc<G
     let mut add = |soup: Soup, footprint: f32, share: f32| {
         let normals = matches!(kind, "turf" | "rough" | "meadow").then(|| rolled_normals(&soup));
         let mut geo = soup.into_geometry(&material.name);
+        // Mark the prototype itself so packing and transforming its placements
+        // preserves the distinction between cut grass and taller herbs. The
+        // point count invalidates the marker if several meshes are baked into one.
+        if matches!(p.kind.as_str(), "turf" | "rough") {
+            let count = geo.num_points() as i32;
+            geo.attribs_mut(AttribClass::Detail)
+                .set("grass_blade_points", vec![count])
+                .expect("one point count per clump");
+        }
         if let Some(normals) = normals {
             geo.points_mut()
                 .set(names::N, normals)
@@ -722,6 +731,24 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
                 .ok_or_else(|| format!("the surface has no number attribute `{}` on its points", p.mask))
         })
         .transpose()?;
+    // Keep the authored blade palette, but carry the lawn's local colour
+    // variation through the blades. The mask keeps sand, paths and water out
+    // of the reference tone. A flat paint layer leaves the tint alone.
+    let lawn = surface
+        .points()
+        .get::<Vec3>(names::CD)
+        .filter(|_| grass)
+        .map(|colours| {
+            let mut sum = Vec3::ZERO;
+            let mut total = 0.0;
+            for (i, &colour) in colours.iter().enumerate() {
+                let weight = mask.map_or(1.0, |m| m[i].clamp(0.0, 1.0));
+                sum += (colour - colours[0]) * weight;
+                total += weight;
+            }
+            let mean = colours.first().copied().unwrap_or_default() + sum / total.max(1e-6);
+            (colours, mean)
+        });
     let mut triangles: Vec<[u32; 3]> = Vec::new();
     let mut total = 0.0f64;
     let mut cumulative: Vec<f64> = Vec::new();
@@ -838,7 +865,14 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
             ),
         ));
         let tone = 0.85 + 0.3 * patch;
-        tints.push(Vec3::new(tone * (0.95 + 0.1 * r(7)), tone, tone * (0.9 + 0.2 * r(6))));
+        let mut tint = Vec3::new(tone * (0.95 + 0.1 * r(7)), tone, tone * (0.9 + 0.2 * r(6)));
+        if let Some((colours, mean)) = lawn {
+            let [a, b, c] = t.map(|i| colours[i as usize]);
+            let local = a + (b - a) * u + (c - a) * v;
+            let contrast = (local - mean) / mean.max(Vec3::splat(0.02));
+            tint *= Vec3::ONE + 0.67 * contrast.clamp(Vec3::splat(-0.6), Vec3::splat(0.8));
+        }
+        tints.push(tint);
         numbers.push(i as i32);
     }
     geo.instances.extend(placed);
@@ -854,7 +888,43 @@ pub fn ground_cover(surface: Option<&Geometry>, p: &CoverParams) -> Result<Geome
 #[cfg(test)]
 mod tests {
     use crate::testing::cook_geometry;
-    use wurld_core::{Vec3, names};
+    use wurld_core::{AttribClass, Vec3, names};
+
+    #[test]
+    fn mown_grass_keeps_the_lawns_colour_variation_and_placement() {
+        let lawn = |red: &str| {
+            cook_geometry(&format!(
+                r#"{{
+                    "soil": {{"type":"grid","params":{{"size":[4,0,4],"columns":3,"rows":3}}}},
+                    "paint": {{"type":"wrangle","inputs":{{"in":"soil"}},
+                        "params":{{"code":"@Cd = vec3({red}, 0.2, 0.1);"}}}},
+                    "out": {{"type":"ground_cover","inputs":{{"surface":"paint"}},"params":{{"kind":"turf"}}}}
+                }}"#
+            ))
+        };
+        let flat = lawn("0.5");
+        let striped = lawn("0.5 + 0.2 * @P.x");
+        assert_eq!(flat.instances.transforms(), striped.instances.transforms());
+        let a = flat.instances.attribs.get::<Vec3>(names::CD).unwrap();
+        let b = striped.instances.attribs.get::<Vec3>(names::CD).unwrap();
+        assert!(a.len() > 100);
+        for ((a, b), transform) in a.iter().zip(b).zip(flat.instances.transforms()) {
+            assert_eq!((a.y, a.z), (b.y, b.z));
+            let x = transform.w_axis.x;
+            if x.abs() > 1.0 {
+                assert!((b.x - a.x) * x > 0.0);
+            }
+        }
+        for kind in ["rough", "turf", "meadow", "reeds"] {
+            let out = cook_geometry(&format!(
+                r#"{{"out": {{"type":"ground_cover", "params":{{"kind":"{kind}", "size":2}}}}}}"#
+            ));
+            for clump in out.instances.prototypes() {
+                let count = clump.attribs(AttribClass::Detail).get::<i32>("grass_blade_points");
+                assert_eq!(count.is_some(), matches!(kind, "rough" | "turf"));
+            }
+        }
+    }
 
     #[test]
     fn ground_cover_rolls_and_tapers_blades_within_the_turf_budget() {

@@ -32,7 +32,8 @@ pub(crate) struct InstanceRaw {
     /// The plant this is part of: where it stands and how tall it is. See `shaders/wind.wgsl`.
     pub anchor: [f32; 4],
     /// Where the instance comes in the random order of its chunk, 0 to 1, and the size below
-    /// which it may be left out: see `Thinning`.
+    /// which it may be left out. On a grass draw the second value is the
+    /// end of the clump's fade in metres. The GPU sees a negative rank there.
     pub detail: [f32; 2],
 }
 
@@ -361,10 +362,13 @@ pub(crate) struct MeshDraw {
     pub mesh: usize,
     pub parts: Vec<DrawPart>,
     pub triangles: u32,
+    /// Farthest grass fade end in this draw, or zero on all other meshes.
+    pub grass_end: f32,
     /// Kept here, not on the GPU: a view copies what it draws into a buffer of its own.
     pub instances: Vec<InstanceRaw>,
     /// Of each instance, what culling looks at: where it is, and how many pixels a metre has
-    /// to have there for its turn to come (see [`turn`]).
+    /// to have there for its turn to come (see [`turn`]). For grass, the
+    /// fourth component holds the individual clump's fade end instead.
     pub places: Vec<[f32; 4]>,
     pub chunks: Vec<Chunk>,
     /// The chunks that are not part of a larger one.
@@ -719,7 +723,13 @@ impl GpuScene {
             if mesh.buffers.is_none() {
                 continue;
             }
-            let (raw, chunks, roots) = build_chunks(mesh, run, &flat.instances, &flat.anchors, limit);
+            let blade = blade_height(&mesh.geometry);
+            let (raw, chunks, roots) = build_chunks(mesh, run, &flat.instances, &flat.anchors, limit, blade);
+            let grass_end = if blade > 0.0 {
+                raw.iter().map(|i| i.detail[1]).fold(0.0, f32::max)
+            } else {
+                0.0
+            };
             for chunk in roots.iter().map(|&r| &chunks[r as usize]) {
                 let (c, r) = (chunk.sphere.truncate(), chunk.sphere.w);
                 bounds.add(c - Vec3::splat(r));
@@ -737,11 +747,15 @@ impl GpuScene {
             draw_of[mesh_index as usize] = draws.len() as u32;
             draws.push(MeshDraw {
                 mesh: key,
+                grass_end,
                 parts: draw_parts(mesh),
                 triangles: mesh.triangles,
                 places: raw
                     .iter()
-                    .map(|i| [i.rows[0][3], i.rows[1][3], i.rows[2][3], turn(i.detail)])
+                    .map(|i| {
+                        let cutoff = if grass_end > 0.0 { i.detail[1] } else { turn(i.detail) };
+                        [i.rows[0][3], i.rows[1][3], i.rows[2][3], cutoff]
+                    })
                     .collect(),
                 instances: raw,
                 chunks,
@@ -760,6 +774,7 @@ impl GpuScene {
                     old.remove(&keys[index]);
                     draws.push(MeshDraw {
                         mesh: keys[index],
+                        grass_end: 0.0,
                         parts: draw_parts(mesh),
                         triangles: mesh.triangles,
                         instances: Vec::new(),
@@ -897,6 +912,24 @@ fn reversed(n: u32) -> f32 {
     n.reverse_bits() as f32 / 4_294_967_296.0
 }
 
+/// Only whole clumps qualify. Baking a lawn into one mesh or merging it
+/// with anything else changes its point count and disables the clump fade.
+fn blade_height(geo: &Geometry) -> f32 {
+    let count = geo.attribs(AttribClass::Detail).get::<i32>("grass_blade_points");
+    if count.is_some_and(|v| v[0] as usize == geo.num_points()) {
+        geo.positions().iter().map(|p| p.y).fold(0.0, f32::max)
+    } else {
+        0.0
+    }
+}
+
+/// Stagger adjacent clumps by their spatially stratified rank. The farthest
+/// quarter of the fade is sparse even at a grazing angle. A camera or budget
+/// change never moves a blade's range.
+fn grass_end(height: f32, rank: f32) -> f32 {
+    (14.0 + 100.0 * height) * (1.0 - 0.28 * rank)
+}
+
 /// Packs the instances of one mesh for the GPU: sorted along a space-filling curve over the
 /// ground and cut into a tree of chunks. At most `limit` instances are kept, thinned evenly.
 ///
@@ -910,6 +943,7 @@ fn build_chunks(
     instances: &[wurld_core::FlatInstance],
     anchors: &[[f32; 4]],
     limit: usize,
+    blade: f32,
 ) -> (Vec<InstanceRaw>, Vec<Chunk>, Vec<u32>) {
     struct Item {
         key: u64,
@@ -952,6 +986,9 @@ fn build_chunks(
         }
     }
     let thin = |item: &Item| {
+        if blade > 0.0 {
+            return 0.0;
+        }
         let scale = item.radius / mesh.radius.max(1e-9);
         thinning(mesh, run.len(), &anchors[item.index as usize], scale)
     };
@@ -990,11 +1027,16 @@ fn build_chunks(
                 if thin.abs() > size.abs() {
                     size = thin;
                 }
+                let cutoff = if blade > 0.0 {
+                    grass_end(blade * instance.transform.y_axis.truncate().length(), item.rank)
+                } else {
+                    thin
+                };
                 raw.push(InstanceRaw {
                     rows: [t.x_axis.to_array(), t.y_axis.to_array(), t.z_axis.to_array()],
                     tint: [instance.tint.x, instance.tint.y, instance.tint.z, instance.id as f32],
                     anchor: anchors[item.index as usize],
-                    detail: [item.rank, thin],
+                    detail: [item.rank, cutoff],
                 });
             }
             chunks.push(Chunk {
@@ -1604,6 +1646,7 @@ mod patch_tests {
         ];
         let draw = MeshDraw {
             mesh: 0,
+            grass_end: 0.0,
             triangles: 15000,
             parts: Vec::new(),
             instances: vec![InstanceRaw {
@@ -1669,6 +1712,74 @@ mod plant_tests {
     use crate::cull::{Culling, Lens, Selection, Stock, select};
     use crate::lod::Level;
 
+    #[test]
+    fn grass_marker_follows_the_packed_clump_but_never_a_merged_mesh() {
+        let mut tuft = Geometry::from_points(vec![-0.1 * Vec3::X, 0.1 * Vec3::X, 0.04 * Vec3::Y]);
+        tuft.add_polygon(&[0, 1, 2]);
+        tuft.attribs_mut(AttribClass::Detail)
+            .set("grass_blade_points", vec![3i32])
+            .unwrap();
+        let mut lawn = Geometry::new();
+        let id = lawn.instances.add_prototype(Arc::new(tuft.clone()));
+        lawn.instances.push(id, Mat4::IDENTITY);
+        lawn.transform(&Mat4::from_scale(Vec3::new(1.0, 2.0, 1.0)));
+        let mut root = Geometry::new();
+        root.merge(&lawn).unwrap();
+        let flat = Arc::new(root).flatten();
+        let mesh = wood_for_later(&flat.meshes[0]);
+        let blade = blade_height(&mesh.geometry);
+        let (raw, chunks, roots) = build_chunks(&mesh, &[0], &flat.instances, &[[0.0; 4]], 10, blade);
+        let end = grass_end(0.08, 0.0);
+        assert_eq!(raw[0].detail, [0.0, end]);
+        assert!(grass_end(0.08, 0.9) < end);
+        let mut merged = tuft.clone();
+        merged.merge(&tuft).unwrap();
+        assert_eq!(blade_height(&merged), 0.0);
+        tuft.merge(&Geometry::from_points(vec![Vec3::Y])).unwrap();
+        assert_eq!(blade_height(&tuft), 0.0);
+
+        let draw = MeshDraw {
+            mesh: 0,
+            grass_end: end,
+            triangles: 1,
+            parts: Vec::new(),
+            instances: raw,
+            places: vec![[0.0, 0.0, 0.0, end]],
+            chunks,
+            roots,
+            plant: None,
+            hash: 0,
+        };
+        let stock = [Stock {
+            draw: &draw,
+            levels: &[],
+            patches: &[],
+        }];
+        for lens in [Lens::Perspective, Lens::Parallel(40.0)] {
+            let mut view = Culling {
+                matrix: Mat4::ZERO,
+                lens,
+                eye: Vec3::Z * (end + 0.5),
+                pixels: 600.0,
+                budget: 0,
+                limit: 0,
+                finest: 1.0,
+                coarsest: 0.1,
+                margin: [0.0; 2],
+            };
+            let mut out = Selection::default();
+            select(&stock, &view, &mut out);
+            assert!(out.instances.is_empty());
+            // A cached camera can move into the last half metre of the fade.
+            view.margin[0] = 1.0;
+            select(&stock, &view, &mut out);
+            assert_eq!(out.instances[0].detail, [-1.0, end]);
+            view.eye = Vec3::Z * (end + 4.0);
+            select(&stock, &view, &mut out);
+            assert!(out.instances.is_empty());
+        }
+    }
+
     // Three trees in one Morton cell. The middle one is in the transition between
     // the other two. A non-zero pose number must never become a GPU fade distance.
     fn trees(lens: Lens, detail: f32, limit: usize) -> Selection {
@@ -1699,6 +1810,7 @@ mod plant_tests {
         });
         let draw = MeshDraw {
             mesh: 0,
+            grass_end: 0.0,
             triangles: 4,
             parts: Vec::new(),
             instances,

@@ -6424,9 +6424,13 @@ impl Sweep {
     pub fn sides(self, value: impl Into<Num>) -> Self {
         Self(self.0.set("sides", value.into().0))
     }
-    /// Close both ends with a polygon. Open profiles have no caps. Default true.
+    /// Close both ends with a polygon. Open profiles and closed paths have no caps. Default true.
     pub fn caps(self, value: impl Into<Flag>) -> Self {
         Self(self.0.set("caps", value.into().0))
+    }
+    /// Also sweep around the closed outline of each polygon in the path. Default false.
+    pub fn outlines(self, value: impl Into<Flag>) -> Self {
+        Self(self.0.set("outlines", value.into().0))
     }
     /// Keep the section upright: its x runs to the right of travel on the ground plane and its y is up. Off carries the section along the curve without twisting. Default false.
     pub fn upright(self, value: impl Into<Flag>) -> Self {
