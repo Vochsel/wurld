@@ -163,6 +163,57 @@ fn renderer_or_skip() -> Option<Renderer> {
 }
 
 #[test]
+fn the_lens_preserves_the_focused_chart_and_softens_the_other() {
+    let Some(mut renderer) = renderer_or_skip() else {
+        return;
+    };
+    // Identical three-pixel stripes in projection. Place one chart at one
+    // metre on the left and the other at four metres on the right.
+    let bars = |parity: i32| {
+        let mut transforms = Vec::new();
+        for (x, distance) in [(-0.26, 1.0), (0.26, 4.0)] {
+            for i in (parity..28).step_by(2) {
+                let stripe = Vec3::new(x + (i as f32 - 13.5) * 0.014, -0.2, -1.0);
+                transforms.push(Mat4::from_scale(Vec3::splat(distance)) * Mat4::from_translation(stripe));
+            }
+        }
+        transforms
+    };
+    let size = Vec3::new(0.014, 0.4, 0.002);
+    let white = Material {
+        emission: Vec3::splat(2.0),
+        ..Material::named("white")
+    };
+    let scene = scene(&[
+        (Arc::new(cube(size, &white)), bars(0)),
+        (Arc::new(cube(size, &matte("black", Vec3::ZERO))), bars(1)),
+    ]);
+    let mut camera = Camera {
+        position: Vec3::ZERO,
+        target: Vec3::NEG_Z,
+        fov: 35.0,
+        fstop: 1.0,
+        focus: 1.0,
+        ..Default::default()
+    };
+    let near = still(&mut renderer, &scene, &camera, 0.0, 8);
+    camera.focus = 4.0;
+    let far = still(&mut renderer, &scene, &camera, 0.0, 8);
+    // Compare variation along the stripes' horizontal cross section away
+    // from the borders. Which side is sharper must reverse with focus.
+    let contrast = |image: &Picture, centre: usize| {
+        let value = |x| image.0[(WIDTH as usize * (HEIGHT as usize / 2) + x) * 4 + 1];
+        (centre - 30..centre + 30)
+            .map(|x| value(x).abs_diff(value(x + 3)) as u32)
+            .sum::<u32>()
+    };
+    for (x, sharp, soft) in [(64, &near, &far), (176, &far, &near)] {
+        let (a, b) = (contrast(sharp, x), contrast(soft, x));
+        assert!(a > 60 * 30 && a > b * 2, "at column {x}, sharp {a}, soft {b}");
+    }
+}
+
+#[test]
 fn a_still_settles_and_matches_the_path_tracer() {
     let Some(mut renderer) = renderer_or_skip() else {
         return;
