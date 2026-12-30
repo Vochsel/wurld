@@ -209,12 +209,52 @@ struct Seen {
 /// One instance to draw. Its number is that in its draw, or with [`LISTED`] that among the
 /// leaves and wood listed for this view.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Pick {
     instance: u32,
     pixels: f32,
     /// Zero, or the signed end distance of a tree transition. Opposite signs select
     /// complementary samples of the same dither pattern in the opaque pass.
     fade: f32,
+}
+
+/// One list per (draw, level), including level zero. A nearby tree's wood
+/// and sprays can go straight to their final lists, even when the owning
+/// draw comes earlier in the scene. Only the small list headers are dense.
+struct PickLists {
+    draws: Vec<Range<usize>>,
+    lists: Vec<Vec<Pick>>,
+}
+
+impl PickLists {
+    fn new(levels: impl Iterator<Item = usize>, previous: &[Run]) -> Self {
+        let mut end = 0;
+        let draws: Vec<_> = levels
+            .map(|levels| {
+                let start = end;
+                end += levels + 1;
+                start..end
+            })
+            .collect();
+        let mut lists = Vec::with_capacity(end);
+        lists.resize_with(end, Vec::<Pick>::new);
+        // A moving camera typically sees most of the same instances. Reuse
+        // counts, never contents, and allow for a different scene or LOD set.
+        for run in previous {
+            if run.count >= 64
+                && let Some(span) = draws.get(run.draw as usize)
+                && let Some(list) = lists[span.clone()].get_mut(run.level as usize)
+            {
+                let n = run.count as usize;
+                list.reserve(n + n / 8);
+            }
+        }
+        Self { draws, lists }
+    }
+
+    fn draw(&mut self, d: u32) -> &mut [Vec<Pick>] {
+        &mut self.lists[self.draws[d as usize].clone()]
+    }
 }
 
 const LISTED: u32 = 1 << 31;
@@ -234,6 +274,9 @@ pub(crate) struct Selection {
     pub triangles: usize,
     /// The detail the budget allowed, between `coarsest` and `finest`.
     pub detail: f32,
+    /// How much temporary storage the last view used for individual sprays
+    /// and wood. Don't retain a second transform buffer in every shadow view.
+    listed_count: usize,
 }
 
 /// Chooses what to draw of a scene's meshes, in the buffers of `out`.
@@ -394,13 +437,12 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
 
     out.detail = detail;
     out.triangles = 0;
+    let mut picks = PickLists::new(stocks.iter().map(|s| s.levels.len()), &out.runs);
     out.runs.clear();
     out.instances.clear();
     // Whole plants, including both representations during a transition. Where near enough
     // for individual sprays, list the wood and leaves for the draws they belong to.
-    let mut listed: Vec<InstanceRaw> = Vec::new();
-    let mut extra: Vec<Vec<(usize, Pick)>> = Vec::new();
-    extra.resize_with(stocks.len(), Vec::new);
+    let mut listed: Vec<InstanceRaw> = Vec::with_capacity(out.listed_count + out.listed_count / 8);
     let in_view = |at: Vec3, margin: f32| planes.iter().all(|p| p.dot(at.extend(1.0)) > -margin);
     for s in &seen {
         let stock = &stocks[s.draw as usize];
@@ -415,17 +457,14 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
         let (level, fade) = tree_choice(stock.levels, chunk.instance_radius, s.from, culling, detail);
         let instance = chunk.first;
         if fade > 0.0 {
-            extra[s.draw as usize].push((
-                level + 1,
-                Pick {
-                    instance,
-                    pixels,
-                    fade: -fade,
-                },
-            ));
+            picks.draw(s.draw)[level + 1].push(Pick {
+                instance,
+                pixels,
+                fade: -fade,
+            });
         }
         if level > 0 {
-            extra[s.draw as usize].push((level, Pick { instance, pixels, fade }));
+            picks.draw(s.draw)[level].push(Pick { instance, pixels, fade });
         } else {
             let at = &stock.draw.instances[instance as usize];
             if let Some(wood) = plant.pose(at).1 {
@@ -435,7 +474,7 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                     ..*at
                 });
                 let level = stocks[wood as usize].level(pixels * detail);
-                extra[wood as usize].push((level, Pick { instance, pixels, fade }));
+                picks.draw(wood)[level].push(Pick { instance, pixels, fade });
             }
             for (spray, radius, raw) in plant.leaves(at) {
                 let at = Vec3::new(raw.rows[0][3], raw.rows[1][3], raw.rows[2][3]);
@@ -452,23 +491,20 @@ pub(crate) fn select(stocks: &[Stock], culling: &Culling, out: &mut Selection) {
                 let instance = listed.len() as u32 | LISTED;
                 listed.push(raw);
                 let level = stocks[spray as usize].level(pixels * detail);
-                extra[spray as usize].push((level, Pick { instance, pixels, fade }));
+                picks.draw(spray)[level].push(Pick { instance, pixels, fade });
             }
         }
     }
 
-    let mut lists: Vec<Vec<Pick>> = Vec::new();
+    out.listed_count = listed.len();
     let mut picked: Vec<(Run, Vec<Pick>)> = Vec::new();
     let mut groups = seen.chunk_by(|a, b| a.draw == b.draw).peekable();
-    for (d, (stock, extra)) in stocks.iter().zip(extra).enumerate() {
+    for (d, stock) in stocks.iter().enumerate() {
         let d = d as u32;
         let group = groups.next_if(|g| g[0].draw == d).unwrap_or(&[]);
-        if group.is_empty() && extra.is_empty() {
+        let lists = picks.draw(d);
+        if group.is_empty() && lists.iter().all(Vec::is_empty) {
             continue;
-        }
-        lists.resize_with(lists.len().max(stock.levels.len() + 1), Vec::new);
-        for (level, pick) in extra {
-            lists[level].push(pick);
         }
         let group = if stock.draw.plant.is_some() { &[] } else { group };
         for s in group {
@@ -625,4 +661,45 @@ fn bound(stocks: &[Stock], listed: &[InstanceRaw], picked: &mut [(Run, Vec<Pick>
         list.retain(|p| p.pixels >= 0.0);
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_plant_lists_preserve_draw_level_and_instance_order() {
+        // A new view can have fewer meshes and levels. A split fixed
+        // surface may have several previous runs for one list.
+        let run = Run {
+            draw: 2,
+            level: 1,
+            first: 0,
+            count: 300,
+            slice: [0, u32::MAX],
+            weight: 4,
+        };
+        let previous = [run, run, Run { level: 4, ..run }, Run { draw: 7, ..run }];
+        let levels = [0, 4, 2, 0, 1];
+        let mut direct = PickLists::new(levels.into_iter(), &previous);
+        let mut extra = vec![Vec::new(); levels.len()];
+        for i in 0..2048u32 {
+            let d = (i * 7 % 5) as usize;
+            let level = i as usize / 3 % (levels[d] + 1);
+            let pick = Pick {
+                instance: if i.is_multiple_of(3) { i } else { i | LISTED },
+                pixels: i as f32 * 0.125,
+                fade: if i.is_multiple_of(2) { 21.0 } else { -21.0 },
+            };
+            extra[d].push((level, pick));
+            direct.draw(d as u32)[level].push(pick);
+        }
+        for (d, queue) in extra.into_iter().enumerate() {
+            let mut original = vec![Vec::new(); levels[d] + 1];
+            for (level, pick) in queue {
+                original[level].push(pick);
+            }
+            assert_eq!(direct.draw(d as u32), original.as_slice());
+        }
+    }
 }

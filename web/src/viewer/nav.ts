@@ -10,6 +10,9 @@ export interface Pose {
   eye: V3
   focus: V3
   fov: number
+  fstop?: number
+  /** Focus plane as a fraction of the distance to the orbit centre. */
+  focusScale?: number
 }
 
 export const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x))
@@ -17,6 +20,15 @@ const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 const mix = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 const distance = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+const reciprocal = (n = 0) => (n > 0 ? 1 / n : 0)
+
+export function poseOf(camera: Camera): Pose {
+  const eye = [...camera.position] as V3
+  const focus = [...camera.target] as V3
+  const range = distance(eye, focus)
+  const focusScale = camera.focus && camera.focus > 0 && range > 0 ? camera.focus / range : 1
+  return { eye, focus, fov: camera.fov, fstop: camera.fstop, focusScale }
+}
 
 /** Height of the eye above the ground when walking, in metres. */
 export const EYE = 1.68
@@ -24,6 +36,8 @@ export const EYE = 1.68
 const CLEAR = 0.19
 
 interface Hooks {
+  /** URL override, including zero for a pinhole. */
+  fstop?: number
   /** The ground to stay above, once the place has one. */
   ground: () => Ground | null
   /** Someone moved the camera by hand. */
@@ -43,6 +57,8 @@ export class Nav {
   strode = 0
 
   private pressed = new Set<string>()
+  private fstop = 0
+  private focusScale = 1
   private pointers = new Map<number, [number, number]>()
   private glide: { from: Pose; to: Pose; t: number; seconds: number; lift: number } | null = null
   private dirty = true
@@ -63,14 +79,14 @@ export class Nav {
   }
 
   pose(): Pose {
-    return { eye: [...this.eye], focus: [...this.focus], fov: this.fov }
+    return { eye: [...this.eye], focus: [...this.focus], fov: this.fov, fstop: this.fstop, focusScale: this.focusScale }
   }
 
-  camera(fstop = 0): Camera {
+  camera(fstop = this.hooks.fstop ?? this.fstop): Camera {
     const camera: Camera = { position: [...this.eye], target: [...this.focus], fov: this.fov }
     if (fstop > 0) {
       camera.fstop = fstop
-      camera.focus = distance(this.eye, this.focus)
+      camera.focus = distance(this.eye, this.focus) * this.focusScale
     }
     return camera
   }
@@ -87,13 +103,15 @@ export class Nav {
       this.eye = [...pose.eye]
       this.focus = [...pose.focus]
       this.fov = pose.fov
+      this.fstop = pose.fstop ?? 0
+      this.focusScale = pose.focusScale ?? 1
       this.orient()
       return
     }
     const far = distance(this.eye, pose.eye)
     this.glide = {
       from: this.pose(),
-      to: { eye: [...pose.eye], focus: [...pose.focus], fov: pose.fov },
+      to: { ...pose, eye: [...pose.eye], focus: [...pose.focus] },
       t: 0,
       seconds: clamp(0.55 + 0.32 * Math.log2(1 + far / 12), 0.6, 2.4),
       // A long move rises a little on the way, as a crane would.
@@ -112,7 +130,7 @@ export class Nav {
       const look: V3 = flat > 0.5 ? [(ahead[0] / flat) * 10, heading[1] * 0.3, (ahead[2] / flat) * 10] : heading
       this.set({ eye, focus: add(eye, look), fov: this.fov })
     } else {
-      this.set({ eye: add(point, sub(this.eye, this.focus)), focus: point, fov: this.fov })
+      this.set({ ...this.pose(), eye: add(point, sub(this.eye, this.focus)), focus: point })
     }
   }
 
@@ -151,6 +169,9 @@ export class Nav {
       this.focus = mix(g.from.focus, g.to.focus, s)
       this.eye[1] += g.lift * Math.sin(Math.PI * s)
       this.fov = g.from.fov + (g.to.fov - g.from.fov) * s
+      // Interpolate the lens opening. Zero is the pinhole at both ends.
+      this.fstop = reciprocal((1 - s) * reciprocal(g.from.fstop) + s * reciprocal(g.to.fstop))
+      this.focusScale = (1 - s) * (g.from.focusScale ?? 1) + s * (g.to.focusScale ?? 1)
       if (g.t === 1) this.glide = null
       this.orient()
     } else if (this.pressed.size && !this.hooks.blocked()) {

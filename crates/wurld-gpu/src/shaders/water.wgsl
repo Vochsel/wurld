@@ -124,15 +124,32 @@ fn ring_slope(p: vec2<f32>, footprint: f32) -> vec2<f32> {
     return slope;
 }
 
-// The colour of the sky a ray off the water meets, with the cloud layer in it.
+// The cloud field stores both coverage and the light reaching its underside.
+// Reuse the sky sheet's lighting and the marched layer's horizon fade.
 fn sky_mirrored(origin: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
     var sky = sky_radiance(r);
-    if frame.cloud_field.w > 0.5 && r.y > 0.03 {
-        let over = textureSampleLevel(cloud_map, screen_sampler, cloud_map_uv(origin, r), 0.0).g;
-        let lit = frame.sun_color.rgb * 1.5 + frame.sh[0].rgb * 1.3;
-        sky = mix(sky, lit, over * smooth01(0.03, 0.2, r.y));
+    if frame.cloud_field.w < 0.5 || origin.y >= frame.clouds.z {
+        return sky;
     }
-    return sky;
+    let broken = 1.0 - smoothstep(0.12, 0.58, frame.clouds.x);
+    let fade = mix(vec2<f32>(0.22, 0.46), vec2<f32>(0.10, 0.326), broken);
+    let reach = max(frame.clouds.y - origin.y, 0.0) * frame.cloud_field.z * length(r.xz) / max(r.y, 1e-5);
+    let below = 1.0 - smoothstep(frame.clouds.y, frame.clouds.z, origin.y);
+    var coverage = 0.0;
+    if reach < fade.y && r.y > 0.0 {
+        let sheet = textureSampleLevel(cloud_map, screen_sampler, cloud_map_uv(origin, r), 0.0).rg;
+        coverage = sheet.g * below * (1.0 - smoothstep(fade.x, fade.y, reach));
+        let toward = max(dot(r, frame.sun_dir.xyz), 0.0);
+        let cube = toward * toward * toward;
+        let silver = 1.0 + 1.5 * cube * cube;
+        let bounce = sky_irradiance(vec3<f32>(0.0, -1.0, 0.0));
+        let lit = frame.sun_color.rgb * (0.11 + 0.52 * sheet.r) * silver
+                + frame.sh[0].rgb + bounce * (0.55 * broken);
+        sky = mix(sky, lit, coverage);
+    }
+    let deck = smoothstep(0.6, 0.95, frame.clouds.x) * below;
+    let grey = vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    return mix(sky, grey, 0.72 * deck * (1.0 - (1.0 - coverage) * smoothstep(0.1, 0.35, r.y)));
 }
 
 @fragment
@@ -168,8 +185,13 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     // with a finite solar disc and micro-ripples replacing unresolved sparkles.
     let alpha2 = 0.00009 + min(0.045, waves.variance * 0.58 + 0.0015 * frame.effects.z);
     let roughness = sqrt(sqrt(alpha2));
-    var reflected = sky_mirrored(in.world, r);
-//FINE reflected = reflect_scene(in, r, roughness, reflected);
+    // Opaque mirror and screen hits need no sky or cloud lookup.
+    var hit = vec4<f32>(0.0);
+//FINE hit = reflect_scene(in, r, roughness);
+    var reflected = hit.rgb;
+    if hit.a < 1.0 {
+        reflected += (1.0 - hit.a) * sky_mirrored(in.world, r);
+    }
     let highlight = frame.sun_color.rgb * lit * PI * ggx_specular(n, v, sun, roughness, vec3<f32>(0.0204));
     let body = water.color.rgb * (frame.sun_color.rgb * max(sun.y, 0.0) * mix(0.18, 1.0, lit) + sky_irradiance(up)) * 0.6;
 

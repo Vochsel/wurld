@@ -10,7 +10,7 @@ import { Engine } from '../engine/client'
 import type { Camera, CookResult, GraphDoc, LibraryEntry, LibraryIndex, ParamDef, SceneInfo, SubjectBounds } from '../engine/types'
 import { Grid, Ground, type V3 } from './ground'
 import { makeMap, type Pin } from './map'
-import { Nav, clamp, type Pose } from './nav'
+import { Nav, clamp, poseOf, type Pose } from './nav'
 import { listen, type SoundField } from './sound'
 import { build, change, el, hud, icon } from './ui'
 
@@ -145,7 +145,7 @@ async function start() {
   const coarse = matchMedia('(pointer: coarse)').matches
   let quality = (['smooth', 'auto', 'high'].includes(q.get('quality') ?? '') ? q.get('quality') : coarse ? 'smooth' : 'auto') as Quality
   const fixedRatio = q.has('ratio') ? clamp(Number(q.get('ratio')) || 1, 0.33, 3) : null
-  const fstop = Math.max(0, Number(q.get('fstop')) || 0)
+  const fstop = q.has('fstop') ? Math.max(0, Number(q.get('fstop')) || 0) : undefined
 
   // Resolution: a fraction of the device's pixels, lowered when frames are slow.
   const STEPS = [0.33, 0.45, 0.55, 0.7, 0.85, 1, 1.25, 1.5, 2]
@@ -300,7 +300,6 @@ async function start() {
   let map: ReturnType<typeof makeMap> | null = null
   let waterPoints: Float32Array | null = null
   const aspectWiden = () => 1 + clamp((1.17 - innerWidth / innerHeight) * 0.64, 0, 0.38)
-  const poseOf = (camera: Camera): Pose => ({ eye: [...camera.position] as V3, focus: [...camera.target] as V3, fov: camera.fov })
 
   async function survey() {
     const [routes, found] = await Promise.all([engine.routes(0.1), engine.subjects()])
@@ -360,7 +359,7 @@ async function start() {
           line,
           frame: (seconds) => {
             const a = from + (seconds / 60) * 2 * Math.PI
-            return { eye: [home.focus[0] + radius * Math.sin(a), home.eye[1], home.focus[2] + radius * Math.cos(a)], focus: home.focus, fov: home.fov }
+            return { ...home, eye: [home.focus[0] + radius * Math.sin(a), home.eye[1], home.focus[2] + radius * Math.cos(a)] }
           },
         },
       ]
@@ -422,7 +421,7 @@ async function start() {
   let globeLoading = false
   const busy = () => globeLoading || !!globe?.phase
 
-  const nav = new Nav(canvas, { ground: () => ground, manual, blocked: busy, still: reduced })
+  const nav = new Nav(canvas, { ground: () => ground, manual, blocked: busy, still: reduced, fstop })
   const pageHud = hud(ui, canvas, {
     onPanel: (name) => name === 'atlas' && map?.layout(),
     onTap: tap,
@@ -558,7 +557,7 @@ async function start() {
       if (subject) {
         const centre: V3 = [0.5 * (subject.min[0] + subject.max[0]), 0.5 * (subject.min[1] + subject.max[1]), 0.5 * (subject.min[2] + subject.max[2])]
         const offset: V3 = [view.pose.eye[0] - view.pose.focus[0], view.pose.eye[1] - view.pose.focus[1], view.pose.eye[2] - view.pose.focus[2]]
-        view.pose = { eye: [centre[0] + offset[0], centre[1] + offset[1], centre[2] + offset[2]], focus: centre, fov: view.pose.fov }
+        view.pose = { ...view.pose, eye: [centre[0] + offset[0], centre[1] + offset[1], centre[2] + offset[2]], focus: centre }
         following = { name: subject.name, centre }
       }
     }
@@ -998,7 +997,7 @@ async function start() {
             const centre: V3 = [0.5 * (subject.min[0] + subject.max[0]), 0.5 * (subject.min[1] + subject.max[1]), 0.5 * (subject.min[2] + subject.max[2])]
             const d: V3 = [centre[0] - following.centre[0], centre[1] - following.centre[1], centre[2] - following.centre[2]]
             following.centre = centre
-            if (!reduced()) nav.set({ eye: [nav.eye[0] + d[0], nav.eye[1] + d[1], nav.eye[2] + d[2]], focus: centre, fov: nav.fov }, true)
+            if (!reduced()) nav.set({ ...nav.pose(), eye: [nav.eye[0] + d[0], nav.eye[1] + d[1], nav.eye[2] + d[2]], focus: centre }, true)
           }
         }
         dirty = true
@@ -1047,8 +1046,8 @@ async function start() {
           if (revealed) void animate()
         }
         // Water and cloud move, so frames keep coming unless asked for one still.
-        if (actors) engine.setCamera(nav.camera(fstop), environmentTime, state.time)
-        else if (dirty || !still) engine.setCamera(nav.camera(fstop), state.time)
+        if (actors) engine.setCamera(nav.camera(), environmentTime, state.time)
+        else if (dirty || !still) engine.setCamera(nav.camera(), state.time)
         dirty = false
         map?.update(nav.eye[0], nav.eye[2], nav.bearing())
       }
